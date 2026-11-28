@@ -16,7 +16,7 @@ import { exportProjectMidi } from './midiExport.js';
 import { showMcpSetupDialog } from './mcpSetupDialog.js';
 import { showEnvCheckDialog } from './envCheckDialog.js';
 import { appendPluginContextItems, pluginContextItems } from './plugins/contributionContextMenu.js';
-import { showTimelineLoupe, hideTimelineLoupe, isTimelineHeaderAt, findFragmentForPointer, computeTimelinePanScroll, computeLoupePanFocus } from './timelineLoupe.js';
+import { showTimelineLoupe, hideTimelineLoupe, isTimelineHeaderAt, findFragmentForPointer, computeTimelinePanScroll, computeLoupePanFocus, computeTimelineEdgeScroll, getLoupePlotWidth } from './timelineLoupe.js';
 
 // Click-vs-drag tracking for fragment selection
 let _clickStartPos = null;
@@ -72,6 +72,8 @@ const EDGE_SCROLL_MAX_SPEED_PX_S = 1500;
 const EDGE_SCROLL_MAX_DT_S = 0.05;
 let _edgeScrollRaf = 0;
 let _edgeScrollLastTs = 0;
+let _panEdgeScrollRaf = 0;
+let _panEdgeScrollLastTs = 0;
 // P3: 滚到边界后循环会停；只有指针曾回到中间区再进入边缘才重启，避免边界处每帧空转。
 let _edgeScrollWasCentered = true;
 // 最近一次拖拽指针位置，供边缘滚屏与放大镜共用。
@@ -105,6 +107,7 @@ function _showFragmentLoupe(fragment, pointer, mode, activeEdge = null, playhead
     bpm: state.project.bpm || 120,
     timeSignature: state.project.timeSignature,
     projectStart: fragment.startTime * secondsPerBeat,
+    viewBeats: getLoupePlotWidth() / beatWidth,
   });
 }
 
@@ -283,21 +286,13 @@ function _endPlayheadDrag() {
 // 与「分页跟随」互斥——拖拽开始已 pauseFollow()，tickPlayheadFollow 在拖拽态直接 return。
 function _applyEdgeScrollAtPointer() {
   const rect = _getFragmentContainerRect();
-  const left = rect.left;
-  const right = rect.right;
-  // 距离越深速度越大：边缘处为 0，Zone 边界处为 MAX（近边缘慢、越往里越快）
-  let dir = 0;
-  let speed = 0;
-  if (_dragClientX < left + EDGE_SCROLL_ZONE_PX) {
-    const depth = Math.max(0, Math.min(EDGE_SCROLL_ZONE_PX, (left + EDGE_SCROLL_ZONE_PX) - _dragClientX));
-    dir = -1;
-    speed = (depth / EDGE_SCROLL_ZONE_PX) * EDGE_SCROLL_MAX_SPEED_PX_S;
-  } else if (_dragClientX > right - EDGE_SCROLL_ZONE_PX) {
-    const depth = Math.max(0, Math.min(EDGE_SCROLL_ZONE_PX, _dragClientX - (right - EDGE_SCROLL_ZONE_PX)));
-    dir = 1;
-    speed = (depth / EDGE_SCROLL_ZONE_PX) * EDGE_SCROLL_MAX_SPEED_PX_S;
-  }
-  return { dir, speed };
+  return computeTimelineEdgeScroll(
+    _dragClientX,
+    rect.left,
+    rect.right,
+    EDGE_SCROLL_ZONE_PX,
+    EDGE_SCROLL_MAX_SPEED_PX_S,
+  );
 }
 
 function _edgeScrollTick(ts) {
@@ -346,6 +341,53 @@ function _stopEdgeScroll() {
     _edgeScrollRaf = 0;
   }
   _edgeScrollLastTs = 0;
+}
+
+function _panEdgeScrollTick(ts) {
+  const drag = state.dragState;
+  if (!drag || drag.type !== 'pan' || drag.panMode !== 'loupe' || !drag.panStarted) {
+    _panEdgeScrollRaf = 0;
+    return;
+  }
+  const dt = _panEdgeScrollLastTs
+    ? Math.min(EDGE_SCROLL_MAX_DT_S, Math.max(0, (ts - _panEdgeScrollLastTs) / 1000))
+    : 0;
+  _panEdgeScrollLastTs = ts;
+  const { dir, speed } = _applyEdgeScrollAtPointer();
+  if (dir !== 0 && speed > 0 && dt > 0) {
+    const prevScroll = state.fragmentScrollX;
+    const maxScroll = getMaxFragmentScrollX();
+    const nextScroll = Math.max(0, Math.min(maxScroll, prevScroll + dir * speed * dt));
+    if (nextScroll !== prevScroll) {
+      state.fragmentScrollX = nextScroll;
+      drag.loupeFocusBeat = Math.max(0, Math.min(
+        drag.fragment.duration,
+        drag.loupeFocusBeat + (nextScroll - prevScroll) / getBeatWidth(),
+      ));
+      markUserViewActivity();
+      renderFragmentTimeline();
+      _updateFragmentLoupe({ clientX: _dragClientX, clientY: _dragClientY });
+    }
+    if (nextScroll === prevScroll && (dir < 0 ? prevScroll <= 0 : prevScroll >= maxScroll)) {
+      _panEdgeScrollRaf = 0;
+      return;
+    }
+  }
+  _panEdgeScrollRaf = requestAnimationFrame(_panEdgeScrollTick);
+}
+
+function _startPanEdgeScroll() {
+  if (_panEdgeScrollRaf) return;
+  _panEdgeScrollLastTs = 0;
+  _panEdgeScrollRaf = requestAnimationFrame(_panEdgeScrollTick);
+}
+
+function _stopPanEdgeScroll() {
+  if (_panEdgeScrollRaf) {
+    cancelAnimationFrame(_panEdgeScrollRaf);
+    _panEdgeScrollRaf = 0;
+  }
+  _panEdgeScrollLastTs = 0;
 }
 
 // Window 级拖拽跟踪：playhead 拖拽期间把 mousemove/mouseup 挂到 window，
@@ -526,6 +568,8 @@ dom.fragmentCanvas.addEventListener('mousedown', (e) => {
 
   if (e.button === 2) {
     _clickStartPos = null;
+    _dragClientX = e.clientX;
+    _dragClientY = e.clientY;
     _suppressPanContextMenu = false;
     state.fragmentDragSnapshot = null;
     const fragment = findFragmentForPointer(fragments, singers, x, y, beatWidth);
@@ -645,6 +689,8 @@ dom.fragmentCanvas.addEventListener('mousemove', (e) => {
 
   let pendingUpdate = null;
   if (state.dragState.type === 'pan') {
+    _dragClientX = e.clientX;
+    _dragClientY = e.clientY;
     const threshold = state.dragState.panStarted ? 0 : CLICK_THRESHOLD;
     if (state.dragState.panMode === 'loupe') {
       if (!state.dragState.fragment) return;
@@ -654,6 +700,7 @@ dom.fragmentCanvas.addEventListener('mousemove', (e) => {
         e.clientY - state.dragState.startClientY,
         state.dragState.fragment.duration,
         threshold,
+        getBeatWidth(),
       );
       if (focusBeat === null) return;
       state.dragState.loupeFocusBeat = focusBeat;
@@ -674,6 +721,7 @@ dom.fragmentCanvas.addEventListener('mousemove', (e) => {
     }
     state.dragState.panStarted = true;
     _suppressPanContextMenu = true;
+    if (state.dragState.panMode === 'loupe') _startPanEdgeScroll();
   } else if (state.dragState.type === 'move-accompaniment') {
     const newStart = Math.max(0, state.dragState.originalStart + dx);
     pendingUpdate = { accompanimentStartTime: Math.round(newStart * 4) / 4 };
@@ -742,6 +790,7 @@ dom.fragmentCanvas.addEventListener('mousemove', (e) => {
 
 dom.fragmentCanvas.addEventListener('mouseup', (e) => {
   hideTimelineLoupe();
+  _stopPanEdgeScroll();
   dom.fragmentCanvas.style.cursor = 'default';
   if (e.button === 2 && state.dragState?.type === 'pan') {
     _clickStartPos = null;
@@ -800,6 +849,7 @@ dom.fragmentCanvas.addEventListener('mouseleave', () => {
   }
   _hoverPending = null;
   hideTimelineLoupe();
+  _stopPanEdgeScroll();
   dom.fragmentCanvas.style.cursor = 'default';
   if (state.dragState?.type === 'move-accompaniment') {
     markDirty();
@@ -814,6 +864,7 @@ dom.fragmentCanvas.addEventListener('mouseleave', () => {
 });
 
 window.addEventListener('mouseup', (e) => {
+  _stopPanEdgeScroll();
   if (e.button !== 2 || state.dragState?.type !== 'pan') return;
   hideTimelineLoupe();
   dom.fragmentCanvas.style.cursor = 'default';
@@ -824,6 +875,7 @@ window.addEventListener('mouseup', (e) => {
 
 function _cancelPanOnFocusLoss() {
   hideTimelineLoupe();
+  _stopPanEdgeScroll();
   if (state.dragState?.type !== 'pan') return;
   dom.fragmentCanvas.style.cursor = 'default';
   _clickStartPos = null;
@@ -834,7 +886,10 @@ function _cancelPanOnFocusLoss() {
 window.addEventListener('blur', _cancelPanOnFocusLoss);
 window.addEventListener('pointercancel', _cancelPanOnFocusLoss);
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) hideTimelineLoupe();
+  if (document.hidden) {
+    hideTimelineLoupe();
+    _stopPanEdgeScroll();
+  }
 });
 
 dom.fragmentCanvas.addEventListener('dblclick', (e) => {

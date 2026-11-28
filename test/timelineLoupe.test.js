@@ -5,6 +5,7 @@ const {
   isTimelineHeaderAt,
   computeTimelinePanScroll,
   computeLoupePanFocus,
+  computeTimelineEdgeScroll,
   computeLoupePlayheadBeat,
   findFragmentForPointer,
   findFragmentAtPoint,
@@ -86,12 +87,29 @@ describe('主时间轴 MIDI 放大镜', () => {
   });
 
   it('普通右键只平移放大镜焦点，Shift 右键保持主时间轴平移', () => {
-    expect(computeLoupePanFocus(8, 2, 1, 16, 3)).to.equal(null);
-    expect(computeLoupePanFocus(8, 42.5, 0, 16, 3)).to.equal(7);
-    expect(computeLoupePanFocus(8, -42.5, 0, 16, 3)).to.equal(9);
-    expect(computeLoupePanFocus(1, 100, 0, 16, 3)).to.equal(0);
-    expect(computeLoupePanFocus(15, -100, 0, 16, 3)).to.equal(16);
+    expect(computeLoupePanFocus(8, 2, 1, 16, 3, 40)).to.equal(null);
+    expect(computeLoupePanFocus(8, 40, 0, 16, 3, 40)).to.equal(9);
+    expect(computeLoupePanFocus(8, 80, 0, 16, 3, 40)).to.equal(10);
+    expect(computeLoupePanFocus(8, 80, 0, 16, 3, 80)).to.equal(9);
+    expect(computeLoupePanFocus(1, -100, 0, 16, 3, 40)).to.equal(0);
+    expect(computeLoupePanFocus(15, 100, 0, 16, 3, 40)).to.equal(16);
     expect(computeTimelinePanScroll(100, 50, 200, 200, 250, 220, 3)).to.deep.equal({ x: 50, y: 30 });
+  });
+
+  it('放大镜视野跟随主时间轴缩放', () => {
+    expect(computeLoupeViewport(fragment(), 8, 4)).to.deep.equal({ start: 6, end: 10, duration: 16 });
+    expect(computeLoupeViewport(fragment(), 8, 32)).to.deep.equal({ start: 0, end: 16, duration: 16 });
+  });
+
+  it('边缘自动滚动与进度条使用相同的方向和速度规则', () => {
+    expect(computeTimelineEdgeScroll(400, 100, 700)).to.deep.equal({ dir: 0, speed: 0 });
+    const left = computeTimelineEdgeScroll(110, 100, 700);
+    const right = computeTimelineEdgeScroll(690, 100, 700);
+    expect(left.dir).to.equal(-1);
+    expect(left.speed).to.be.greaterThan(0);
+    expect(right.dir).to.equal(1);
+    expect(right.speed).to.be.greaterThan(0);
+    expect(computeTimelineEdgeScroll(50, 100, 700).speed).to.equal(1500);
   });
 
   it('播放头只减一次分片起点，避免非零起始分片偏移', () => {

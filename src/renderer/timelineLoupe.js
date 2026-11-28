@@ -114,9 +114,13 @@ function _getAtlas(fragment) {
   return canvas;
 }
 
-export function computeLoupeViewport(fragment, focusBeat) {
+export function getLoupePlotWidth() {
+  return Math.min(LOUPE_WIDTH, window.innerWidth - LOUPE_MARGIN * 2) - PLOT_INSET_X * 2;
+}
+
+export function computeLoupeViewport(fragment, focusBeat, viewBeats = VIEW_BEATS) {
   const duration = Math.max(0.25, fragment.duration);
-  const span = Math.min(VIEW_BEATS, duration);
+  const span = Math.min(duration, Math.max(0.25, viewBeats));
   const safeFocus = Number.isFinite(focusBeat) ? focusBeat : duration / 2;
   const start = _clamp(safeFocus - span / 2, 0, duration - span);
   return { start, end: start + span, duration };
@@ -168,11 +172,21 @@ export function computeTimelinePanScroll(originalScrollX, originalScrollY, start
   };
 }
 
-export function computeLoupePanFocus(initialFocusBeat, deltaX, deltaY, duration, threshold, plotWidth = Math.min(LOUPE_WIDTH, window.innerWidth - LOUPE_MARGIN * 2) - PLOT_INSET_X * 2) {
+export function computeLoupePanFocus(initialFocusBeat, deltaX, deltaY, duration, threshold, beatWidth = 40) {
   if (Math.abs(deltaX) < threshold && Math.abs(deltaY) < threshold) return null;
-  const span = Math.min(VIEW_BEATS, Math.max(0.25, duration));
-  const pixelsPerBeat = plotWidth / span;
-  return _clamp(initialFocusBeat - deltaX / pixelsPerBeat, 0, duration);
+  return _clamp(initialFocusBeat + deltaX / beatWidth, 0, duration);
+}
+
+export function computeTimelineEdgeScroll(clientX, left, right, zone = 32, maxSpeed = 1500) {
+  if (clientX < left + zone) {
+    const depth = _clamp(left + zone - clientX, 0, zone);
+    return { dir: -1, speed: (depth / zone) * maxSpeed };
+  }
+  if (clientX > right - zone) {
+    const depth = _clamp(clientX - (right - zone), 0, zone);
+    return { dir: 1, speed: (depth / zone) * maxSpeed };
+  }
+  return { dir: 0, speed: 0 };
 }
 
 export function computeLoupePlayheadBeat(playheadSeconds, fragmentStartTime, bpm) {
@@ -299,7 +313,7 @@ function _render() {
   ctx.fillStyle = colors.hudBg;
   ctx.fillRect(0, 0, width, placement.height);
 
-  const view = computeLoupeViewport(fragment, focusBeat);
+  const view = computeLoupeViewport(fragment, focusBeat, options.viewBeats);
   const plotWidth = width - PLOT_INSET_X * 2;
   const beatWidth = plotWidth / (view.end - view.start);
   const bpm = options.bpm || 120;
