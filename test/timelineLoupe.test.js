@@ -4,6 +4,7 @@ const {
   computeLoupePlacement,
   isTimelineHeaderAt,
   computeTimelinePanScroll,
+  computeLoupePanFocus,
   computeLoupePlayheadBeat,
   findFragmentForPointer,
   findFragmentAtPoint,
@@ -82,6 +83,15 @@ describe('主时间轴 MIDI 放大镜', () => {
     const singers = [{ id: 's1', type: 'singer' }];
     expect(findFragmentForPointer(fragments, singers, 161, 12, 40)).to.equal(fragments[0]);
     expect(findFragmentForPointer(fragments, singers, 161, 40, 40)).to.equal(fragments[0]);
+  });
+
+  it('普通右键只平移放大镜焦点，Shift 右键保持主时间轴平移', () => {
+    expect(computeLoupePanFocus(8, 2, 1, 16, 3)).to.equal(null);
+    expect(computeLoupePanFocus(8, 42.5, 0, 16, 3)).to.equal(7);
+    expect(computeLoupePanFocus(8, -42.5, 0, 16, 3)).to.equal(9);
+    expect(computeLoupePanFocus(1, 100, 0, 16, 3)).to.equal(0);
+    expect(computeLoupePanFocus(15, -100, 0, 16, 3)).to.equal(16);
+    expect(computeTimelinePanScroll(100, 50, 200, 200, 250, 220, 3)).to.deep.equal({ x: 50, y: 30 });
   });
 
   it('播放头只减一次分片起点，避免非零起始分片偏移', () => {

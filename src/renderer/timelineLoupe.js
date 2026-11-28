@@ -168,6 +168,13 @@ export function computeTimelinePanScroll(originalScrollX, originalScrollY, start
   };
 }
 
+export function computeLoupePanFocus(initialFocusBeat, deltaX, deltaY, duration, threshold, plotWidth = Math.min(LOUPE_WIDTH, window.innerWidth - LOUPE_MARGIN * 2) - PLOT_INSET_X * 2) {
+  if (Math.abs(deltaX) < threshold && Math.abs(deltaY) < threshold) return null;
+  const span = Math.min(VIEW_BEATS, Math.max(0.25, duration));
+  const pixelsPerBeat = plotWidth / span;
+  return _clamp(initialFocusBeat - deltaX / pixelsPerBeat, 0, duration);
+}
+
 export function computeLoupePlayheadBeat(playheadSeconds, fragmentStartTime, bpm) {
   return (playheadSeconds * bpm / 60) - fragmentStartTime;
 }

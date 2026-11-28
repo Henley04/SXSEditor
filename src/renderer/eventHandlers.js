@@ -16,7 +16,7 @@ import { exportProjectMidi } from './midiExport.js';
 import { showMcpSetupDialog } from './mcpSetupDialog.js';
 import { showEnvCheckDialog } from './envCheckDialog.js';
 import { appendPluginContextItems, pluginContextItems } from './plugins/contributionContextMenu.js';
-import { showTimelineLoupe, hideTimelineLoupe, isTimelineHeaderAt, findFragmentForPointer, computeTimelinePanScroll } from './timelineLoupe.js';
+import { showTimelineLoupe, hideTimelineLoupe, isTimelineHeaderAt, findFragmentForPointer, computeTimelinePanScroll, computeLoupePanFocus } from './timelineLoupe.js';
 
 // Click-vs-drag tracking for fragment selection
 let _clickStartPos = null;
@@ -86,16 +86,16 @@ function _getCurrentPlayheadX() {
   return playbackTimeToX(getCurrentPlaybackSeconds());
 }
 
-function _showFragmentLoupe(fragment, pointer, mode, activeEdge = null, playheadSeconds = getCurrentPlaybackSeconds()) {
+function _showFragmentLoupe(fragment, pointer, mode, activeEdge = null, playheadSeconds = getCurrentPlaybackSeconds(), focusBeat = null) {
   const beatWidth = getBeatWidth();
   const x = _mouseToCanvasX(pointer);
-  let focusBeat = x / beatWidth - fragment.startTime;
-  if (activeEdge === 'left') focusBeat = 0;
-  if (activeEdge === 'right') focusBeat = fragment.duration;
+  let resolvedFocusBeat = focusBeat ?? x / beatWidth - fragment.startTime;
+  if (activeEdge === 'left') resolvedFocusBeat = 0;
+  if (activeEdge === 'right') resolvedFocusBeat = fragment.duration;
   const secondsPerBeat = 60 / (state.project.bpm || 120);
   showTimelineLoupe({
     fragment,
-    focusBeat,
+    focusBeat: resolvedFocusBeat,
     mode,
     activeEdge,
     playheadSeconds,
@@ -149,7 +149,13 @@ function _updateFragmentLoupe(pointer) {
   const activeEdge = drag.type === 'resize-left'
     ? 'left'
     : drag.type === 'resize-right' ? 'right' : null;
-  _showFragmentLoupe(previewFragment, pointer, 'fragment', activeEdge);
+  const focusBeat = drag.type === 'pan' && drag.panMode === 'loupe'
+    ? drag.loupeFocusBeat
+    : null;
+  const loupePointer = drag.type === 'pan' && drag.panMode === 'loupe'
+    ? { clientX: drag.anchorX, clientY: drag.anchorY }
+    : pointer;
+  _showFragmentLoupe(previewFragment, loupePointer, 'fragment', activeEdge, getCurrentPlaybackSeconds(), focusBeat);
 }
 
 /**
@@ -525,11 +531,15 @@ dom.fragmentCanvas.addEventListener('mousedown', (e) => {
     const fragment = findFragmentForPointer(fragments, singers, x, y, beatWidth);
     state.dragState = {
       type: 'pan',
+      panMode: e.shiftKey ? 'timeline' : 'loupe',
       fragment,
+      anchorX: e.clientX,
+      anchorY: e.clientY,
       startClientX: e.clientX,
       startClientY: e.clientY,
       originalScrollX: state.fragmentScrollX,
       originalScrollY: state.fragmentScrollY,
+      loupeFocusBeat: fragment ? x / beatWidth - fragment.startTime : null,
       panStarted: false,
     };
     dom.fragmentCanvas.style.cursor = 'grabbing';
@@ -618,7 +628,7 @@ dom.fragmentCanvas.addEventListener('mousedown', (e) => {
 
 dom.fragmentCanvas.addEventListener('mousemove', (e) => {
   // 拖拽 playhead 时的移动更新由 window 级监听 _onWindowPlayheadDragMove 统一处理
-  // （本事件会冒泡到 window），此处只负责非拖拽态的悬停光标/tooltip。
+  // （本事件会冒泡到 window），此处只负责非拖拽态的悬停光标/放大镜。
   if (_isPlayheadDragging) return;
 
   if (!state.dragState) {
@@ -635,21 +645,35 @@ dom.fragmentCanvas.addEventListener('mousemove', (e) => {
 
   let pendingUpdate = null;
   if (state.dragState.type === 'pan') {
-    const pan = computeTimelinePanScroll(
-      state.dragState.originalScrollX,
-      state.dragState.originalScrollY,
-      state.dragState.startClientX,
-      state.dragState.startClientY,
-      e.clientX,
-      e.clientY,
-      state.dragState.panStarted ? 0 : CLICK_THRESHOLD,
-    );
-    if (!pan) return;
+    const threshold = state.dragState.panStarted ? 0 : CLICK_THRESHOLD;
+    if (state.dragState.panMode === 'loupe') {
+      if (!state.dragState.fragment) return;
+      const focusBeat = computeLoupePanFocus(
+        state.dragState.loupeFocusBeat,
+        e.clientX - state.dragState.startClientX,
+        e.clientY - state.dragState.startClientY,
+        state.dragState.fragment.duration,
+        threshold,
+      );
+      if (focusBeat === null) return;
+      state.dragState.loupeFocusBeat = focusBeat;
+    } else {
+      const pan = computeTimelinePanScroll(
+        state.dragState.originalScrollX,
+        state.dragState.originalScrollY,
+        state.dragState.startClientX,
+        state.dragState.startClientY,
+        e.clientX,
+        e.clientY,
+        threshold,
+      );
+      if (!pan) return;
+      state.fragmentScrollX = pan.x;
+      state.fragmentScrollY = pan.y;
+      markUserViewActivity();
+    }
     state.dragState.panStarted = true;
     _suppressPanContextMenu = true;
-    state.fragmentScrollX = pan.x;
-    state.fragmentScrollY = pan.y;
-    markUserViewActivity();
   } else if (state.dragState.type === 'move-accompaniment') {
     const newStart = Math.max(0, state.dragState.originalStart + dx);
     pendingUpdate = { accompanimentStartTime: Math.round(newStart * 4) / 4 };
