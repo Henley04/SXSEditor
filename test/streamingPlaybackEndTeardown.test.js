@@ -38,15 +38,34 @@ const { resetFollowForTest } = require('../src/renderer/timelineRenderer.js');
 const SR = 24000;
 
 /** 手动泵帧的 rAF：返回队列，测试自己决定跑第几帧。 */
+let savedFrameApi = null;
 function installManualRaf() {
   const queue = [];
   const raf = (cb) => { queue.push(cb); return queue.length; };
   const caf = () => {};
+  if (!savedFrameApi) {
+    savedFrameApi = {
+      globalRaf: global.requestAnimationFrame,
+      globalCaf: global.cancelAnimationFrame,
+      winRaf: global.window.requestAnimationFrame,
+      winCaf: global.window.cancelAnimationFrame,
+    };
+  }
   global.requestAnimationFrame = raf;
   global.cancelAnimationFrame = caf;
   global.window.requestAnimationFrame = raf;
   global.window.cancelAnimationFrame = caf;
   return queue;
+}
+
+// 队列没人泵帧时，后续测试文件里的 requestAnimationFrame 回调会永久挂起。
+function uninstallManualRaf() {
+  if (!savedFrameApi) return;
+  global.requestAnimationFrame = savedFrameApi.globalRaf;
+  global.cancelAnimationFrame = savedFrameApi.globalCaf;
+  global.window.requestAnimationFrame = savedFrameApi.winRaf;
+  global.window.cancelAnimationFrame = savedFrameApi.winCaf;
+  savedFrameApi = null;
 }
 
 /** 可控制 currentTime 的最小 WebAudio 替身。 */
@@ -233,6 +252,7 @@ describe('流式播放自然结束的收尾与 bpm 兜底', () => {
   afterEach(() => {
     try { ap.stopPlayback(); } catch (_) { /* ignore */ }
     sinon.restore();
+    uninstallManualRaf();
     resetState();
     clearTrackGains();
     setTransport(TRANSPORT.IDLE);
