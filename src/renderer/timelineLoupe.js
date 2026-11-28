@@ -168,6 +168,16 @@ export function computeTimelinePanScroll(originalScrollX, originalScrollY, start
   };
 }
 
+export function computeLoupePlayheadBeat(playheadSeconds, fragmentStartTime, bpm) {
+  return (playheadSeconds * bpm / 60) - fragmentStartTime;
+}
+
+export function findFragmentForPointer(fragments, singers, x, y, beatWidth = 40) {
+  return isTimelineHeaderAt(y)
+    ? findFragmentAtX(fragments, singers, x, beatWidth)
+    : findFragmentAtPoint(fragments, singers, x, y, beatWidth);
+}
+
 export function findFragmentAtX(fragments, singers, x, beatWidth = 40) {
   for (const singer of singers) {
     if (singer.type === 'accompaniment') continue;
@@ -289,7 +299,6 @@ function _render() {
   const secondsPerBeat = 60 / bpm;
   const globalStart = options.projectStart + view.start * secondsPerBeat;
   const globalEnd = options.projectStart + view.end * secondsPerBeat;
-  const projectStart = options.projectStart || 0;
 
   ctx.fillStyle = colors.fgPrimary;
   ctx.font = '600 12px sans-serif';
@@ -363,7 +372,7 @@ function _render() {
   if (fragmentEndX > width - PLOT_INSET_X) _drawOffscreenBoundary(ctx, 'right', PLOT_TOP, PLOT_TOP + PLOT_HEIGHT);
 
   if (Number.isFinite(playheadSeconds)) {
-    const playheadBeat = ((playheadSeconds - projectStart) / secondsPerBeat) - fragment.startTime;
+    const playheadBeat = computeLoupePlayheadBeat(playheadSeconds, fragment.startTime, bpm);
     const playheadX = PLOT_INSET_X + (playheadBeat - view.start) * beatWidth;
     if (playheadX >= PLOT_INSET_X && playheadX <= width - PLOT_INSET_X) {
       ctx.strokeStyle = colors.playhead;

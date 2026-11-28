@@ -16,7 +16,7 @@ import { exportProjectMidi } from './midiExport.js';
 import { showMcpSetupDialog } from './mcpSetupDialog.js';
 import { showEnvCheckDialog } from './envCheckDialog.js';
 import { appendPluginContextItems, pluginContextItems } from './plugins/contributionContextMenu.js';
-import { showTimelineLoupe, hideTimelineLoupe, isTimelineHeaderAt, findFragmentAtPoint, findFragmentAtX, computeTimelinePanScroll } from './timelineLoupe.js';
+import { showTimelineLoupe, hideTimelineLoupe, isTimelineHeaderAt, findFragmentForPointer, computeTimelinePanScroll } from './timelineLoupe.js';
 
 // Click-vs-drag tracking for fragment selection
 let _clickStartPos = null;
@@ -112,7 +112,7 @@ function _updateSeekLoupe() {
   const pointer = { clientX: _dragClientX, clientY: _dragClientY };
   const x = _mouseToCanvasX(pointer);
   const y = _mouseToCanvasY(pointer);
-  const fragment = findFragmentAtPoint(
+  const fragment = findFragmentForPointer(
     trackManager.getFragments(),
     trackManager.getSingers(),
     x,
@@ -131,7 +131,7 @@ function _updateFragmentLoupe(pointer) {
   }
   let fragment = drag.fragment;
   if (!fragment && drag.type === 'pan') {
-    fragment = findFragmentAtPoint(
+    fragment = findFragmentForPointer(
       trackManager.getFragments(),
       trackManager.getSingers(),
       _mouseToCanvasX(pointer),
@@ -169,10 +169,11 @@ function _processHoverMove() {
   const onPlayhead = Math.abs(x - playheadX) <= PLAYHEAD_HIT_WIDTH / 2;
   const onHeader = isTimelineHeaderAt(y);
   const fragment = onHeader
-    ? findFragmentAtX(
+    ? findFragmentForPointer(
       trackManager.getFragments(),
       trackManager.getSingers(),
       x,
+      y,
       getBeatWidth(),
     )
     : null;
@@ -521,7 +522,7 @@ dom.fragmentCanvas.addEventListener('mousedown', (e) => {
     _clickStartPos = null;
     _suppressPanContextMenu = false;
     state.fragmentDragSnapshot = null;
-    const fragment = findFragmentAtPoint(fragments, singers, x, y, beatWidth);
+    const fragment = findFragmentForPointer(fragments, singers, x, y, beatWidth);
     state.dragState = {
       type: 'pan',
       fragment,

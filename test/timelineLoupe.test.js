@@ -4,6 +4,8 @@ const {
   computeLoupePlacement,
   isTimelineHeaderAt,
   computeTimelinePanScroll,
+  computeLoupePlayheadBeat,
+  findFragmentForPointer,
   findFragmentAtPoint,
   findFragmentAtX,
   showTimelineLoupe,
@@ -75,6 +77,17 @@ describe('主时间轴 MIDI 放大镜', () => {
     expect(isTimelineHeaderAt(24)).to.equal(true);
     expect(isTimelineHeaderAt(25)).to.equal(false);
     expect(isTimelineHeaderAt(-1)).to.equal(false);
+
+    const fragments = [fragment()];
+    const singers = [{ id: 's1', type: 'singer' }];
+    expect(findFragmentForPointer(fragments, singers, 161, 12, 40)).to.equal(fragments[0]);
+    expect(findFragmentForPointer(fragments, singers, 161, 40, 40)).to.equal(fragments[0]);
+  });
+
+  it('播放头只减一次分片起点，避免非零起始分片偏移', () => {
+    expect(computeLoupePlayheadBeat(4, 4, 120)).to.equal(4);
+    expect(computeLoupePlayheadBeat(2, 4, 120)).to.equal(0);
+    expect(computeLoupePlayheadBeat(6, 4, 120)).to.equal(8);
   });
 
   it('右键拖动平移视角，点击阈值内不滚动', () => {
@@ -130,6 +143,24 @@ describe('主时间轴 MIDI 放大镜', () => {
     expect(ctx.__ops('fillRect').length).to.be.at.least(2);
     expect(ctx.__ops('fillText').some(call => call.args[0] === 'Test fragment')).to.equal(true);
     expect(ctx.__calls.some(call => call.op === 'moveTo' && call.args[0] === 10 && call.args[1] === 24)).to.equal(true);
+  });
+
+  it('MIDI 裁剪使用分片本地拍位置', async () => {
+    showTimelineLoupe(options({ focusBeat: 0, playheadSeconds: null }));
+    await nextFrame();
+    const root = document.querySelector('.timeline-loupe');
+    const ctx = global.__canvasContextOf(root.querySelector('canvas'));
+    const draw = ctx.__ops('drawImage').slice(-1)[0].args;
+    expect(draw[1]).to.equal(0);
+    expect(draw[3]).to.equal(draw[0].width / 2);
+  });
+
+  it('非零起始分片的播放头绘制在正确拍位置', async () => {
+    showTimelineLoupe(options({ focusBeat: 4, playheadSeconds: 3.75 }));
+    await nextFrame();
+    const root = document.querySelector('.timeline-loupe');
+    const ctx = global.__canvasContextOf(root.querySelector('canvas'));
+    expect(ctx.__calls.some(call => call.op === 'moveTo' && call.args[0] === 158.75 && call.args[1] === 24)).to.equal(true);
   });
 
   it('连续移动只裁剪重绘，不重建音符图或 canvas', async () => {
