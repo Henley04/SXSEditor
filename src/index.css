@@ -533,6 +533,21 @@
   pointer-events: none;
 }
 
+.timeline-loupe {
+  position: fixed;
+  z-index: 9998;
+  overflow: hidden;
+  border: 1px solid var(--border-strong, #3a3a52);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.38);
+  pointer-events: none;
+  user-select: none;
+}
+
+.timeline-loupe canvas {
+  display: block;
+}
+
 #piano-roll-container {
   flex: 1;
   display: flex;

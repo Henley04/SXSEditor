@@ -16,6 +16,7 @@ import { exportProjectMidi } from './midiExport.js';
 import { showMcpSetupDialog } from './mcpSetupDialog.js';
 import { showEnvCheckDialog } from './envCheckDialog.js';
 import { appendPluginContextItems, pluginContextItems } from './plugins/contributionContextMenu.js';
+import { showTimelineLoupe, hideTimelineLoupe, isTimelineHeaderAt, findFragmentAtPoint, findFragmentAtX, computeTimelinePanScroll } from './timelineLoupe.js';
 
 // Click-vs-drag tracking for fragment selection
 let _clickStartPos = null;
@@ -29,13 +30,12 @@ let _lastBoundsSyncAt = -Infinity;
 
 // Playhead drag state — 拖拽进度条时记录是否在拖拽 playhead
 let _isPlayheadDragging = false;
+let _suppressPanContextMenu = false;
 // 拖拽开始时是否正在播放。mouseup 时若为 true，则从新位置恢复播放。
 // 拖拽期间只更新视觉（不重启 source），避免每次 mousemove 重启播放导致卡顿。
 let _wasPlayingBeforeDrag = false;
-// Playhead tooltip 元素（懒创建）
-let _playheadTooltip = null;
 // 非拖拽悬停 mousemove 的 rAF 合并：只保留最新一次坐标，
-// 每帧最多更新一次 tooltip / cursor，避免高频事件里反复做命中测试与样式写。
+// 每帧最多更新一次放大镜 / cursor，避免高频事件里反复做命中测试与样式写。
 let _hoverRaf = 0;
 let _hoverPending = null;
 
@@ -74,43 +74,9 @@ let _edgeScrollRaf = 0;
 let _edgeScrollLastTs = 0;
 // P3: 滚到边界后循环会停；只有指针曾回到中间区再进入边缘才重启，避免边界处每帧空转。
 let _edgeScrollWasCentered = true;
-// 最近一次拖拽指针位置（clientX），供边缘滚屏每帧重算世界坐标。
+// 最近一次拖拽指针位置，供边缘滚屏与放大镜共用。
 let _dragClientX = 0;
-
-function _ensurePlayheadTooltip() {
-  if (_playheadTooltip && document.body.contains(_playheadTooltip)) return _playheadTooltip;
-  _playheadTooltip = document.createElement('div');
-  _playheadTooltip.className = 'playhead-tooltip';
-  _playheadTooltip.style.cssText = `
-    position: fixed;
-    z-index: 9999;
-    padding: 4px 8px;
-    background: var(--bg-tooltip, #1a1a2e);
-    color: var(--fg-tooltip, #e0e0f0);
-    border: 1px solid var(--border-tooltip, #3a3a5a);
-    border-radius: 3px;
-    font-size: 11px;
-    font-family: sans-serif;
-    pointer-events: none;
-    white-space: nowrap;
-    box-shadow: 0 2px 6px rgba(0,0,0,0.4);
-    display: none;
-  `;
-  document.body.appendChild(_playheadTooltip);
-  return _playheadTooltip;
-}
-
-function _showPlayheadTooltip(clientX, clientY, seconds) {
-  const tip = _ensurePlayheadTooltip();
-  tip.textContent = formatTime(seconds) + ' · ' + t('main.dragToSeek');
-  tip.style.left = (clientX + 12) + 'px';
-  tip.style.top = (clientY + 12) + 'px';
-  tip.style.display = 'block';
-}
-
-function _hidePlayheadTooltip() {
-  if (_playheadTooltip) _playheadTooltip.style.display = 'none';
-}
+let _dragClientY = 0;
 
 /**
  * 计算当前播放头在 fragment canvas 内部坐标系下的 X。
@@ -120,8 +86,74 @@ function _getCurrentPlayheadX() {
   return playbackTimeToX(getCurrentPlaybackSeconds());
 }
 
+function _showFragmentLoupe(fragment, pointer, mode, activeEdge = null, playheadSeconds = getCurrentPlaybackSeconds()) {
+  const beatWidth = getBeatWidth();
+  const x = _mouseToCanvasX(pointer);
+  let focusBeat = x / beatWidth - fragment.startTime;
+  if (activeEdge === 'left') focusBeat = 0;
+  if (activeEdge === 'right') focusBeat = fragment.duration;
+  const secondsPerBeat = 60 / (state.project.bpm || 120);
+  showTimelineLoupe({
+    fragment,
+    focusBeat,
+    mode,
+    activeEdge,
+    playheadSeconds,
+    anchorX: pointer.clientX,
+    anchorY: pointer.clientY,
+    bounds: _getFragmentContainerRect(),
+    bpm: state.project.bpm || 120,
+    timeSignature: state.project.timeSignature,
+    projectStart: fragment.startTime * secondsPerBeat,
+  });
+}
+
+function _updateSeekLoupe() {
+  const pointer = { clientX: _dragClientX, clientY: _dragClientY };
+  const x = _mouseToCanvasX(pointer);
+  const y = _mouseToCanvasY(pointer);
+  const fragment = findFragmentAtPoint(
+    trackManager.getFragments(),
+    trackManager.getSingers(),
+    x,
+    y,
+    getBeatWidth(),
+  );
+  if (fragment) _showFragmentLoupe(fragment, pointer, 'seek', null, state.playbackPauseOffset);
+  else hideTimelineLoupe();
+}
+
+function _updateFragmentLoupe(pointer) {
+  const drag = state.dragState;
+  if (!drag) {
+    hideTimelineLoupe();
+    return;
+  }
+  let fragment = drag.fragment;
+  if (!fragment && drag.type === 'pan') {
+    fragment = findFragmentAtPoint(
+      trackManager.getFragments(),
+      trackManager.getSingers(),
+      _mouseToCanvasX(pointer),
+      _mouseToCanvasY(pointer),
+      getBeatWidth(),
+    );
+  }
+  if (!fragment) {
+    hideTimelineLoupe();
+    return;
+  }
+  const previewFragment = drag.pendingUpdate
+    ? { ...fragment, ...drag.pendingUpdate }
+    : fragment;
+  const activeEdge = drag.type === 'resize-left'
+    ? 'left'
+    : drag.type === 'resize-right' ? 'right' : null;
+  _showFragmentLoupe(previewFragment, pointer, 'fragment', activeEdge);
+}
+
 /**
- * 非拖拽悬停的合并刷新：读取最新一次 mousemove 坐标，更新光标 / tooltip。
+ * 非拖拽悬停的合并刷新：读取最新一次 mousemove 坐标，更新光标 / 放大镜。
  * 拖拽或 playhead 拖拽开始后直接丢弃，避免与拖拽路径抢状态。
  */
 function _processHoverMove() {
@@ -135,15 +167,18 @@ function _processHoverMove() {
   const playheadX = _getCurrentPlayheadX();
   // 空工程 / 0 秒 / 未播放时播放头同样可见可拖（DAW 契约），不再用音频/位置前置条件。
   const onPlayhead = Math.abs(x - playheadX) <= PLAYHEAD_HIT_WIDTH / 2;
-  const onHeader = y <= HEADER_HEIGHT;
-  if (onPlayhead || onHeader) {
-    dom.fragmentCanvas.style.cursor = 'ew-resize';
-    const tipSeconds = _canvasXToClampedSeconds(x);
-    _showPlayheadTooltip(pending.clientX, pending.clientY, tipSeconds);
-  } else {
-    dom.fragmentCanvas.style.cursor = 'default';
-    _hidePlayheadTooltip();
-  }
+  const onHeader = isTimelineHeaderAt(y);
+  const fragment = onHeader
+    ? findFragmentAtX(
+      trackManager.getFragments(),
+      trackManager.getSingers(),
+      x,
+      getBeatWidth(),
+    )
+    : null;
+  dom.fragmentCanvas.style.cursor = onPlayhead || onHeader ? 'ew-resize' : 'default';
+  if (fragment) _showFragmentLoupe(fragment, pending, 'inspect');
+  else hideTimelineLoupe();
 }
 
 /**
@@ -188,6 +223,7 @@ function _canvasXToClampedSeconds(x) {
 function _updatePlayheadVisual(seconds) {
   state.playbackPauseOffset = seconds;
   setTimeDisplay(formatTime(seconds));
+  _updateSeekLoupe();
   _playheadDragPendingSeconds = seconds;
   if (!_playheadDragRaf) {
     _playheadDragRaf = requestAnimationFrame(() => {
@@ -206,7 +242,7 @@ function _endPlayheadDrag() {
   _isPlayheadDragging = false;
   _stopEdgeScroll();
   _detachPlayheadDragWindowListeners();
-  _hidePlayheadTooltip();
+  hideTimelineLoupe();
   if (_playheadDragRaf) {
     cancelAnimationFrame(_playheadDragRaf);
     _playheadDragRaf = 0;
@@ -314,6 +350,7 @@ function _stopEdgeScroll() {
 function _onWindowPlayheadDragMove(e) {
   if (!_isPlayheadDragging) return;
   _dragClientX = e.clientX;
+  _dragClientY = e.clientY;
   const x = _mouseToCanvasX(e);
   _updatePlayheadVisual(_canvasXToClampedSeconds(x));
   // P3: 滚到边界后循环已停（_edgeScrollRaf=0）。若指针回到中间区再进入边缘，
@@ -480,6 +517,25 @@ dom.fragmentCanvas.addEventListener('mousedown', (e) => {
   // Record click position for click-vs-drag detection
   _clickStartPos = { x: e.clientX, y: e.clientY };
 
+  if (e.button === 2) {
+    _clickStartPos = null;
+    _suppressPanContextMenu = false;
+    state.fragmentDragSnapshot = null;
+    const fragment = findFragmentAtPoint(fragments, singers, x, y, beatWidth);
+    state.dragState = {
+      type: 'pan',
+      fragment,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      originalScrollX: state.fragmentScrollX,
+      originalScrollY: state.fragmentScrollY,
+      panStarted: false,
+    };
+    dom.fragmentCanvas.style.cursor = 'grabbing';
+    if (fragment) _updateFragmentLoupe(e);
+    return;
+  }
+
   // 左键点击播放头三角形手柄或 header 区域 → 开始拖拽设置/跳转播放位置
   // 优先级高于分片拖拽，避免 playhead 卡在分片边缘时无法拖动
   // 拖拽期间只更新视觉（不重启 source），mouseup 时若之前在播放则恢复播放。
@@ -487,7 +543,7 @@ dom.fragmentCanvas.addEventListener('mousedown', (e) => {
     const playheadX = _getCurrentPlayheadX();
     // 与悬停命中一致：0 秒 / 空工程也能点击 header 定位、拖动播放头。
     const onPlayhead = Math.abs(x - playheadX) <= PLAYHEAD_HIT_WIDTH / 2;
-    const onHeader = y <= HEADER_HEIGHT;
+    const onHeader = isTimelineHeaderAt(y);
     if (onPlayhead || onHeader) {
       const newSeconds = _canvasXToClampedSeconds(x);
       if (state.isPlaying) {
@@ -498,13 +554,13 @@ dom.fragmentCanvas.addEventListener('mousedown', (e) => {
       }
       _isPlayheadDragging = true;
       _dragClientX = e.clientX;
+      _dragClientY = e.clientY;
       // 拖拽期间暂停分页跟随，启动边缘自动滚屏；松手时 resetFollowAnchor() 重建锚点。
       pauseFollow();
       _edgeScrollWasCentered = true;
       _attachPlayheadDragWindowListeners();
       _startEdgeScroll();
       _updatePlayheadVisual(newSeconds);
-      _hidePlayheadTooltip();
       return;
     }
   }
@@ -535,16 +591,19 @@ dom.fragmentCanvas.addEventListener('mousedown', (e) => {
         if (x >= fragX - 4 && x <= fragX + 4) {
           state.dragState = { type: 'resize-left', fragment, startX: x, originalStart: fragment.startTime, originalDuration: fragment.duration };
           state.fragmentDragSnapshot = { startTime: fragment.startTime, duration: fragment.duration };
+          _updateFragmentLoupe(e);
           return;
         }
         if (x >= fragX + fragWidth - 4 && x <= fragX + fragWidth + 4) {
           state.dragState = { type: 'resize-right', fragment, startX: x, originalStart: fragment.startTime, originalDuration: fragment.duration };
           state.fragmentDragSnapshot = { startTime: fragment.startTime, duration: fragment.duration };
+          _updateFragmentLoupe(e);
           return;
         }
         if (x >= fragX && x <= fragX + fragWidth) {
           state.dragState = { type: 'move', fragment, startX: x, startY: y, originalStart: fragment.startTime, originalSingerId: fragment.singerId };
           state.fragmentDragSnapshot = { startTime: fragment.startTime, duration: fragment.duration, singerId: fragment.singerId };
+          _updateFragmentLoupe(e);
           return;
         }
       }
@@ -571,10 +630,26 @@ dom.fragmentCanvas.addEventListener('mousemove', (e) => {
   const x = _mouseToCanvasX(e);
   const y = _mouseToCanvasY(e);
   const beatWidth = getBeatWidth();
-  const dx = (x - state.dragState.startX) / beatWidth;
+  const dx = state.dragState.type === 'pan' ? 0 : (x - state.dragState.startX) / beatWidth;
 
   let pendingUpdate = null;
-  if (state.dragState.type === 'move-accompaniment') {
+  if (state.dragState.type === 'pan') {
+    const pan = computeTimelinePanScroll(
+      state.dragState.originalScrollX,
+      state.dragState.originalScrollY,
+      state.dragState.startClientX,
+      state.dragState.startClientY,
+      e.clientX,
+      e.clientY,
+      state.dragState.panStarted ? 0 : CLICK_THRESHOLD,
+    );
+    if (!pan) return;
+    state.dragState.panStarted = true;
+    _suppressPanContextMenu = true;
+    state.fragmentScrollX = pan.x;
+    state.fragmentScrollY = pan.y;
+    markUserViewActivity();
+  } else if (state.dragState.type === 'move-accompaniment') {
     const newStart = Math.max(0, state.dragState.originalStart + dx);
     pendingUpdate = { accompanimentStartTime: Math.round(newStart * 4) / 4 };
   } else if (state.dragState.type === 'move') {
@@ -607,6 +682,7 @@ dom.fragmentCanvas.addEventListener('mousemove', (e) => {
   // Coalesce high-frequency mousemove events. Applying track updates only once
   // per animation frame keeps long-fragment drags responsive and avoids IPC spam.
   if (pendingUpdate) state.dragState.pendingUpdate = pendingUpdate;
+  _updateFragmentLoupe(e);
 
   if (!state.renderPending) {
     state.renderPending = true;
@@ -623,7 +699,7 @@ dom.fragmentCanvas.addEventListener('mousemove', (e) => {
       renderFragmentTimeline();
       // 跨进程同步降频：拖拽期间每 ~32ms 一次，mouseup 的 finishDrag
       // 仍会做最终精确同步（含换轨路由），编辑器跟随观感不受影响。
-      if (window.electronAPI?.updateFragmentBounds && state.dragState?.fragment) {
+      if (window.electronAPI?.updateFragmentBounds && state.dragState?.fragment && state.dragState.type !== 'pan') {
         const now = performance.now();
         if (now - _lastBoundsSyncAt >= BOUNDS_SYNC_INTERVAL_MS) {
           _lastBoundsSyncAt = now;
@@ -640,6 +716,14 @@ dom.fragmentCanvas.addEventListener('mousemove', (e) => {
 });
 
 dom.fragmentCanvas.addEventListener('mouseup', (e) => {
+  hideTimelineLoupe();
+  dom.fragmentCanvas.style.cursor = 'default';
+  if (e.button === 2 && state.dragState?.type === 'pan') {
+    _clickStartPos = null;
+    finishDrag();
+    renderFragmentTimeline();
+    return;
+  }
   // 结束 playhead 拖拽：若拖拽前正在播放，从新位置恢复播放
   if (_isPlayheadDragging) {
     _endPlayheadDrag();
@@ -684,12 +768,14 @@ dom.fragmentCanvas.addEventListener('mouseup', (e) => {
   finishDrag();
 });
 dom.fragmentCanvas.addEventListener('mouseleave', () => {
-  // 丢弃尚未执行的悬停刷新，避免鼠标已离开后又被 rAF 重新弹出 tooltip。
+  // 丢弃尚未执行的悬停刷新，避免鼠标已离开后又被 rAF 重新弹出放大镜。
   if (_hoverRaf) {
     cancelAnimationFrame(_hoverRaf);
     _hoverRaf = 0;
   }
   _hoverPending = null;
+  hideTimelineLoupe();
+  dom.fragmentCanvas.style.cursor = 'default';
   if (state.dragState?.type === 'move-accompaniment') {
     markDirty();
     state.dragState = null;
@@ -700,6 +786,30 @@ dom.fragmentCanvas.addEventListener('mouseleave', () => {
   // canvas 内侧采样定格为终值，造成归零残留（0.08~0.13s，取决于速度）。
   // 拖拽由 window 级 mouseup/blur（_onWindowPlayheadDragUp）收尾。
   finishDrag();
+});
+
+window.addEventListener('mouseup', (e) => {
+  if (e.button !== 2 || state.dragState?.type !== 'pan') return;
+  hideTimelineLoupe();
+  dom.fragmentCanvas.style.cursor = 'default';
+  _clickStartPos = null;
+  finishDrag();
+  renderFragmentTimeline();
+});
+
+function _cancelPanOnFocusLoss() {
+  hideTimelineLoupe();
+  if (state.dragState?.type !== 'pan') return;
+  dom.fragmentCanvas.style.cursor = 'default';
+  _clickStartPos = null;
+  finishDrag();
+  renderFragmentTimeline();
+}
+
+window.addEventListener('blur', _cancelPanOnFocusLoss);
+window.addEventListener('pointercancel', _cancelPanOnFocusLoss);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) hideTimelineLoupe();
 });
 
 dom.fragmentCanvas.addEventListener('dblclick', (e) => {
@@ -732,6 +842,10 @@ dom.fragmentCanvas.addEventListener('dblclick', (e) => {
 
 dom.fragmentCanvas.addEventListener('contextmenu', (e) => {
   e.preventDefault();
+  if (_suppressPanContextMenu || (state.dragState?.type === 'pan' && state.dragState.panStarted)) {
+    _suppressPanContextMenu = false;
+    return;
+  }
   // 虚拟坐标系（与 mousedown/绘制侧一致）
   const x = _mouseToCanvasX(e);
   const y = _mouseToCanvasY(e);
@@ -798,6 +912,7 @@ function _processPendingWheel() {
   _wheelAcc.has = false;
 
   if (target === dom.fragmentContainer) {
+    hideTimelineLoupe();
     if (zoom) {
       const containerRect = _getFragmentContainerRect();
       const mouseXInContainer = clientX - containerRect.left;

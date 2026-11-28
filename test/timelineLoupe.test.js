@@ -1,0 +1,189 @@
+const { expect } = require('chai');
+const {
+  computeLoupeViewport,
+  computeLoupePlacement,
+  isTimelineHeaderAt,
+  computeTimelinePanScroll,
+  findFragmentAtPoint,
+  findFragmentAtX,
+  showTimelineLoupe,
+  hideTimelineLoupe,
+  invalidateTimelineLoupeCache,
+} = require('../src/renderer/timelineLoupe.js');
+
+const originalRequestAnimationFrame = global.requestAnimationFrame;
+const originalCancelAnimationFrame = global.cancelAnimationFrame;
+global.requestAnimationFrame = window.requestAnimationFrame.bind(window);
+global.cancelAnimationFrame = window.cancelAnimationFrame.bind(window);
+
+function nextFrame() {
+  return new Promise(resolve => requestAnimationFrame(resolve));
+}
+
+function fragment(overrides = {}) {
+  return {
+    id: 'f1',
+    singerId: 's1',
+    name: 'Test fragment',
+    startTime: 4,
+    duration: 16,
+    color: '#5b8def',
+    notes: [
+      { start: 0, duration: 1, pitch: 60 },
+      { start: 7.5, duration: 0.5, pitch: 72 },
+    ],
+    ...overrides,
+  };
+}
+
+function options(overrides = {}) {
+  return {
+    fragment: fragment(),
+    focusBeat: 8,
+    mode: 'seek',
+    activeEdge: null,
+    playheadSeconds: 4,
+    anchorX: 600,
+    anchorY: 300,
+    bounds: { top: 100, bottom: 500 },
+    bpm: 120,
+    timeSignature: [4, 4],
+    projectStart: 2,
+    ...overrides,
+  };
+}
+
+describe('主时间轴 MIDI 放大镜', () => {
+  beforeEach(() => {
+    hideTimelineLoupe();
+    invalidateTimelineLoupeCache();
+    Object.defineProperty(window, 'innerWidth', { value: 1200, configurable: true });
+    Object.defineProperty(window, 'innerHeight', { value: 800, configurable: true });
+  });
+
+  after(() => {
+    hideTimelineLoupe();
+    invalidateTimelineLoupeCache();
+    document.querySelector('.timeline-loupe')?.remove();
+    global.requestAnimationFrame = originalRequestAnimationFrame;
+    global.cancelAnimationFrame = originalCancelAnimationFrame;
+  });
+
+  it('放大镜与进度条拖动共用同一个表头命中区域', () => {
+    expect(isTimelineHeaderAt(0)).to.equal(true);
+    expect(isTimelineHeaderAt(12)).to.equal(true);
+    expect(isTimelineHeaderAt(24)).to.equal(true);
+    expect(isTimelineHeaderAt(25)).to.equal(false);
+    expect(isTimelineHeaderAt(-1)).to.equal(false);
+  });
+
+  it('右键拖动平移视角，点击阈值内不滚动', () => {
+    expect(computeTimelinePanScroll(100, 50, 200, 200, 202, 201, 3)).to.equal(null);
+    expect(computeTimelinePanScroll(100, 50, 200, 200, 250, 220, 3)).to.deep.equal({ x: 50, y: 30 });
+    expect(computeTimelinePanScroll(10, 0, 200, 200, 250, 220, 3)).to.deep.equal({ x: 0, y: 0 });
+  });
+
+  it('按缩放后的坐标命中分片音符区域', () => {
+    const fragments = [fragment()];
+    const singers = [{ id: 's1', type: 'singer' }];
+    expect(findFragmentAtPoint(fragments, singers, 161, 40, 40)).to.equal(fragments[0]);
+    expect(findFragmentAtPoint(fragments, singers, 161, 40, 80)).to.equal(null);
+    expect(findFragmentAtPoint(fragments, singers, 161, 27, 40)).to.equal(null);
+    expect(findFragmentAtPoint(fragments, singers, 161, 95, 40)).to.equal(null);
+  });
+
+  it('表头悬停可跨轨道查找该位置的分片', () => {
+    const fragments = [fragment()];
+    const singers = [{ id: 'accompaniment', type: 'accompaniment' }, { id: 's1', type: 'singer' }];
+    expect(findFragmentAtX(fragments, singers, 161, 40)).to.equal(fragments[0]);
+    expect(findFragmentAtX(fragments, singers, 10, 40)).to.equal(null);
+  });
+
+  it('短分片完整显示，长分片在两端不越界', () => {
+    const short = fragment({ duration: 4 });
+    expect(computeLoupeViewport(short, 2)).to.deep.equal({ start: 0, end: 4, duration: 4 });
+    expect(computeLoupeViewport(fragment(), 0)).to.deep.equal({ start: 0, end: 8, duration: 16 });
+    expect(computeLoupeViewport(fragment(), 16)).to.deep.equal({ start: 8, end: 16, duration: 16 });
+    expect(computeLoupeViewport(fragment(), 8)).to.deep.equal({ start: 4, end: 12, duration: 16 });
+  });
+
+  it('悬停放大镜位于表头下方，拖动放大镜避开指针', () => {
+    const bounds = { top: 100, bottom: 500 };
+    const inspect = computeLoupePlacement(20, 110, bounds, 'inspect');
+    expect(inspect.left).to.equal(8);
+    expect(inspect.top).to.equal(136);
+
+    const above = computeLoupePlacement(600, 450, bounds, 'seek', 'above');
+    expect(above.top + above.height).to.be.at.most(450 - 12);
+    const below = computeLoupePlacement(600, 150, bounds, 'seek', 'above');
+    expect(below.top).to.be.at.least(150 + 12);
+    expect(computeLoupePlacement(1190, 300, bounds, 'seek').left).to.equal(832);
+  });
+
+  it('绘制分片边界、MIDI 音符与播放头', async () => {
+    showTimelineLoupe(options({ activeEdge: 'left' }));
+    await nextFrame();
+    const root = document.querySelector('.timeline-loupe');
+    const ctx = global.__canvasContextOf(root.querySelector('canvas'));
+    expect(root.style.display).to.equal('block');
+    expect(ctx.__ops('drawImage')).to.have.length(1);
+    expect(ctx.__ops('fillRect').length).to.be.at.least(2);
+    expect(ctx.__ops('fillText').some(call => call.args[0] === 'Test fragment')).to.equal(true);
+    expect(ctx.__calls.some(call => call.op === 'moveTo' && call.args[0] === 10 && call.args[1] === 24)).to.equal(true);
+  });
+
+  it('连续移动只裁剪重绘，不重建音符图或 canvas', async () => {
+    const originalCreateElement = document.createElement.bind(document);
+    let canvasAllocations = 0;
+    document.createElement = (tag, ...rest) => {
+      if (String(tag).toLowerCase() === 'canvas') canvasAllocations++;
+      return originalCreateElement(tag, ...rest);
+    };
+    try {
+      const current = options();
+      showTimelineLoupe(current);
+      await nextFrame();
+      const root = document.querySelector('.timeline-loupe');
+      const canvas = root.querySelector('canvas');
+      const ctx = global.__canvasContextOf(canvas);
+      const width = canvas.width;
+      canvasAllocations = 0;
+      ctx.__reset();
+      for (let beat = 1; beat < 16; beat++) {
+        showTimelineLoupe({ ...current, focusBeat: beat });
+        await nextFrame();
+      }
+      expect(canvasAllocations).to.equal(0);
+      expect(canvas.width).to.equal(width);
+      expect(ctx.__ops('drawImage')).to.have.length(15);
+    } finally {
+      document.createElement = originalCreateElement;
+    }
+  });
+
+  it('音符内容变化后重建缓存', async () => {
+    showTimelineLoupe(options());
+    await nextFrame();
+    const root = document.querySelector('.timeline-loupe');
+    const canvas = root.querySelector('canvas');
+    const ctx = global.__canvasContextOf(canvas);
+    const oldAtlas = ctx.__ops('drawImage')[0].args[0];
+    const changed = fragment({ notes: [{ start: 1, duration: 2, pitch: 67 }] });
+    showTimelineLoupe(options({ fragment: changed }));
+    await nextFrame();
+    const newAtlas = ctx.__ops('drawImage').slice(-1)[0].args[0];
+    expect(newAtlas).not.to.equal(oldAtlas);
+
+    changed.notes.push({ start: 3, duration: 0.5, pitch: 69 });
+    showTimelineLoupe(options({ fragment: changed, focusBeat: 4 }));
+    await nextFrame();
+    expect(ctx.__ops('drawImage').slice(-1)[0].args[0]).not.to.equal(newAtlas);
+  });
+
+  it('隐藏时取消尚未执行的绘制', async () => {
+    showTimelineLoupe(options());
+    hideTimelineLoupe();
+    await nextFrame();
+    expect(document.querySelector('.timeline-loupe').style.display).to.equal('none');
+  });
+});

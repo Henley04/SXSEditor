@@ -8,6 +8,7 @@ import { injectTokens } from '../themes/themeInit.js';
 import { refreshTransportLabels } from './transport.js';
 import { normalizePostprocessState } from '../shared/postprocessCurves.js';
 import { normalizePitchMode } from '../shared/pitchControl.js';
+import { invalidateTimelineLoupeCache } from './timelineLoupe.js';
 
 // int8 旧版 diff_step 模型不兼容弹窗（主进程在 svs:init 时检测并推送一次）
 if (window.electronAPI?.onSVSDiffStepIncompatible) {
@@ -99,6 +100,7 @@ if (window.electronAPI?.onFragmentSaved) {
       // 音符内容可能已变（增删改），分片预览精灵必须重建，否则拖到主窗口
       // 仍显示旧音符。
       invalidateFragmentNoteSprites();
+      invalidateTimelineLoupeCache();
     }
     refreshAll();
     // 分片编辑是实打实的工程改动，必须标脏。
