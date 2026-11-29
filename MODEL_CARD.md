@@ -14,6 +14,11 @@ Japanese articulation and zero-shot timbre cloning with a short reference prompt
 > Luo Tianyi (Chinese) prompt. The soup ratio was also selected on this probe. This is
 > not a general SVS benchmark result and should not be read as state of the art beyond
 > that probe.
+>
+> **Diffusion steps.** All reported CER numbers and the released full-song / two-segment
+> audio were generated with `n_steps=24`, not the base project default of 32. No
+> `n_steps=32` ablation was run for this checkpoint, so the 0.3929 CER and the MIDI
+> 82/84 failure are 24-step results.
 
 ---
 
@@ -101,7 +106,15 @@ conditioning path are required.
   were performed.
 - ASR-based mora-CER is noisy on short and vowel-heavy phrases.
 
-### 3.4 Other limitations
+### 3.4 All audio uses 24 diffusion steps
+
+Every CER number in this card, the SOTA full-song audio, and the two-segment audio were
+run with `n_steps=24`. The base project default is 32. No 32-step ablation was run, so
+the reported CER is a 24-step result and the MIDI 82/84 failure was observed at 24
+steps. Higher step counts may change both articulation and the severity of the
+high-pitch failure; this has not been verified.
+
+### 3.5 Other limitations
 
 - **Fast songs were trained on but not evaluated.** Tempo augmentation and fast-segment
   oversampling are in the pipeline, but no BPM-stratified CER is available.
