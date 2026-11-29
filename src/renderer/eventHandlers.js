@@ -359,11 +359,22 @@ function _panEdgeScrollTick(ts) {
     const maxScroll = getMaxFragmentScrollX();
     const nextScroll = Math.max(0, Math.min(maxScroll, prevScroll + dir * speed * dt));
     if (nextScroll !== prevScroll) {
+      const scrollDelta = nextScroll - prevScroll;
       state.fragmentScrollX = nextScroll;
-      drag.loupeFocusBeat = Math.max(0, Math.min(
+      // 边缘滚动与鼠标位移是两个独立输入流：滚动增量单独记账，再用与
+      // mousemove 相同的公式重算焦点。两者自然叠加，且滚动贡献不会被
+      // 下一帧 mousemove 的固定基准重算抹掉。
+      drag.loupeEdgeScrollDelta += scrollDelta;
+      const beatWidth = getBeatWidth();
+      const focusBeat = computeLoupePanFocus(
+        drag.loupeInitialFocusBeat + drag.loupeEdgeScrollDelta / beatWidth,
+        _dragClientX - drag.startClientX,
+        _dragClientY - drag.startClientY,
         drag.fragment.duration,
-        drag.loupeFocusBeat + (nextScroll - prevScroll) / getBeatWidth(),
-      ));
+        0,
+        beatWidth,
+      );
+      if (focusBeat !== null) drag.loupeFocusBeat = focusBeat;
       markUserViewActivity();
       renderFragmentTimeline();
       _updateFragmentLoupe({ clientX: _dragClientX, clientY: _dragClientY });
@@ -573,6 +584,7 @@ dom.fragmentCanvas.addEventListener('mousedown', (e) => {
     _suppressPanContextMenu = false;
     state.fragmentDragSnapshot = null;
     const fragment = findFragmentForPointer(fragments, singers, x, y, beatWidth);
+    const initialFocusBeat = fragment ? x / beatWidth - fragment.startTime : null;
     state.dragState = {
       type: 'pan',
       panMode: e.shiftKey ? 'timeline' : 'loupe',
@@ -583,7 +595,12 @@ dom.fragmentCanvas.addEventListener('mousedown', (e) => {
       startClientY: e.clientY,
       originalScrollX: state.fragmentScrollX,
       originalScrollY: state.fragmentScrollY,
-      loupeFocusBeat: fragment ? x / beatWidth - fragment.startTime : null,
+      loupeFocusBeat: initialFocusBeat,
+      // 放大镜平移的固定基准：记录拖拽起点焦点，不能被每帧焦点覆盖，
+      // 否则累计位移会被重复叠加，焦点沿平方级漂移。
+      loupeInitialFocusBeat: initialFocusBeat,
+      // 边缘自动滚动的累计像素位移，单独记账以免被固定基准重算抹掉。
+      loupeEdgeScrollDelta: 0,
       panStarted: false,
     };
     dom.fragmentCanvas.style.cursor = 'grabbing';
@@ -694,13 +711,16 @@ dom.fragmentCanvas.addEventListener('mousemove', (e) => {
     const threshold = state.dragState.panStarted ? 0 : CLICK_THRESHOLD;
     if (state.dragState.panMode === 'loupe') {
       if (!state.dragState.fragment) return;
+      // 基准固定为拖拽起点焦点，叠加边缘滚动累计位移；delta 是相对起点的累计
+      // 鼠标位移。这样焦点与鼠标线性对应，不会逐帧重复叠加同一段路程。
       const focusBeat = computeLoupePanFocus(
-        state.dragState.loupeFocusBeat,
+        state.dragState.loupeInitialFocusBeat
+          + state.dragState.loupeEdgeScrollDelta / beatWidth,
         e.clientX - state.dragState.startClientX,
         e.clientY - state.dragState.startClientY,
         state.dragState.fragment.duration,
         threshold,
-        getBeatWidth(),
+        beatWidth,
       );
       if (focusBeat === null) return;
       state.dragState.loupeFocusBeat = focusBeat;

@@ -246,3 +246,112 @@ describe('主时间轴 MIDI 放大镜', () => {
     expect(document.querySelector('.timeline-loupe').style.display).to.equal('none');
   });
 });
+
+describe('放大镜右键拖动焦点演进（连续 mousemove 集成）', () => {
+  let dom;
+  let state;
+  let trackManager;
+  let fragmentCanvas;
+  let savedDom;
+
+  before(() => {
+    ({ dom, state, trackManager } = require('../src/renderer/state.js'));
+    // 后续测试文件仍依赖 dom 的原始引用（例如 btnPlay 默认为空），用完必须还原。
+    savedDom = { ...dom };
+    // eventHandlers.js 在模块加载时给一批 dom 节点挂监听，先备齐节点再 require。
+    const inputIds = [
+      'bpmInput', 'timeSigNum', 'timeSigDen', 'btnAddSinger', 'btnExport',
+      'btnExportLrc', 'btnImportAccompaniment', 'btnLoad', 'btnOpenSingerMarket',
+      'btnPause', 'btnPlay', 'btnRetake', 'btnStop',
+    ];
+    document.body.innerHTML = inputIds.map(id => `<input id="${id}">`).join('')
+      + '<div id="singer-list"></div>'
+      + '<div id="fragment-canvas-container">'
+      + '<canvas id="fragment-canvas"></canvas><canvas id="fragment-playhead-canvas"></canvas></div>';
+    for (const id of inputIds) dom[id] = document.getElementById(id);
+    dom.singerListEl = document.getElementById('singer-list');
+    dom.fragmentContainer = document.getElementById('fragment-canvas-container');
+    fragmentCanvas = dom.fragmentCanvas = document.getElementById('fragment-canvas');
+    dom.fragmentPlayheadCanvas = document.getElementById('fragment-playhead-canvas');
+    // 指针落在视口中部，避开边缘自动滚动区，让用例只验证鼠标位移语义。
+    const rect = { left: 0, top: 0, right: 1200, bottom: 460, width: 1200, height: 460 };
+    dom.fragmentContainer.getBoundingClientRect = () => rect;
+    fragmentCanvas.getBoundingClientRect = () => rect;
+    global.requestAnimationFrame = window.requestAnimationFrame.bind(window);
+    global.cancelAnimationFrame = window.cancelAnimationFrame.bind(window);
+    require('../src/renderer/eventHandlers.js');
+  });
+
+  after(() => {
+    // 还原全局 dom 引用与注入的节点，避免污染同一进程里的后续测试文件。
+    Object.assign(dom, savedDom);
+    document.body.innerHTML = '';
+  });
+
+  beforeEach(() => {
+    trackManager.clearAll();
+    const singer = trackManager.addSinger({ name: 'S', type: 'singer' });
+    trackManager.addFragment({
+      singerId: singer.id, startTime: 0, duration: 16, name: 'F',
+      notes: [{ start: 0, duration: 2, pitch: 60 }],
+    });
+    state.project = { bpm: 120, timeSignature: [4, 4] };
+    state.fragmentZoomX = 1;
+    state.fragmentScrollX = 0;
+    state.fragmentScrollY = 0;
+    state.isPlaying = false;
+  });
+
+  afterEach(() => {
+    // 右键松手终止拖拽并停掉边缘滚动 rAF，避免遗留定时器污染后续用例。
+    fire('mouseup', 0, 0);
+    hideTimelineLoupe();
+  });
+
+  function fire(type, clientX, clientY) {
+    fragmentCanvas.dispatchEvent(new window.MouseEvent(type, {
+      button: 2, clientX, clientY, bubbles: true,
+    }));
+  }
+
+  it('连续 mousemove 让焦点线性跟随鼠标，不平方级累加', () => {
+    // 起点 clientX=120 → 画布 x=120，beatWidth=40，分片起点 0 → 初始焦点 3。
+    fire('mousedown', 120, 10);
+    expect(state.dragState.type).to.equal('pan');
+    expect(state.dragState.panMode).to.equal('loupe');
+    expect(state.dragState.loupeFocusBeat).to.equal(3);
+
+    // 累计位移 10 / 20 / 40 / 80px → 焦点 3.25 / 3.5 / 4 / 5。
+    // 旧实现每帧把上一帧焦点当基准，结果会是 3.25 / 3.75 / 4.75 / 6.75。
+    for (const [clientX, expected] of [[130, 3.25], [140, 3.5], [160, 4], [200, 5]]) {
+      fire('mousemove', clientX, 10);
+      expect(state.dragState.loupeFocusBeat).to.be.closeTo(expected, 1e-9);
+    }
+  });
+
+  it('边缘滚动贡献与鼠标位移叠加，不被下一帧 mousemove 覆盖', () => {
+    fire('mousedown', 120, 10);
+    // 模拟边缘滚动累计向右滚动 40px（等价于焦点右移 1 拍）。
+    state.dragState.loupeEdgeScrollDelta = 40;
+    fire('mousemove', 130, 10);
+    // 3 + (10 + 40) / 40 = 4.25
+    expect(state.dragState.loupeFocusBeat).to.be.closeTo(4.25, 1e-9);
+    // 下一帧鼠标继续右移 10px，边缘滚动贡献仍在（固定基准未被覆盖）。
+    fire('mousemove', 140, 10);
+    expect(state.dragState.loupeFocusBeat).to.be.closeTo(4.5, 1e-9);
+  });
+
+  it('Shift 右键仍走主时间轴平移，不写放大镜焦点', () => {
+    fragmentCanvas.dispatchEvent(new window.MouseEvent('mousedown', {
+      button: 2, shiftKey: true, clientX: 120, clientY: 10, bubbles: true,
+    }));
+    expect(state.dragState.panMode).to.equal('timeline');
+    state.fragmentScrollX = 100;
+    fragmentCanvas.dispatchEvent(new window.MouseEvent('mousemove', {
+      button: 2, shiftKey: true, clientX: 170, clientY: 10, bubbles: true,
+    }));
+    // 固定 originalScrollX=0 + 累计位移 50 → scrollX=0（clamp），与放大镜焦点无关。
+    expect(state.fragmentScrollX).to.equal(0);
+    expect(state.dragState.loupeFocusBeat).to.equal(3);
+  });
+});
