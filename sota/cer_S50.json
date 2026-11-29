@@ -1,0 +1,43 @@
+{
+ "ckpt": "S3E5_50.pt",
+ "prompt": "luotianyi_ref.wav",
+ "segments": [
+  {
+   "idx": 0,
+   "max_pitch": 79,
+   "wav": "/workspace_out/S50/S50_seg00.wav",
+   "ref": "ことわきみがとどけたいことわ",
+   "ref_mora": 14,
+   "hyp": "ことはくんがとどけたいどは",
+   "hyp_mora": 13,
+   "ed": 6,
+   "cer": 0.4286,
+   "tag": [
+    "<|ja|>",
+    "<|EMO_UNKNOWN|>",
+    "<|Speech|>",
+    "<|woitn|>"
+   ]
+  },
+  {
+   "idx": 1,
+   "max_pitch": 79,
+   "wav": "/workspace_out/S50/S50_seg01.wav",
+   "ref": "いおとわいくつものせんわえん",
+   "ref_mora": 14,
+   "hyp": "おどはいくつぼろせんわえん",
+   "hyp_mora": 13,
+   "ed": 5,
+   "cer": 0.3571,
+   "tag": [
+    "<|ja|>",
+    "<|EMO_UNKNOWN|>",
+    "<|Speech|>",
+    "<|woitn|>"
+   ]
+  }
+ ],
+ "tot_ref": 28,
+ "tot_ed": 11,
+ "weighted_cer": 0.3929
+}
