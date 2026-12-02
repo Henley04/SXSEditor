@@ -67,7 +67,8 @@ cd android/melband-roformer-qnn
 2. 点击 **下载模型 (439MB)**，或 **本地导入 ONNX**（需要与内置 `model_spec.json` 匹配的模型）。
 3. 三个卡片分别点 **开始**（或"全部开始"）。
 4. 默认上传目标：`syxppp/ja-singing-voice-vocals`（不存在会自动创建，可在设置中修改）。
-5. 建议插电 + 散热；NPU 长时间满载会降频，速度会波动。
+5. 建议插电 + 散热；NPU 长时间满载会降频，速度会波动。可先点 **自检 NPU** 查看 backend 与单块耗时。
+   长跑前建议关闭系统电池优化，避免前台服务被杀。
 
 设置项：上传目标、模型仓库/文件名、Token、是否使用 NPU、上传后是否删除输出、下载预取数。
 
@@ -123,6 +124,7 @@ logs/pipeline.log            运行日志（UI 同时展示）
 
 ```bash
 cd tools
+pip install -r requirements.txt
 python export_onnx.py --ckpt MelBandRoformer.ckpt \
   --out melband_roformer_vocals_2s_fp16.onnx
 
