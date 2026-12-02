@@ -91,7 +91,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="10dp"
-            android:text="说明：tar 为单位做下载 / 推理 / 上传，三者可独立暂停与续传；推理完成即删除源 tar；上传按 ModelScope LFS offset 续传。"
+            android:text="说明：tar 为单位做下载 / 推理 / 上传，三者可独立暂停与续传；推理完成即删除源 tar；上传按已完成的 tar 跳过（服务端不支持分段 PUT）。"
             android:textColor="@color/text_dim"
             android:textSize="11sp" />
     </LinearLayout>

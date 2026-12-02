@@ -31,7 +31,8 @@
 - **断点续传**：
   - 下载：HTTP `Range` + `If-Range`，以 `.part` 文件实际长度为准；暂停/杀进程后继续。
   - 推理：逐条目 checkpoint（输入 tar 偏移 + 输出 tar 偏移 + 失败数），恢复时截断输出并 seek 输入。
-  - 上传：ModelScope LFS batch 返回 `offset` 后按 `Range` 续传；已完成 tar 永久跳过。
+  - 上传：按 **tar 粒度**续传（已提交的 tar 永久跳过）；LFS offset 已实现并在服务端支持时使用，
+    但实测 ModelScope 会在失败的 PUT 后把 offset 归零，因此未完成的 tar 需要整包重传。
 - **自动清理**：一个 tar 推理 + 打包完成后立刻删除源 tar（需求要求）；上传成功后可选择删除输出 tar。
 - **模型管理**：首次启动自动从 `syxppp/melband-roformer-vocals` 下载 439 MB fp16 ONNX（支持断点），
   也可从本地文件导入。
@@ -102,7 +103,8 @@ logs/pipeline.log            运行日志（UI 同时展示）
 3. `PUT` 到 LFS 地址，body 从 `offset` 开始；成功后提交
    `POST /api/v1/repos/datasets/{repo}/commit/master`（`data/train-XXXX.tar`）。
 4. 如果进程被杀，下次重新 batch；已完成 tar 直接进入 `DONE`。
-   ModelScope 在失败的 PUT 后通常会把 offset 重置为 0，此时按 tar 粒度重新上传（已完成的 tar 不会重传）。
+   实测 ModelScope LFS **不接受分段 PUT**（返回 `invalid size` 并把 offset 归零），因此未完成的 tar 需要整包重传；
+   “上传续传”的实际粒度是 **tar**（已提交的 tar 永不重传），进度与 SHA-256 会持久化。
 
 ---
 
