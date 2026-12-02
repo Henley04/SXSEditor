@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">MelBand 人声分离</string>
+    <string name="stage_download">下载</string>
+    <string name="stage_inference">推理</string>
+    <string name="stage_upload">上传</string>
+    <string name="start">开始</string>
+    <string name="pause">暂停</string>
+</resources>

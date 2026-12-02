@@ -1,0 +1,5 @@
+-keep class ai.onnxruntime.** { *; }
+-keep class org.jtransforms.** { *; }
+-keep class de.sciss.jump3r.** { *; }
+-dontwarn org.jtransforms.**
+-dontwarn pl.edu.icm.**
