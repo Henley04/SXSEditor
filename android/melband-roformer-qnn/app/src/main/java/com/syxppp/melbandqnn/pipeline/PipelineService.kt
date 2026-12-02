@@ -142,7 +142,8 @@ class PipelineService : Service() {
 
     override fun onDestroy() {
         scope.cancel()
-        closeSeparator()
+        // Do not tear down the native session here: a chunk may still be running
+        // on a worker thread. The process owns it and will reclaim it on exit.
         super.onDestroy()
     }
 
@@ -265,7 +266,7 @@ class PipelineService : Service() {
         dl.meter.reset(part.length())
         Logx.i("Download", "start ${info.name} from ${TimeFmt.bytes(part.length())}")
         val result = Downloader.download(
-            url = Settings.datasetUrl(info.name),
+            url = Settings.datasetUrl("data/${info.name}"),
             dest = part,
             expectedSize = info.sizeBytes,
             knownEtag = st.downloadEtag,

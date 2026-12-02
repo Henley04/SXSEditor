@@ -66,7 +66,7 @@ object Api {
                 val name = path.substringAfterLast('/')
                 if (!name.startsWith("train-") || !name.endsWith(".tar")) continue
                 val index = name.removePrefix("train-").removeSuffix(".tar").toIntOrNull() ?: continue
-                out.add(ShardInfo(index, path, f.optLong("Size", 0)))
+                out.add(ShardInfo(index, name, f.optLong("Size", 0)))
             }
             return out.sortedBy { it.index }
         }
