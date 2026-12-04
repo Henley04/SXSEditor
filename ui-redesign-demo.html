@@ -1,0 +1,934 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SXSEditor · UI 重设计 Demo</title>
+<style>
+/* ============================================================
+   设计语言：Studio Dark
+   - 中性近黑底 + 1px 发丝描边，信息靠间距与字重分层，不靠阴影
+   - 唯一强调色（蓝）用于选中/主操作；橙色只给播放头；状态色只给状态
+   - 数值一律等宽 + tabular-nums，避免播放时抖动
+   ============================================================ */
+:root{
+  --bg-0:#0a0b0d;      /* 画布 / 最底层 */
+  --bg-1:#101215;      /* 面板 */
+  --bg-2:#16191d;      /* 面板头 / 吸顶条 */
+  --bg-3:#1d2126;      /* 控件 */
+  --bg-4:#272c33;      /* 控件 hover / 轨道 */
+  --line:#1f2329;
+  --line-2:#2a2f36;
+  --line-3:#3a4049;
+  --fg-0:#eef1f5;
+  --fg-1:#c3c9d1;
+  --fg-2:#8b929c;
+  --fg-3:#5c636d;
+  --accent:#4f8cff;
+  --accent-2:#7aa8ff;
+  --accent-soft:rgba(79,140,255,.14);
+  --accent-line:rgba(79,140,255,.42);
+  --play:#ff8a3d;
+  --ok:#3ecf8e;
+  --warn:#f5b942;
+  --danger:#ff5d5d;
+  --t1:#4f8cff; --t2:#9b7bff; --t3:#3ecf8e; --t4:#f5b942; --t5:#ff6fa3;
+  --r-sm:4px; --r:6px; --r-lg:8px;
+  --font:"Inter","Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;
+  --mono:"JetBrains Mono","SF Mono","Cascadia Mono",Consolas,"Roboto Mono","Noto Sans Mono",monospace;
+  --ppb:90px; /* editor: pixels per beat（必须带单位：网格轨道/背景尺寸只接受长度） */
+}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{
+  margin:0;display:flex;flex-direction:column;overflow:hidden;
+  background:#040506;color:var(--fg-1);
+  font:12px/1.45 var(--font);-webkit-font-smoothing:antialiased;
+}
+button,input,select{font:inherit;color:inherit}
+button{cursor:pointer}
+.mono{font-family:var(--mono);font-variant-numeric:tabular-nums}
+[hidden]{display:none !important}
+[data-icon]{display:inline-flex;flex:none}
+svg{display:block;flex:none}
+[data-icon] svg{width:14px;height:14px}
+:focus-visible{outline:1px solid var(--accent-line);outline-offset:1px}
+::-webkit-scrollbar{width:10px;height:10px}
+::-webkit-scrollbar-track{background:transparent}
+::-webkit-scrollbar-thumb{background:#262b32;border:3px solid var(--bg-0);border-radius:6px}
+::-webkit-scrollbar-thumb:hover{background:#363c45}
+::-webkit-scrollbar-corner{background:transparent}
+
+/* ---------- Demo 外壳（不属于应用界面） ---------- */
+.demo-bar{height:38px;flex:none;display:flex;align-items:center;gap:14px;padding:0 14px;background:#000;border-bottom:1px solid #14171b}
+.demo-brand{display:flex;align-items:center;gap:8px;font-weight:600;color:var(--fg-0)}
+.demo-tag{font-size:10px;font-weight:500;padding:1px 7px;border-radius:999px;background:var(--accent-soft);color:var(--accent-2);border:1px solid rgba(79,140,255,.3)}
+.demo-tabs{display:flex;gap:2px;background:#0d0f12;border:1px solid #1b1f24;border-radius:7px;padding:2px}
+.demo-tabs button{height:24px;padding:0 12px;border:0;background:transparent;color:var(--fg-2);border-radius:5px}
+.demo-tabs button:hover{color:var(--fg-0)}
+.demo-tabs button.active{background:#1d2126;color:var(--fg-0)}
+.demo-hint{margin-left:auto;color:var(--fg-3);font-size:11px}
+
+/* ---------- 窗口 ---------- */
+.window{flex:1;min-height:0;margin:0 10px 10px;display:flex;flex-direction:column;background:var(--bg-0);border:1px solid #1d2126;border-radius:10px;overflow:hidden;box-shadow:0 24px 70px rgba(0,0,0,.65)}
+.titlebar{height:34px;flex:none;display:flex;align-items:center;gap:2px;padding:0 6px 0 10px;background:var(--bg-1);border-bottom:1px solid var(--line)}
+.app-glyph{width:16px;height:16px;border-radius:4px;margin-right:8px;background:linear-gradient(135deg,#4f8cff,#9b7bff);display:grid;place-items:center;color:#fff}
+.app-glyph svg{width:10px;height:10px}
+.menu{display:flex}
+.menu button{height:22px;padding:0 8px;border:0;background:transparent;color:var(--fg-2);border-radius:var(--r-sm)}
+.menu button:hover{background:var(--bg-3);color:var(--fg-0)}
+.title{margin:0 auto;color:var(--fg-1);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wctl{display:flex;gap:2px;margin-left:8px}
+.wctl button{width:30px;height:22px;border:0;background:transparent;color:var(--fg-2);border-radius:var(--r-sm);display:grid;place-items:center}
+.wctl button:hover{background:var(--bg-3);color:var(--fg-0)}
+.wctl button:last-child:hover{background:#c93a3a;color:#fff}
+
+.view{display:none;flex:1;min-height:0;flex-direction:column}
+.view.on{display:flex}
+
+/* ---------- 工具栏 ---------- */
+.toolbar{height:46px;flex:none;display:flex;align-items:center;gap:6px;padding:0 10px;background:var(--bg-1);border-bottom:1px solid var(--line)}
+.tb-sep{width:1px;height:20px;background:var(--line-2);margin:0 3px;flex:none}
+.tb-spacer{flex:1;min-width:0}
+.tgroup{display:flex;gap:1px;padding:2px;background:var(--bg-0);border:1px solid var(--line-2);border-radius:var(--r);flex:none}
+.tbtn{width:30px;height:24px;border:0;background:transparent;color:var(--fg-1);border-radius:var(--r-sm);display:grid;place-items:center}
+.tbtn:hover{background:var(--bg-3);color:var(--fg-0)}
+.tbtn.on{background:var(--accent);color:#fff}
+.lcd{height:34px;min-width:128px;padding:0 10px;display:flex;flex-direction:column;justify-content:center;gap:1px;background:#06070a;border:1px solid var(--line-2);border-radius:var(--r);flex:none}
+.lcd-time{font:600 15px/1.1 var(--mono);font-variant-numeric:tabular-nums;color:#e8ecf2;letter-spacing:.5px}
+.lcd-beat{font:10px/1.2 var(--mono);color:var(--fg-3)}
+.num{height:28px;display:flex;align-items:center;gap:6px;padding:0 4px 0 8px;background:var(--bg-0);border:1px solid var(--line-2);border-radius:var(--r);flex:none}
+.num-lbl{font-size:10px;letter-spacing:.08em;color:var(--fg-3)}
+input.num-in{width:38px;height:auto;border:0;background:transparent;text-align:right;font:600 13px var(--mono);font-variant-numeric:tabular-nums;color:var(--fg-0);padding:0}
+input.num-in:focus{outline:none}
+.num-step{display:flex;flex-direction:column}
+.num-step button{width:16px;height:11px;border:0;background:transparent;color:var(--fg-3);display:grid;place-items:center;border-radius:2px}
+.num-step button:hover{background:var(--bg-3);color:var(--fg-0)}
+.num-step svg{width:10px;height:10px}
+.btn{height:28px;padding:0 10px;display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line-2);background:var(--bg-3);color:var(--fg-1);border-radius:5px;white-space:nowrap;flex:none}
+.btn:hover{background:var(--bg-4);color:var(--fg-0);border-color:var(--line-3)}
+.btn--ghost{background:transparent;border-color:transparent;color:var(--fg-2)}
+.btn--ghost:hover{background:var(--bg-3);border-color:transparent;color:var(--fg-0)}
+.btn--primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:500}
+.btn--primary:hover{background:#5f97ff;border-color:#5f97ff;color:#fff}
+.btn--icon{width:28px;padding:0;justify-content:center}
+.btn--sm{height:24px;padding:0 8px}
+.seg{display:flex;gap:1px;padding:2px;background:var(--bg-0);border:1px solid var(--line-2);border-radius:var(--r);flex:none}
+.seg button{height:24px;padding:0 10px;border:0;background:transparent;color:var(--fg-2);border-radius:var(--r-sm);white-space:nowrap}
+.seg button:hover{color:var(--fg-0)}
+.seg button.active{background:var(--bg-4);color:var(--fg-0);box-shadow:inset 0 0 0 1px var(--line-3)}
+.seg--sm button{height:20px;padding:0 8px;font-size:11px}
+.tog{display:inline-flex;align-items:center;gap:8px;color:var(--fg-2);white-space:nowrap;cursor:pointer;flex:none;user-select:none}
+.tog:hover{color:var(--fg-0)}
+.sw{position:relative;width:28px;height:16px;border-radius:999px;background:var(--bg-4);border:1px solid var(--line-3);flex:none;transition:background .15s}
+.sw::after{content:"";position:absolute;top:1px;left:1px;width:12px;height:12px;border-radius:50%;background:var(--fg-2);transition:transform .15s,background .15s}
+.sw.on{background:var(--accent);border-color:var(--accent)}
+.sw.on::after{transform:translateX(12px);background:#fff}
+.engine{flex:0 1 320px;min-width:170px;height:28px;display:flex;align-items:center;gap:8px;padding:0 10px;background:var(--bg-0);border:1px solid var(--line-2);border-radius:var(--r);overflow:hidden}
+.led{width:6px;height:6px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 2px rgba(62,207,142,.16);flex:none}
+.led--accent{background:var(--accent);box-shadow:0 0 0 2px rgba(79,140,255,.18)}
+.led--warn{background:var(--warn);box-shadow:0 0 0 2px rgba(245,185,66,.18)}
+.eng-text{color:var(--fg-1);white-space:nowrap}
+.eng-meta{color:var(--fg-3);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.eng-bar{flex:1;min-width:36px;height:3px;border-radius:2px;background:var(--bg-4);overflow:hidden}
+.eng-bar i{display:block;height:100%;width:0;background:var(--accent);border-radius:2px}
+.eng-eta{font:11px var(--mono);font-variant-numeric:tabular-nums;color:var(--fg-2);width:34px;text-align:right;flex:none}
+.engine.busy .eng-text{color:var(--fg-0)}
+.engine.busy .led{background:var(--warn);box-shadow:0 0 0 2px rgba(245,185,66,.18)}
+.engine.busy .eng-meta{display:none}
+
+/* ---------- 主窗口：编排区 ---------- */
+.arrange{flex:1;min-height:0;overflow:auto;display:grid;grid-template-columns:272px 1440px;grid-template-rows:28px repeat(3,84px) minmax(84px,1fr);background:var(--bg-0)}
+.h-left{position:sticky;left:0;top:0;z-index:6;display:flex;align-items:center;gap:6px;padding:0 8px 0 12px;background:var(--bg-2);border-right:1px solid var(--line);border-bottom:1px solid var(--line)}
+.h-right{position:sticky;top:0;z-index:5;background:var(--bg-2);border-bottom:1px solid var(--line)}
+.panel-title{font-size:11px;font-weight:600;letter-spacing:.08em;color:var(--fg-1)}
+.count{font:10px var(--mono);color:var(--fg-3);padding:0 5px;border:1px solid var(--line-2);border-radius:999px}
+.h-left .sp{margin-left:auto}
+.ruler{position:relative;height:28px;background-image:linear-gradient(to right,rgba(255,255,255,.06) 1px,transparent 1px);background-size:30px 100%}
+.ruler .bar{position:absolute;top:0;height:28px;padding-left:6px;border-left:1px solid var(--line-3);font:11px/28px var(--mono);color:var(--fg-2)}
+.ruler .bar:first-child{border-left-color:transparent}
+.track{position:sticky;left:0;z-index:4;display:flex;gap:10px;padding:10px 10px 10px 0;background:var(--bg-1);border-right:1px solid var(--line);border-bottom:1px solid var(--line);cursor:pointer}
+.track::before{content:"";width:3px;flex:none;background:var(--c);opacity:.35}
+.track.sel{background:#151a22}
+.track.sel::before{opacity:1}
+.track-avatar{width:32px;height:32px;flex:none;border-radius:var(--r);display:grid;place-items:center;background:color-mix(in srgb,var(--c) 20%,transparent);color:var(--c);border:1px solid color-mix(in srgb,var(--c) 40%,transparent)}
+.track-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.track-top{display:flex;align-items:center;gap:6px}
+.track-name{color:var(--fg-0);font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.chip{font-size:9px;letter-spacing:.06em;padding:0 5px;height:14px;line-height:14px;border-radius:3px;background:var(--bg-3);color:var(--fg-2);border:1px solid var(--line-2);flex:none}
+.track-sub{font-size:11px;color:var(--fg-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.track-ctl{display:flex;align-items:center;gap:4px;margin-top:3px}
+.mini{width:20px;height:18px;padding:0;border:1px solid var(--line-2);background:var(--bg-3);color:var(--fg-2);border-radius:3px;font-size:10px;font-weight:600;display:grid;place-items:center;flex:none}
+.mini:hover{background:var(--bg-4);color:var(--fg-0)}
+.mini.on{background:var(--accent);border-color:var(--accent);color:#fff}
+.mini svg{width:11px;height:11px}
+.gain{display:flex;align-items:center;gap:4px;flex:1;min-width:0;margin:0 4px;color:var(--fg-3)}
+.gain svg{width:12px;height:12px}
+.lane{position:relative;border-bottom:1px solid var(--line);background-image:linear-gradient(to right,var(--line-2) 1px,transparent 1px),linear-gradient(to right,rgba(255,255,255,.03) 1px,transparent 1px);background-size:120px 100%,30px 100%}
+.lane--empty{display:grid;place-items:center;color:var(--fg-3);font-size:11px}
+.track--add{flex-direction:column;justify-content:center;gap:6px;padding-left:12px;cursor:default}
+.track--add::before{display:none}
+.add-row{display:flex;gap:6px}
+.clip{position:absolute;top:6px;height:72px;border-radius:var(--r);overflow:hidden;cursor:pointer;background:color-mix(in srgb,var(--c) 13%,#0b0d10);border:1px solid color-mix(in srgb,var(--c) 38%,transparent);transition:border-color .12s,box-shadow .12s}
+.clip::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:var(--c)}
+.clip:hover{border-color:color-mix(in srgb,var(--c) 65%,transparent)}
+.clip.sel{border-color:var(--c);box-shadow:0 0 0 1px var(--c),0 8px 22px rgba(0,0,0,.5)}
+.clip-head{height:20px;display:flex;align-items:center;gap:6px;padding:0 8px 0 11px;background:color-mix(in srgb,var(--c) 20%,transparent);color:var(--fg-0);font-size:11px}
+.clip-meta{margin-left:auto;font:10px var(--mono);color:var(--fg-2)}
+.clip-body{height:34px}
+.clip-body svg{width:100%;height:34px}
+.clip-lyric{height:16px;padding:0 11px;font-size:10px;color:var(--fg-2);white-space:nowrap;overflow:hidden}
+.ph{position:absolute;top:0;bottom:0;left:0;width:1px;background:var(--play);z-index:3;pointer-events:none;will-change:transform}
+.ruler .ph::before{content:"";position:absolute;top:0;left:-4px;width:9px;height:11px;background:var(--play);clip-path:polygon(0 0,100% 0,100% 55%,50% 100%,0 55%)}
+
+/* ---------- 状态栏 ---------- */
+.statusbar{height:24px;flex:none;display:flex;align-items:center;gap:12px;padding:0 12px;background:var(--bg-1);border-top:1px solid var(--line);font-size:11px;color:var(--fg-2);white-space:nowrap}
+.s-item{display:flex;align-items:center;gap:6px}
+.s-item b{font:500 11px var(--mono);color:var(--fg-1)}
+.s-right{margin-left:auto;display:flex;align-items:center;gap:12px}
+.zoom{display:flex;align-items:center;gap:6px;color:var(--fg-3)}
+.zoom svg{width:12px;height:12px}
+.zoom input{width:110px}
+
+/* ---------- 分片编辑器 ---------- */
+.editor{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 304px}
+.roll{overflow:auto;position:relative;display:grid;grid-template-columns:58px calc(var(--ppb)*16);grid-template-rows:28px 666px;background:var(--bg-0)}
+.corner{position:sticky;left:0;top:0;z-index:6;background:var(--bg-2);border-right:1px solid var(--line);border-bottom:1px solid var(--line)}
+.rruler{position:sticky;top:0;z-index:5;background:var(--bg-2);border-bottom:1px solid var(--line)}
+.rruler .ruler{background-size:calc(var(--ppb)) 100%}
+.keys{position:sticky;left:0;z-index:4;background:var(--bg-1);border-right:1px solid var(--line)}
+.key{height:18px;padding-right:7px;display:flex;align-items:center;justify-content:flex-end;font:10px var(--mono);color:var(--fg-3);border-bottom:1px solid rgba(255,255,255,.035)}
+.key.w{background:#20242a}
+.key.b{background:#0c0e11}
+.key.c{color:var(--fg-1)}
+.key.on{background:rgba(79,140,255,.2);color:var(--fg-0)}
+.key.sel{background:var(--accent);color:#fff}
+.canvas{position:relative;overflow:hidden;background-image:linear-gradient(to right,var(--line-2) 1px,transparent 1px),linear-gradient(to right,rgba(255,255,255,.04) 1px,transparent 1px);background-size:calc(var(--ppb)*4) 100%,calc(var(--ppb)) 100%}
+.row{position:absolute;left:0;right:0;height:18px;border-bottom:1px solid rgba(255,255,255,.03)}
+.row.blk{background:rgba(255,255,255,.022)}
+.row.oct{border-bottom-color:rgba(255,255,255,.075)}
+.note{position:absolute;height:16px;border-radius:3px;display:flex;align-items:center;justify-content:center;font-size:11px;line-height:1;overflow:hidden;cursor:pointer;background:linear-gradient(180deg,#5b96ff,#3d74e6);border:1px solid #86b2ff;color:#fff;transition:filter .12s}
+.note:hover{filter:brightness(1.12)}
+.canvas.mode-pitch .note{background:rgba(79,140,255,.24);border-color:rgba(122,168,255,.72);color:var(--fg-0)}
+.note.sel{background:linear-gradient(180deg,#ffffff,#dbe6ff);border-color:#fff;color:#0b0d10;box-shadow:0 0 0 1px #fff,0 6px 16px rgba(79,140,255,.45);font-weight:600}
+.curve{position:absolute;left:0;top:0;pointer-events:none}
+.curve path{fill:none;stroke:var(--accent-2);stroke-width:1.75;stroke-linejoin:round;stroke-linecap:round;filter:drop-shadow(0 0 6px rgba(79,140,255,.45))}
+.canvas.mode-midi .curve path{stroke:rgba(122,168,255,.3);filter:none}
+.anchor{position:absolute;width:8px;height:8px;margin:-4px 0 0 -4px;border-radius:2px;background:#0a0b0d;border:1.5px solid var(--accent-2);transform:rotate(45deg);pointer-events:none}
+.canvas.mode-midi .anchor{display:none}
+.canvas.mode-pitch .note:not(.sel){opacity:.9}
+
+/* ---------- 右侧检查器 ---------- */
+.inspector{overflow:auto;background:var(--bg-1);border-left:1px solid var(--line)}
+.insp-sec{border-bottom:1px solid var(--line)}
+.insp-head{height:30px;display:flex;align-items:center;gap:8px;padding:0 10px 0 12px;background:var(--bg-2);cursor:pointer;user-select:none}
+.insp-title{font-size:11px;font-weight:600;letter-spacing:.07em;color:var(--fg-1)}
+.insp-head .chev{margin-left:auto;color:var(--fg-3);display:grid;place-items:center;transition:transform .15s}
+.insp-sec.collapsed .chev{transform:rotate(-90deg)}
+.insp-sec.collapsed .insp-body{display:none}
+.tag{font-size:10px;padding:0 6px;height:16px;line-height:16px;border-radius:3px;background:var(--bg-3);border:1px solid var(--line-2);color:var(--fg-2)}
+.tag--ok{background:rgba(62,207,142,.12);border-color:rgba(62,207,142,.35);color:var(--ok)}
+.insp-body{padding:10px 12px 12px;display:flex;flex-direction:column;gap:9px}
+.frow{display:grid;grid-template-columns:74px minmax(0,1fr) 50px;align-items:center;gap:8px}
+.frow--2{grid-template-columns:74px minmax(0,1fr)}
+.lbl{color:var(--fg-2);font-size:11px;white-space:nowrap}
+.val{font:11px var(--mono);font-variant-numeric:tabular-nums;color:var(--fg-1);text-align:right}
+.inspector select,.inspector input[type=text]{height:24px;width:100%;padding:0 6px;background:var(--bg-0);border:1px solid var(--line-2);border-radius:var(--r-sm);color:var(--fg-0);min-width:0}
+.inspector select:hover,.inspector input[type=text]:hover{border-color:var(--line-3)}
+.hint{font-size:11px;line-height:1.5;color:var(--fg-3);margin:0}
+.kv-grid{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.kv{background:var(--bg-0);border:1px solid var(--line);border-radius:var(--r-sm);padding:5px 8px;display:flex;flex-direction:column;gap:1px}
+.kv .k{font-size:10px;color:var(--fg-3)}
+.kv .v{font:500 12px var(--mono);font-variant-numeric:tabular-nums;color:var(--fg-0)}
+.pho{display:flex;gap:4px;flex-wrap:wrap}
+.pho span{font:11px var(--mono);padding:1px 6px;border-radius:3px;background:var(--accent-soft);border:1px solid rgba(79,140,255,.3);color:var(--accent-2)}
+.nat{display:flex;gap:12px;align-items:center}
+.nat-ring{width:56px;height:56px;flex:none;border-radius:50%;display:grid;place-items:center;background:conic-gradient(var(--ok) 0 0%,var(--bg-4) 0)}
+.nat-ring i{width:44px;height:44px;border-radius:50%;background:var(--bg-1);display:grid;place-items:center;font:600 15px var(--mono);font-style:normal;color:var(--fg-0)}
+.nat-rows{flex:1;min-width:0;display:flex;flex-direction:column;gap:6px}
+.nat-row{display:grid;grid-template-columns:56px minmax(0,1fr) 26px;gap:6px;align-items:center;font-size:11px;color:var(--fg-2)}
+.meter{height:4px;border-radius:2px;background:var(--bg-4);overflow:hidden}
+.meter i{display:block;height:100%;width:0;background:var(--ok);border-radius:2px;transition:width .5s var(--ease, ease)}
+.nat-row .val{font-size:10px}
+
+/* ---------- 底部参数 lane ---------- */
+.lanes{height:172px;flex:none;display:flex;flex-direction:column;background:var(--bg-1);border-top:1px solid var(--line);transition:height .15s}
+.lanes.collapsed{height:31px}
+.lanes.collapsed .lanes-body{display:none}
+.lanes-head{height:30px;flex:none;display:flex;align-items:center;gap:8px;padding:0 8px;border-bottom:1px solid var(--line)}
+.lanes-hint{margin-left:auto;color:var(--fg-3);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lanes-body{flex:1;min-height:0;overflow:auto;position:relative}
+.lanes-inner{position:relative;height:100%;width:calc(58px + var(--ppb)*16)}
+.lane-view{position:absolute;inset:0;display:none}
+.lane-view.on{display:block}
+.lane-label{position:sticky;left:0;z-index:2;width:58px;height:100%;display:flex;align-items:center;justify-content:center;font:10px var(--mono);color:var(--fg-3);background:var(--bg-2);border-right:1px solid var(--line)}
+.lane-svg{position:absolute;top:0;left:58px}
+.lane-svg .grid{stroke:rgba(255,255,255,.05)}
+.lane-svg .area{fill:rgba(79,140,255,.1)}
+.lane-svg .line{fill:none;stroke:var(--accent-2);stroke-width:1.75}
+.lane-svg .dot{fill:#0a0b0d;stroke:var(--accent-2);stroke-width:1.5}
+.pblock{position:absolute;top:26px;height:34px;border-radius:4px;background:rgba(79,140,255,.14);border:1px solid rgba(79,140,255,.35);display:flex;align-items:center;justify-content:center;font:11px var(--mono);color:var(--fg-0);overflow:hidden}
+.pblock.cons{background:var(--bg-3);border-color:var(--line-3);color:var(--fg-1)}
+.pblock.lock::after{content:"L";position:absolute;top:1px;right:3px;font-size:8px;color:var(--warn)}
+
+/* ---------- 模态 / Toast ---------- */
+.modal{position:fixed;inset:0;z-index:50;display:grid;place-items:center;background:rgba(4,5,6,.72)}
+.modal[hidden]{display:none}
+.modal-card{width:min(760px,92vw);background:var(--bg-1);border:1px solid var(--line-3);border-radius:10px;box-shadow:0 30px 80px rgba(0,0,0,.7);overflow:hidden}
+.modal-head{height:38px;display:flex;align-items:center;justify-content:space-between;padding:0 8px 0 14px;background:var(--bg-2);border-bottom:1px solid var(--line);font-weight:600;color:var(--fg-0)}
+.sc-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px 22px;padding:16px 18px 20px}
+.sc-sec h4{margin:0 0 8px;font-size:11px;letter-spacing:.07em;color:var(--fg-2);font-weight:600}
+.sc-row{display:flex;align-items:center;gap:8px;padding:3px 0;color:var(--fg-1);font-size:11px}
+kbd{font:10px var(--mono);padding:1px 5px;border-radius:3px;background:var(--bg-3);border:1px solid var(--line-3);color:var(--fg-0);white-space:nowrap}
+.toast{position:fixed;left:50%;bottom:34px;transform:translate(-50%,10px);z-index:60;padding:7px 14px;border-radius:7px;background:var(--bg-3);border:1px solid var(--line-3);color:var(--fg-0);box-shadow:0 10px 30px rgba(0,0,0,.6);opacity:0;pointer-events:none;transition:opacity .18s,transform .18s}
+.toast.show{opacity:1;transform:translate(-50%,0)}
+.toast b{color:var(--ok);font-weight:600}
+</style>
+</head>
+<body>
+
+<header class="demo-bar">
+  <div class="demo-brand">SXSEditor <span class="demo-tag">UI 重设计 DEMO</span></div>
+  <div class="demo-tabs" id="demo-tabs">
+    <button data-view="main" class="active">主窗口</button>
+    <button data-view="editor">分片编辑器</button>
+  </div>
+  <div class="demo-hint">空格 播放/暂停 · 双击分片进入编辑器 · 点击音符查看属性 · ↻ 重新合成看进度态</div>
+</header>
+
+<div class="window">
+  <!-- 标题栏（两个视图共用） -->
+  <div class="titlebar">
+    <span class="app-glyph"><i data-icon="wave"></i></span>
+    <nav class="menu">
+      <button>文件</button><button>编辑</button><button>视图</button><button>工程</button><button>帮助</button>
+    </nav>
+    <div class="title" id="win-title">夜航.sxs — SXSEditor</div>
+    <button class="btn btn--icon btn--ghost" id="btn-shortcuts" title="快捷键"><i data-icon="keyboard"></i></button>
+    <div class="wctl">
+      <button title="最小化"><i data-icon="min"></i></button>
+      <button title="最大化"><i data-icon="max"></i></button>
+      <button title="关闭"><i data-icon="x"></i></button>
+    </div>
+  </div>
+
+  <!-- ================= 主窗口 ================= -->
+  <section class="view on" id="view-main">
+    <div class="toolbar">
+      <div class="tgroup">
+        <button class="tbtn" data-act="prev" title="回到开头"><i data-icon="prev"></i></button>
+        <button class="tbtn" data-act="play" title="播放 (Space)"><i data-icon="play"></i></button>
+        <button class="tbtn" data-act="pause" title="暂停"><i data-icon="pause"></i></button>
+        <button class="tbtn" data-act="stop" title="停止"><i data-icon="stop"></i></button>
+        <button class="tbtn" data-act="retake" title="重新合成"><i data-icon="refresh"></i></button>
+      </div>
+      <div class="lcd">
+        <span class="lcd-time" id="time-main">00:00:000</span>
+        <span class="lcd-beat" id="beat-main">小节 1 · 拍 1</span>
+      </div>
+      <div class="tb-sep"></div>
+      <div class="num" title="速度">
+        <span class="num-lbl">BPM</span>
+        <input class="num-in" id="bpm" type="text" value="96" inputmode="numeric" aria-label="BPM">
+        <span class="num-step"><button data-step="1" aria-label="加快"><i data-icon="chev-up"></i></button><button data-step="-1" aria-label="减慢"><i data-icon="chev-down"></i></button></span>
+      </div>
+      <button class="btn btn--ghost mono" title="拍号">4/4</button>
+      <label class="tog" title="根据参考音频自动调整移调"><span>Auto Shift</span><span class="sw" data-sw></span></label>
+      <div class="tb-sep"></div>
+      <div class="engine" id="engine">
+        <span class="led"></span>
+        <span class="eng-text">引擎就绪</span>
+        <span class="eng-meta">Windows ML · TensorRT-RTX</span>
+        <span class="eng-bar"><i></i></span>
+        <span class="eng-eta">—</span>
+      </div>
+      <div class="tb-spacer"></div>
+      <button class="btn"><i data-icon="folder"></i>加载</button>
+      <button class="btn"><i data-icon="file-text"></i>导出 LRC</button>
+      <button class="btn"><i data-icon="store"></i>歌手市场</button>
+      <button class="btn btn--primary"><i data-icon="upload"></i>导出</button>
+    </div>
+
+    <div class="arrange" id="arrange">
+      <div class="h-left">
+        <span class="panel-title">轨道</span><span class="count">3</span>
+        <span class="sp"></span>
+        <button class="btn btn--sm" title="添加歌手"><i data-icon="plus"></i>歌手</button>
+        <button class="btn btn--sm" title="导入伴奏"><i data-icon="music"></i>伴奏</button>
+      </div>
+      <div class="h-right"><div class="ruler" id="ruler-main"></div></div>
+
+      <div class="track sel" data-track="0" style="--c:var(--t1)">
+        <div class="track-avatar"><i data-icon="mic"></i></div>
+        <div class="track-main">
+          <div class="track-top"><span class="track-name">林燃 · 主唱</span><span class="chip">SVS</span></div>
+          <div class="track-sub">林燃 · fp16 · DirectML</div>
+          <div class="track-ctl">
+            <button class="mini" title="静音">M</button><button class="mini" title="独奏">S</button>
+            <span class="gain"><i data-icon="volume"></i><input type="range" min="0" max="100" value="88" aria-label="音量"></span>
+            <button class="mini" title="添加分片"><i data-icon="plus"></i></button>
+            <button class="mini" title="删除轨道"><i data-icon="x"></i></button>
+          </div>
+        </div>
+      </div>
+      <div class="lane" data-track="0"></div>
+
+      <div class="track" data-track="1" style="--c:var(--t2)">
+        <div class="track-avatar"><i data-icon="mic"></i></div>
+        <div class="track-main">
+          <div class="track-top"><span class="track-name">夜航 · 和声</span><span class="chip">SVS</span></div>
+          <div class="track-sub">夜航 · fp16 · DirectML</div>
+          <div class="track-ctl">
+            <button class="mini" title="静音">M</button><button class="mini" title="独奏">S</button>
+            <span class="gain"><i data-icon="volume"></i><input type="range" min="0" max="100" value="72" aria-label="音量"></span>
+            <button class="mini" title="添加分片"><i data-icon="plus"></i></button>
+            <button class="mini" title="删除轨道"><i data-icon="x"></i></button>
+          </div>
+        </div>
+      </div>
+      <div class="lane" data-track="1"></div>
+
+      <div class="track" data-track="2" style="--c:var(--t3)">
+        <div class="track-avatar"><i data-icon="music"></i></div>
+        <div class="track-main">
+          <div class="track-top"><span class="track-name">伴奏</span><span class="chip">WAV</span></div>
+          <div class="track-sub">accompaniment.wav · 48kHz</div>
+          <div class="track-ctl">
+            <button class="mini" title="静音">M</button><button class="mini" title="独奏">S</button>
+            <span class="gain"><i data-icon="volume"></i><input type="range" min="0" max="100" value="64" aria-label="音量"></span>
+            <button class="mini" title="删除轨道"><i data-icon="x"></i></button>
+          </div>
+        </div>
+      </div>
+      <div class="lane" data-track="2"></div>
+
+      <div class="track track--add">
+        <div class="add-row">
+          <button class="btn btn--sm btn--ghost"><i data-icon="plus"></i>添加歌手轨</button>
+          <button class="btn btn--sm btn--ghost"><i data-icon="music"></i>导入伴奏</button>
+        </div>
+      </div>
+      <div class="lane lane--empty">双击空白处添加分片 · 可拖入 MIDI / 音频</div>
+    </div>
+
+    <div class="statusbar">
+      <span class="s-item"><span class="led"></span>引擎就绪 · Windows ML</span>
+      <span class="s-item">输出 <b>48kHz</b></span>
+      <span class="s-item">时长 <b>00:30</b></span>
+      <span class="s-item">3 轨 · 5 分片</span>
+      <span class="s-right">
+        <span class="s-item">插件 <b>2</b> 已启用</span>
+        <span class="s-item mono">v3.0.0</span>
+      </span>
+    </div>
+  </section>
+
+  <!-- ================= 分片编辑器 ================= -->
+  <section class="view" id="view-editor">
+    <div class="toolbar">
+      <button class="btn btn--ghost" id="btn-back" title="返回主窗口"><i data-icon="back"></i>主窗口</button>
+      <div class="tb-sep"></div>
+      <div class="tgroup">
+        <button class="tbtn" data-act="prev" title="回到开头"><i data-icon="prev"></i></button>
+        <button class="tbtn" data-act="play" title="播放 (Space)"><i data-icon="play"></i></button>
+        <button class="tbtn" data-act="stop" title="停止"><i data-icon="stop"></i></button>
+        <button class="tbtn" data-act="retake" title="重新合成"><i data-icon="refresh"></i></button>
+      </div>
+      <div class="lcd">
+        <span class="lcd-time" id="time-ed">00:00:000</span>
+        <span class="lcd-beat" id="beat-ed">小节 1 · 拍 1</span>
+      </div>
+      <div class="tb-sep"></div>
+      <div class="seg" id="seg-mode" title="顶层显示模式 (1 / 2)">
+        <button data-mode="midi">MIDI</button><button data-mode="pitch" class="active">音高</button>
+      </div>
+      <div class="seg" id="seg-pitch" title="音高来源">
+        <button class="active">Manual</button><button>Score</button>
+      </div>
+      <label class="tog"><span>自动移调</span><span class="sw" data-sw></span></label>
+      <div class="tb-sep"></div>
+      <button class="btn"><i data-icon="music"></i>导入 MIDI</button>
+      <button class="btn"><i data-icon="download"></i>导出<i data-icon="chev-down"></i></button>
+      <div class="tb-spacer"></div>
+      <div class="engine" id="engine-ed">
+        <span class="led"></span>
+        <span class="eng-text">引擎就绪</span>
+        <span class="eng-bar"><i></i></span>
+        <span class="eng-eta">—</span>
+      </div>
+      <button class="btn" id="btn-close-ed"><i data-icon="x"></i>关闭</button>
+    </div>
+
+    <div class="editor">
+      <div class="roll" id="roll">
+        <div class="corner"></div>
+        <div class="rruler"><div class="ruler" id="ruler-ed"></div></div>
+        <div class="keys" id="keys"></div>
+        <div class="canvas mode-pitch" id="canvas"></div>
+      </div>
+
+      <aside class="inspector">
+        <section class="insp-sec">
+          <header class="insp-head"><span class="insp-title">选中音符</span><span class="tag" id="np-count">1 / 21</span><span class="chev"><i data-icon="chev-down"></i></span></header>
+          <div class="insp-body">
+            <div class="kv-grid">
+              <div class="kv"><span class="k">音高</span><span class="v" id="np-pitch">E5 · 76</span></div>
+              <div class="kv"><span class="k">起始</span><span class="v" id="np-start">5.00 拍</span></div>
+              <div class="kv"><span class="k">时长</span><span class="v" id="np-dur">1.50 拍</span></div>
+              <div class="kv"><span class="k">语言</span><span class="v">中文</span></div>
+            </div>
+            <div class="frow frow--2"><span class="lbl">歌词</span><input type="text" id="np-lyric" value="船"></div>
+            <div class="frow frow--2"><span class="lbl">音素</span><div class="pho" id="np-pho"><span>ch</span><span>uan</span></div></div>
+          </div>
+        </section>
+
+        <section class="insp-sec">
+          <header class="insp-head"><span class="insp-title">音高曲线</span><span class="tag tag--ok">自动</span><span class="chev"><i data-icon="chev-down"></i></span></header>
+          <div class="insp-body">
+            <div class="frow frow--2">
+              <span class="lbl">自动</span>
+              <div style="display:flex;gap:8px;align-items:center"><span class="sw on" data-sw></span><select><option>自然</option><option>柔和</option><option>有力</option><option>叙事</option><option>关闭</option></select></div>
+            </div>
+            <div class="frow frow--2">
+              <span class="lbl">工具</span>
+              <div style="display:flex;gap:6px"><button class="btn btn--sm" style="flex:1"><i data-icon="refresh"></i>重置</button><button class="btn btn--sm" style="flex:1"><i data-icon="sliders"></i>参数</button></div>
+            </div>
+            <div class="frow frow--2"><span class="lbl">批量</span><select><option>批量…</option><option>整体 +1 半音</option><option>整体 −1 半音</option><option>贴合到半音</option><option>抽稀锚点</option><option>平滑锚点</option></select></div>
+            <div class="frow"><span class="lbl">平滑</span><input type="range" min="0" max="100" value="30" data-out><span class="val">30</span></div>
+            <p class="hint">点击添加锚点 · Shift+拖拽画笔 · 右键按住拖动调强度/平滑 · 中键框选</p>
+          </div>
+        </section>
+
+        <section class="insp-sec">
+          <header class="insp-head"><span class="insp-title">自然度自检</span><span class="tag" id="nat-tag">--</span><span class="chev"><i data-icon="chev-down"></i></span></header>
+          <div class="insp-body">
+            <div class="nat">
+              <div class="nat-ring" id="nat-ring"><i id="nat-score">--</i></div>
+              <div class="nat-rows">
+                <div class="nat-row"><span>音高稳定</span><span class="meter"><i data-v="92"></i></span><span class="val">92</span></div>
+                <div class="nat-row"><span>过渡平滑</span><span class="meter"><i data-v="81"></i></span><span class="val">81</span></div>
+                <div class="nat-row"><span>颤音自然</span><span class="meter"><i data-v="74"></i></span><span class="val">74</span></div>
+              </div>
+            </div>
+            <button class="btn btn--sm" id="btn-nat"><i data-icon="sparkle"></i>运行自检</button>
+            <p class="hint">对当前曲线采样，与真人歌唱区间比对</p>
+          </div>
+        </section>
+
+        <section class="insp-sec">
+          <header class="insp-head"><span class="insp-title">音色 / 后处理</span><span class="tag">手动</span><span class="chev"><i data-icon="chev-down"></i></span></header>
+          <div class="insp-body">
+            <div class="frow frow--2"><span class="lbl">预设</span><select><option>关闭</option><option>清亮</option><option>温暖</option><option>气声</option></select></div>
+            <div class="frow"><span class="lbl">平滑强度</span><input type="range" min="0" max="100" value="0" data-out data-unit="%"><span class="val">0%</span></div>
+            <div class="frow"><span class="lbl">可编辑时长</span><input type="range" min="0" max="64" value="0" data-out data-unit="帧"><span class="val">0帧</span></div>
+            <div class="frow"><span class="lbl">过渡过长</span><input type="range" min="0" max="64" value="0" data-out data-unit="帧"><span class="val">0帧</span></div>
+            <div class="frow"><span class="lbl">过渡时长</span><input type="range" min="0" max="300" value="140" data-out data-unit="ms"><span class="val">140ms</span></div>
+            <div class="frow"><span class="lbl">颤音</span><input type="range" min="0" max="100" value="0" data-out data-unit="%"><span class="val">0%</span></div>
+            <div class="frow"><span class="lbl">颤音强度</span><input type="range" min="0" max="200" value="0" data-out data-unit="¢"><span class="val">0¢</span></div>
+            <div class="frow"><span class="lbl">颤音平滑</span><input type="range" min="0" max="100" value="0" data-out data-unit="¢"><span class="val">0¢</span></div>
+          </div>
+        </section>
+      </aside>
+    </div>
+
+    <div class="lanes" id="lanes">
+      <div class="lanes-head">
+        <button class="mini" id="lane-toggle" title="收起/展开参数面板"><i data-icon="chev-down"></i></button>
+        <div class="seg seg--sm" id="lane-tabs">
+          <button data-lane="vol" class="active">VOL</button><button data-lane="pan">PAN</button><button data-lane="pho">音素</button><button data-lane="tim">音色</button>
+        </div>
+        <div class="seg seg--sm" id="lane-sub" hidden>
+          <button class="active">平滑强度</button><button>过渡时长</button><button>颤音</button>
+        </div>
+        <span class="lanes-hint" id="lane-hint">点击添加锚点 · 右键拖动调强度/平滑</span>
+      </div>
+      <div class="lanes-body" id="lanes-body">
+        <div class="lanes-inner" id="lanes-inner">
+          <div class="lane-view on" data-lane="vol"><div class="lane-label">VOL</div></div>
+          <div class="lane-view" data-lane="pan"><div class="lane-label">PAN</div></div>
+          <div class="lane-view" data-lane="pho"><div class="lane-label">音素</div></div>
+          <div class="lane-view" data-lane="tim"><div class="lane-label">音色</div></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="statusbar">
+      <span class="s-item"><span class="led"></span>Ready</span>
+      <span class="s-item"><span class="led led--accent"></span>推理管线</span>
+      <span class="s-item">采样率 <b>24kHz</b></span>
+      <span class="s-item">帧移 <b>480</b></span>
+      <span class="s-right">
+        <span class="s-item">自动同步 <span class="led"></span></span>
+        <span class="s-item zoom"><i data-icon="zoom-out"></i><input type="range" id="zoom" min="45" max="180" value="90" aria-label="水平缩放"><i data-icon="zoom-in"></i></span>
+      </span>
+    </div>
+  </section>
+</div>
+
+<!-- 快捷键 -->
+<div class="modal" id="shortcuts" hidden>
+  <div class="modal-card">
+    <div class="modal-head"><span>快捷键</span><button class="btn btn--icon btn--ghost" id="sc-close"><i data-icon="x"></i></button></div>
+    <div class="sc-grid">
+      <div class="sc-sec">
+        <h4>通用</h4>
+        <div class="sc-row"><kbd>Space</kbd>播放 / 停止</div>
+        <div class="sc-row"><kbd>Ctrl Z</kbd>撤销</div>
+        <div class="sc-row"><kbd>Ctrl Y</kbd>重做</div>
+        <div class="sc-row"><kbd>Ctrl S</kbd>保存</div>
+        <div class="sc-row"><kbd>1</kbd><kbd>2</kbd>切换 MIDI / 音高</div>
+      </div>
+      <div class="sc-sec">
+        <h4>MIDI 编辑</h4>
+        <div class="sc-row"><kbd>↑</kbd><kbd>↓</kbd>移动半音</div>
+        <div class="sc-row"><kbd>Shift</kbd><kbd>↑</kbd><kbd>↓</kbd>移动八度</div>
+        <div class="sc-row"><kbd>Delete</kbd>删除选中音符</div>
+        <div class="sc-row"><kbd>双击</kbd>编辑歌词</div>
+        <div class="sc-row"><kbd>中键拖拽</kbd>框选</div>
+      </div>
+      <div class="sc-sec">
+        <h4>音高曲线</h4>
+        <div class="sc-row"><kbd>点击</kbd>添加锚点</div>
+        <div class="sc-row"><kbd>Shift</kbd><kbd>拖拽</kbd>画笔模式</div>
+        <div class="sc-row"><kbd>右键拖动</kbd>强度 / 平滑</div>
+        <div class="sc-row"><kbd>Delete</kbd>删除锚点</div>
+      </div>
+      <div class="sc-sec">
+        <h4>音色 / 后处理</h4>
+        <div class="sc-row"><kbd>6</kbd>展开音色 lane</div>
+        <div class="sc-row"><kbd>点击</kbd>添加锚点</div>
+        <div class="sc-row"><kbd>右键拖动</kbd>强度 / 平滑</div>
+        <div class="sc-row"><kbd>悬浮</kbd>查看参数说明</div>
+      </div>
+      <div class="sc-sec">
+        <h4>音素</h4>
+        <div class="sc-row"><kbd>5</kbd>切到音素 lane</div>
+        <div class="sc-row"><kbd>上下拖拽</kbd>调整音量</div>
+        <div class="sc-row"><kbd>拖拽分界</kbd>调整时长比例</div>
+        <div class="sc-row"><kbd>右键</kbd>锁定 / 解锁</div>
+      </div>
+      <div class="sc-sec">
+        <h4>视图</h4>
+        <div class="sc-row"><kbd>Ctrl</kbd><kbd>滚轮</kbd>水平缩放</div>
+        <div class="sc-row"><kbd>Shift</kbd><kbd>滚轮</kbd>水平滚动</div>
+        <div class="sc-row"><kbd>滚轮</kbd>垂直滚动</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const $=(s,r=document)=>r.querySelector(s), $$=(s,r=document)=>[...r.querySelectorAll(s)];
+
+/* ---------------- 图标 ---------------- */
+const I={
+  play:'<svg viewBox="0 0 16 16"><path d="M4.5 2.8v10.4L13 8z" fill="currentColor"/></svg>',
+  pause:'<svg viewBox="0 0 16 16"><path d="M4 3h2.8v10H4zM9.2 3H12v10H9.2z" fill="currentColor"/></svg>',
+  stop:'<svg viewBox="0 0 16 16"><rect x="3.8" y="3.8" width="8.4" height="8.4" rx="1.2" fill="currentColor"/></svg>',
+  prev:'<svg viewBox="0 0 16 16"><path d="M4.2 3.2v9.6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><path d="M12.4 3.2v9.6L6 8z" fill="currentColor"/></svg>',
+  refresh:'<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13 8a5 5 0 1 1-1.6-3.7"/><path d="M13 2.8v3h-3"/></svg>',
+  folder:'<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M2 4.2h4.2l1.4 1.6H14v7H2z"/></svg>',
+  upload:'<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 10.5V3M5 5.8L8 2.8l3 3"/><path d="M2.5 11v2.2h11V11"/></svg>',
+  download:'<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.8v7.7M5 7.5l3 3 3-3"/><path d="M2.5 11v2.2h11V11"/></svg>',
+  'file-text':'<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round"><path d="M4 2.4h5.4L12 5v8.6H4z"/><path d="M9.4 2.4V5H12"/><path d="M6 8h4M6 10.4h4"/></svg>',
+  music:'<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 12V4.2l7-1.6v6.9"/><circle cx="4.4" cy="12" r="1.6"/><circle cx="11.4" cy="9.5" r="1.6"/></svg>',
+  store:'<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round"><path d="M2.6 6.6h10.8v6.8H2.6z"/><path d="M2 6.6l1-3.4h10l1 3.4"/><path d="M6.2 13.4V9.8h3.6v3.6"/></svg>',
+  plus:'<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M8 3.2v9.6M3.2 8h9.6"/></svg>',
+  x:'<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>',
+  'chev-down':'<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6l4 4 4-4"/></svg>',
+  'chev-up':'<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10l4-4 4 4"/></svg>',
+  keyboard:'<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" stroke-linecap="round"><rect x="1.6" y="4" width="12.8" height="8" rx="1.6"/><path d="M4.2 6.6h.8M7.6 6.6h.8M11 6.6h.8M4.8 9.4h6.4"/></svg>',
+  back:'<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12.5 8h-9M7 4.5L3.5 8 7 11.5"/></svg>',
+  sliders:'<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M2.5 5h6.2M11.4 5h2.1M2.5 11h2.1M7.4 11h6.1"/><circle cx="10" cy="5" r="1.4"/><circle cx="6" cy="11" r="1.4"/></svg>',
+  volume:'<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round"><path d="M2.8 6.4h2.4L8.8 3.8v8.4L5.2 9.6H2.8z"/><path d="M11 6a2.9 2.9 0 0 1 0 4"/></svg>',
+  wave:'<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M3 7v2M6.3 4.5v7M9.7 2.5v11M13 5.5v5"/></svg>',
+  mic:'<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round"><rect x="6" y="2.2" width="4" height="7.2" rx="2"/><path d="M3.8 8a4.2 4.2 0 0 0 8.4 0M8 12.2v1.6"/></svg>',
+  'zoom-in':'<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><circle cx="7" cy="7" r="4.2"/><path d="M10.2 10.2l3.2 3.2M7 5.2v3.6M5.2 7h3.6"/></svg>',
+  'zoom-out':'<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><circle cx="7" cy="7" r="4.2"/><path d="M10.2 10.2l3.2 3.2M5.2 7h3.6"/></svg>',
+  sparkle:'<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"><path d="M8 2.2l1.3 3.5 3.5 1.3-3.5 1.3L8 11.8 6.7 8.3 3.2 7l3.5-1.3z"/><path d="M12.6 11.2l.5 1.3 1.3.5-1.3.5-.5 1.3-.5-1.3-1.3-.5 1.3-.5z"/></svg>',
+  min:'<svg viewBox="0 0 16 16"><path d="M4 8h8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>',
+  max:'<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="4" y="4" width="8" height="8" rx="1"/></svg>'
+};
+$$('[data-icon]').forEach(el=>{el.innerHTML=I[el.dataset.icon]||''});
+
+/* ---------------- 数据 ---------------- */
+const PPB_MAIN=30, ROW=18, TOP=84, BOT=48;
+const CLIPS=[
+  {id:0,track:0,s:0,d:8,name:'分片 1',meta:'3.2s',color:'var(--t1)',seed:7,lyric:'星河滚烫了夜航的船摇啊',sel:true},
+  {id:1,track:0,s:8,d:8,name:'分片 2',meta:'3.1s',color:'var(--t1)',seed:23,lyric:'星光落在海面我们的歌'},
+  {id:2,track:0,s:20,d:8,name:'分片 3',meta:'3.4s',color:'var(--t1)',seed:41,lyric:'潮水退去之前别回头'},
+  {id:3,track:1,s:4,d:8,name:'和声 1',meta:'3.0s',color:'var(--t2)',seed:59,lyric:'啊—— 夜航的船'},
+  {id:4,track:1,s:16,d:8,name:'和声 2',meta:'3.0s',color:'var(--t2)',seed:83,lyric:'啊—— 我们的歌'},
+  {id:5,track:2,s:0,d:48,name:'accompaniment.wav',meta:'30.0s',color:'var(--t3)',seed:5,wave:true}
+];
+// [起拍, 时值, MIDI, 歌词, 音素]
+const NOTES=[
+  [0,0.5,69,'星','x|ing'],[0.5,0.5,72,'河','h|e'],[1,1,74,'滚','g|un'],[2,0.5,72,'烫','t|ang'],[2.5,0.5,69,'了','l|e'],[3,1,67,'夜','y|ie'],
+  [4,0.5,69,'航','h|ang'],[4.5,0.5,72,'的','d|e'],[5,1.5,76,'船','ch|uan'],[6.5,0.5,74,'摇','y|ao'],[7,1,72,'啊','a'],
+  [8,0.5,74,'星','x|ing'],[8.5,0.5,76,'光','g|uang'],[9,1,79,'落','l|uo'],[10,0.5,76,'在','z|ai'],[10.5,0.5,74,'海','h|ai'],[11,1,72,'面','m|ian'],
+  [12,0.5,69,'我','w|o'],[12.5,0.5,72,'们','m|en'],[13,2,67,'的','d|e'],[15,1,69,'歌','g|e']
+].map((n,i)=>({i,s:n[0],d:n[1],m:n[2],ly:n[3],ph:n[4].split('|')}));
+let selNote=NOTES[8];
+const NAMES=['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
+const noteName=m=>NAMES[m%12]+(Math.floor(m/12)-1);
+const isBlack=m=>[1,3,6,8,10].includes(m%12);
+
+/* ---------------- 主窗口：标尺 / 分片 ---------------- */
+function miniNotes(c){
+  const w=c.d*PPB_MAIN-2,h=34;let s='',x=8,seed=c.seed;
+  const rnd=()=>(seed=(seed*1664525+1013904223)%4294967296)/4294967296;
+  if(c.wave){
+    while(x<w-4){const a=4+rnd()*22;s+=`<rect x="${x.toFixed(1)}" y="${((h-a)/2).toFixed(1)}" width="2" height="${a.toFixed(1)}" rx="1" style="fill:var(--c)" opacity=".7"/>`;x+=4;}
+  }else{
+    while(x<w-12){const len=7+rnd()*20,y=4+rnd()*22;s+=`<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${len.toFixed(1)}" height="3.5" rx="1.75" style="fill:var(--c)" opacity=".9"/>`;x+=len+2+rnd()*7;}
+  }
+  return `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">${s}</svg>`;
+}
+function renderMain(){
+  $('#ruler-main').innerHTML=Array.from({length:12},(_,b)=>`<span class="bar" style="left:${b*120}px">${b+1}</span>`).join('')+'<div class="ph"></div>';
+  CLIPS.forEach(c=>{
+    const lane=$(`.lane[data-track="${c.track}"]`);
+    const el=document.createElement('div');
+    el.className='clip'+(c.sel?' sel':'');
+    el.style.cssText=`left:${c.s*PPB_MAIN}px;width:${c.d*PPB_MAIN-2}px;--c:${c.color}`;
+    el.dataset.clip=c.id;
+    el.innerHTML=`<div class="clip-head"><span class="clip-name">${c.name}</span><span class="clip-meta">${c.meta}</span></div>`+
+      `<div class="clip-body">${miniNotes(c)}</div>`+(c.wave?'':`<div class="clip-lyric">${c.lyric}</div>`);
+    lane.appendChild(el);
+  });
+  $$('.lane[data-track]').forEach(l=>l.insertAdjacentHTML('beforeend','<div class="ph"></div>'));
+}
+
+/* ---------------- 分片编辑器：钢琴卷帘 ---------------- */
+let ppb=90;
+function curvePoints(){
+  const step=0.05,N=Math.round(16/step),tgt=new Float32Array(N+1).fill(NaN);
+  NOTES.forEach(n=>{for(let i=Math.round(n.s/step);i<Math.round((n.s+n.d)/step)&&i<=N;i++)tgt[i]=n.m;});
+  let last=NOTES[0].m;for(let i=0;i<=N;i++){if(isNaN(tgt[i]))tgt[i]=last;else last=tgt[i];}
+  let cur=tgt;
+  for(let p=0;p<8;p++){const nx=Float32Array.from(cur);for(let i=1;i<N;i++)nx[i]=(cur[i-1]+2*cur[i]+cur[i+1])/4;cur=nx;}
+  const out=[];
+  for(let i=0;i<=N;i++){
+    const t=i*step;let v=cur[i];
+    NOTES.forEach(n=>{
+      if(t<n.s||t>=n.s+n.d)return;
+      const u=t-n.s;v+=0.22*Math.exp(-u/0.1);
+      if(n.d>=1.5&&u>0.7&&u<n.d-0.15){const env=Math.min(1,(u-0.7)/0.4)*Math.min(1,(n.d-0.15-u)/0.3);v+=0.28*env*Math.sin(2*Math.PI*3.4*(u-0.7));}
+    });
+    out.push([t,v]);
+  }
+  return out;
+}
+const yOf=v=>(TOP-v)*ROW+ROW/2;
+function renderRoll(){
+  const W=ppb*16,H=(TOP-BOT+1)*ROW;
+  $('#ruler-ed').innerHTML=Array.from({length:4},(_,b)=>`<span class="bar" style="left:${b*4*ppb}px">${b+1}</span>`).join('')+'<div class="ph"></div>';
+  const used=new Set(NOTES.map(n=>n.m));
+  let keys='',rows='';
+  for(let m=TOP;m>=BOT;m--){
+    const y=(TOP-m)*ROW,cls=isBlack(m)?'b':'w';
+    keys+=`<div class="key ${cls}${m%12===0?' c':''}${m===selNote.m?' sel':used.has(m)?' on':''}" style="height:${ROW}px">${m%12===0?'C'+(m/12-1):''}</div>`;
+    rows+=`<div class="row${isBlack(m)?' blk':''}${m%12===0?' oct':''}" style="top:${y}px"></div>`;
+  }
+  $('#keys').innerHTML=keys;
+  const pts=curvePoints();
+  const d=pts.map((p,i)=>(i?'L':'M')+(p[0]*ppb).toFixed(1)+' '+yOf(p[1]).toFixed(1)).join(' ');
+  const anchors=[];
+  NOTES.forEach(n=>{anchors.push(n.s+Math.min(0.3,n.d/2));if(n.d>=1)anchors.push(n.s+n.d-0.25);});
+  const anchorHTML=anchors.map(t=>{const p=pts[Math.round(t/0.05)];return `<i class="anchor" style="left:${(p[0]*ppb).toFixed(1)}px;top:${yOf(p[1]).toFixed(1)}px"></i>`;}).join('');
+  const notes=NOTES.map(n=>`<div class="note${n===selNote?' sel':''}" data-i="${n.i}" style="left:calc(var(--ppb)*${n.s});width:calc(var(--ppb)*${n.d} - 2px);top:${(TOP-n.m)*ROW+1}px">${n.ly}</div>`).join('');
+  $('#canvas').innerHTML=rows+`<svg class="curve" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}"><path d="${d}"/></svg>`+anchorHTML+notes+'<div class="ph"></div>';
+}
+function renderLanes(){
+  const W=ppb*16,H=141,inner=$('#lanes-inner');
+  inner.style.width=(58+W)+'px';
+  const svg=(f,anchors)=>{
+    let line='',area='',dots='';
+    const pts=[];for(let x=0;x<=W;x+=4){pts.push([x,H-f(x/ppb)]);}
+    line=pts.map((p,i)=>(i?'L':'M')+p[0].toFixed(1)+' '+p[1].toFixed(1)).join(' ');
+    area=line+`L${W} ${H}L0 ${H}Z`;
+    anchors.forEach(t=>{const x=t*ppb;dots+=`<circle class="dot" cx="${x.toFixed(1)}" cy="${(H-f(t)).toFixed(1)}" r="3.2"/>`;});
+    let grid='';for(let b=0;b<=16;b+=4)grid+=`<line class="grid" x1="${b*ppb}" x2="${b*ppb}" y1="0" y2="${H}"/>`;
+    return `<svg class="lane-svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">${grid}<path class="area" d="${area}"/><path class="line" d="${line}"/>${dots}</svg>`;
+  };
+  const vol=t=>H*(1-(0.74+0.14*Math.sin(t*0.9)+0.06*Math.sin(t*2.3+1)));
+  const pan=t=>H*(1-(0.5+0.3*Math.sin(t*0.55+0.4)));
+  const tim=t=>H*(1-(0.42+0.2*Math.sin(t*0.8+2)*Math.exp(-t/9)+0.05*Math.sin(t*3)));
+  const A=[0.5,2,3.5,5,6.5,8,9.5,11,12.5,14,15.5];
+  $('.lane-view[data-lane=vol]').innerHTML='<div class="lane-label">VOL</div>'+svg(vol,A);
+  $('.lane-view[data-lane=pan]').innerHTML='<div class="lane-label">PAN</div>'+svg(pan,A);
+  $('.lane-view[data-lane=tim]').innerHTML='<div class="lane-label">音色</div>'+svg(tim,A);
+  $('.lane-view[data-lane=pho]').innerHTML='<div class="lane-label">音素</div>'+NOTES.map(n=>{
+    const x=n.s*ppb,w=n.d*ppb-2,cw=Math.max(18,w*0.34);
+    return `<div class="pblock cons" style="left:${x}px;width:${cw-1}px">${n.ph[0]}</div><div class="pblock${n.i%5===2?' lock':''}" style="left:${x+cw}px;width:${w-cw}px">${n.ph[1]}</div>`;
+  }).join('');
+}
+
+/* ---------------- 播放 / 走带 ---------------- */
+const BPM={v:96};
+const st={main:{on:false,pos:0,len:48,ppb:30,el:'#view-main',time:'#time-main',beat:'#beat-main',scroll:'#arrange'},
+          ed:{on:false,pos:0,len:16,ppb:90,el:'#view-editor',time:'#time-ed',beat:'#beat-ed',scroll:'#roll'}};
+function paint(k){
+  const s=st[k],px=s.pos*(k==='ed'?ppb:s.ppb),v=$(s.el);
+  $$('.ph',v).forEach(p=>{p.style.transform=`translateX(${px.toFixed(1)}px)`;});
+  const sec=s.pos*60/BPM.v,mm=String(Math.floor(sec/60)).padStart(2,'0'),ss=String(Math.floor(sec%60)).padStart(2,'0'),ms=String(Math.floor(sec*1000)%1000).padStart(3,'0');
+  $(s.time).textContent=`${mm}:${ss}:${ms}`;
+  $(s.beat).textContent=`小节 ${Math.floor(s.pos/4)+1} · 拍 ${Math.floor(s.pos%4)+1}`;
+  const sc=$(s.scroll);
+  if(sc&&s.on&&px>sc.scrollLeft+sc.clientWidth-90)sc.scrollLeft=px-140;
+}
+function setPlay(k,on){
+  const s=st[k];s.on=on;s.last=performance.now();
+  $$('[data-act=play]',$(s.el)).forEach(b=>b.classList.toggle('on',on));
+}
+function stop(k){setPlay(k,false);st[k].pos=0;paint(k);}
+function loop(now){
+  for(const k of ['main','ed']){
+    const s=st[k];if(!s.on)continue;
+    s.pos+=(now-s.last)/1000*BPM.v/60;s.last=now;
+    if(s.pos>=s.len){s.pos=s.len;setPlay(k,false);}
+    paint(k);
+  }
+  requestAnimationFrame(loop);
+}
+$$('[data-act]').forEach(b=>b.addEventListener('click',()=>{
+  const k=b.closest('.view').id==='view-main'?'main':'ed',a=b.dataset.act;
+  if(a==='play')setPlay(k,!st[k].on);
+  else if(a==='pause')setPlay(k,false);
+  else if(a==='stop')stop(k);
+  else if(a==='prev'){st[k].pos=0;paint(k);}
+  else if(a==='retake')runEngine();
+}));
+
+/* ---------------- 合成进度（引擎胶囊） ---------------- */
+let engTimer=null;
+function runEngine(){
+  if(engTimer)return;
+  const caps=$$('.engine');caps.forEach(c=>c.classList.add('busy'));
+  let p=0;const total=7;
+  engTimer=setInterval(()=>{
+    p+=0.1;const pct=Math.min(100,p/total*100),idx=Math.min(5,Math.floor(pct/20)+1);
+    caps.forEach(c=>{
+      $('.eng-text',c).textContent=`合成中 · 分片 ${idx}/5`;
+      $('.eng-bar i',c).style.width=pct+'%';
+      $('.eng-eta',c).textContent='00:'+String(Math.max(0,Math.ceil(total-p))).padStart(2,'0');
+    });
+    if(p>=total){
+      clearInterval(engTimer);engTimer=null;
+      caps.forEach(c=>{c.classList.remove('busy');$('.eng-text',c).textContent='引擎就绪';$('.eng-bar i',c).style.width='0%';$('.eng-eta',c).textContent='—';});
+      toast('<b>合成完成</b> · 5 个分片已更新');
+    }
+  },100);
+}
+let toastTimer=null;
+function toast(html){const t=$('#toast');t.innerHTML=html;t.classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.classList.remove('show'),2600);}
+
+/* ---------------- 交互 ---------------- */
+function show(view){
+  $$('#demo-tabs button').forEach(b=>b.classList.toggle('active',b.dataset.view===view));
+  $('#view-main').classList.toggle('on',view==='main');
+  $('#view-editor').classList.toggle('on',view==='editor');
+  $('#win-title').textContent=view==='main'?'夜航.sxs — SXSEditor':'分片编辑器 — 分片 1 · 林燃 · 3.2s';
+  paint(view==='main'?'main':'ed');
+}
+$$('#demo-tabs button').forEach(b=>b.addEventListener('click',()=>show(b.dataset.view)));
+$('#btn-back').addEventListener('click',()=>show('main'));
+$('#btn-close-ed').addEventListener('click',()=>show('main'));
+
+document.addEventListener('click',e=>{
+  const clip=e.target.closest('.clip');
+  if(clip){
+    $$('.clip').forEach(c=>c.classList.toggle('sel',c===clip));
+    const tr=clip.closest('.lane').dataset.track;
+    $$('.track[data-track]').forEach(t=>t.classList.toggle('sel',t.dataset.track===tr));
+    return;
+  }
+  const track=e.target.closest('.track[data-track]');
+  if(track&&!e.target.closest('button,input')){
+    $$('.track[data-track]').forEach(t=>t.classList.toggle('sel',t===track));
+    return;
+  }
+  const note=e.target.closest('.note');
+  if(note){selectNote(NOTES[+note.dataset.i]);return;}
+  const sw=e.target.closest('[data-sw]');
+  if(sw){sw.classList.toggle('on');return;}
+  const head=e.target.closest('.insp-head');
+  if(head){head.parentElement.classList.toggle('collapsed');return;}
+  const mini=e.target.closest('.mini');
+  if(mini&&/^(M|S)$/.test(mini.textContent)){mini.classList.toggle('on');return;}
+});
+document.addEventListener('dblclick',e=>{if(e.target.closest('.clip')&&!e.target.closest('.clip[data-clip="5"]'))show('editor');});
+
+function selectNote(n){
+  selNote=n;
+  $$('.note').forEach(el=>el.classList.toggle('sel',+el.dataset.i===n.i));
+  $$('.key').forEach((k,i)=>k.classList.toggle('sel',TOP-i===n.m));
+  $('#np-pitch').textContent=`${noteName(n.m)} · ${n.m}`;
+  $('#np-start').textContent=n.s.toFixed(2)+' 拍';
+  $('#np-dur').textContent=n.d.toFixed(2)+' 拍';
+  $('#np-lyric').value=n.ly;
+  $('#np-pho').innerHTML=n.ph.map(p=>`<span>${p}</span>`).join('');
+  $('#np-count').textContent=`${n.i+1} / ${NOTES.length}`;
+}
+$('#np-lyric').addEventListener('input',e=>{selNote.ly=e.target.value;const el=$(`.note[data-i="${selNote.i}"]`);if(el)el.textContent=e.target.value;});
+
+$$('#seg-mode button').forEach(b=>b.addEventListener('click',()=>{
+  $$('#seg-mode button').forEach(x=>x.classList.toggle('active',x===b));
+  $('#canvas').className='canvas mode-'+b.dataset.mode;
+}));
+$$('#seg-pitch button').forEach(b=>b.addEventListener('click',()=>$$('#seg-pitch button').forEach(x=>x.classList.toggle('active',x===b))));
+$$('#lane-tabs button').forEach(b=>b.addEventListener('click',()=>{
+  $$('#lane-tabs button').forEach(x=>x.classList.toggle('active',x===b));
+  $$('.lane-view').forEach(v=>v.classList.toggle('on',v.dataset.lane===b.dataset.lane));
+  $('#lane-sub').hidden=b.dataset.lane!=='tim';
+  $('#lane-hint').textContent=b.dataset.lane==='pho'?'上下拖拽调音量 · 拖拽分界调时长 · 右键锁定':'点击添加锚点 · 右键拖动调强度/平滑';
+}));
+$$('#lane-sub button').forEach(b=>b.addEventListener('click',()=>$$('#lane-sub button').forEach(x=>x.classList.toggle('active',x===b))));
+$('#lane-toggle').addEventListener('click',()=>$('#lanes').classList.toggle('collapsed'));
+
+$$('input[type=range][data-out]').forEach(r=>r.addEventListener('input',()=>{r.parentElement.querySelector('.val').textContent=r.value+(r.dataset.unit||'');}));
+$$('.gain input[type=range]').forEach(r=>r.addEventListener('input',()=>{}));
+
+const bpmIn=$('#bpm');
+function setBpm(v){BPM.v=Math.min(240,Math.max(40,v|0||96));bpmIn.value=BPM.v;}
+bpmIn.addEventListener('change',()=>setBpm(+bpmIn.value));
+$$('.num-step button').forEach(b=>b.addEventListener('click',()=>setBpm(BPM.v+ +b.dataset.step)));
+
+$('#zoom').addEventListener('input',e=>{ppb=+e.target.value;$('#view-editor').style.setProperty('--ppb',ppb+'px');renderRoll();renderLanes();paint('ed');});
+$('#roll').addEventListener('scroll',e=>{$('#lanes-body').scrollLeft=e.target.scrollLeft;});
+
+$('#btn-nat').addEventListener('click',()=>{
+  const ring=$('#nat-ring'),score=$('#nat-score'),tag=$('#nat-tag');
+  let p=0;const target=86;
+  $$('.meter i').forEach(m=>{m.style.width='0%';});
+  const t=setInterval(()=>{
+    p+=4;const v=Math.min(target,p);
+    ring.style.background=`conic-gradient(var(--ok) 0 ${v}%,var(--bg-4) 0)`;
+    score.textContent=v;tag.textContent=v>=80?'良好':v>=60?'一般':'偏低';
+    if(p>=target){clearInterval(t);$$('.meter i').forEach(m=>{m.style.width=m.dataset.v+'%';});}
+  },40);
+});
+
+const sc=$('#shortcuts');
+$('#btn-shortcuts').addEventListener('click',()=>{sc.hidden=false;});
+$('#sc-close').addEventListener('click',()=>{sc.hidden=true;});
+sc.addEventListener('click',e=>{if(e.target===sc)sc.hidden=true;});
+document.addEventListener('keydown',e=>{
+  if(e.target.matches('input,select'))return;
+  if(e.key==='Escape'){sc.hidden=true;return;}
+  if(e.code==='Space'){e.preventDefault();const k=$('#view-editor').classList.contains('on')?'ed':'main';setPlay(k,!st[k].on);}
+});
+
+/* ---------------- 启动 ---------------- */
+renderMain();
+renderRoll();
+renderLanes();
+$('#roll').scrollTop=54;
+paint('main');paint('ed');
+selectNote(selNote);
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
