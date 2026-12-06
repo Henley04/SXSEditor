@@ -20,6 +20,15 @@ const originalCancelAnimationFrame = global.cancelAnimationFrame;
 global.requestAnimationFrame = window.requestAnimationFrame.bind(window);
 global.cancelAnimationFrame = window.cancelAnimationFrame.bind(window);
 
+// 还原时不能把全局 rAF 写回 undefined：本文件加载时 originalRequestAnimationFrame
+// 本就是 undefined（setup.js 只设 global.window，不设全局 rAF），after() 若照原样
+// 还原，后续测试文件（如 fragmentPlaybackSession）的异步续体会因
+// "requestAnimationFrame is not a function" 崩溃。undefined 时干脆不还原。
+function restoreGlobalRaf() {
+  if (originalRequestAnimationFrame !== undefined) global.requestAnimationFrame = originalRequestAnimationFrame;
+  if (originalCancelAnimationFrame !== undefined) global.cancelAnimationFrame = originalCancelAnimationFrame;
+}
+
 function nextFrame() {
   return new Promise(resolve => requestAnimationFrame(resolve));
 }
@@ -69,8 +78,7 @@ describe('主时间轴 MIDI 放大镜', () => {
     hideTimelineLoupe();
     invalidateTimelineLoupeCache();
     document.querySelector('.timeline-loupe')?.remove();
-    global.requestAnimationFrame = originalRequestAnimationFrame;
-    global.cancelAnimationFrame = originalCancelAnimationFrame;
+    restoreGlobalRaf();
   });
 
   it('放大镜与进度条拖动共用同一个表头命中区域', () => {

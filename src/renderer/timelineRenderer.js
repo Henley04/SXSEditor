@@ -364,10 +364,16 @@ function _getNoteSprite(fragment, fragWidth, fragDuration, dpr) {
   // 记账：替换旧条目时先扣掉它的占用
   if (hit) _noteSpriteCacheBytes -= _spriteBytes(hit.w, hit.dpr);
   const bytes = _spriteBytes(buildW, dpr);
-  if (_noteSpriteCache.size >= NOTE_SPRITE_MAX_ENTRIES
+  // 超预算时逐出最久未用的条目（Map 迭代序 = 插入序，set 已有 key 会移到
+  // 尾部，故头部就是 LRU）。旧实现整体 clear()：长项目跨多片段平移时会把
+  // 全部精灵一次丢光、随后反复重建。
+  while (_noteSpriteCache.size >= NOTE_SPRITE_MAX_ENTRIES
       || _noteSpriteCacheBytes + bytes > NOTE_SPRITE_MAX_BYTES) {
-    _noteSpriteCache.clear();
-    _noteSpriteCacheBytes = 0;
+    const oldest = _noteSpriteCache.keys().next();
+    if (oldest.done) break;
+    const evicted = _noteSpriteCache.get(oldest.value);
+    _noteSpriteCacheBytes -= _spriteBytes(evicted.w, evicted.dpr);
+    _noteSpriteCache.delete(oldest.value);
   }
   _noteSpriteCache.set(fragment.id, {
     canvas: cv, w: buildW, color: fragment.color,

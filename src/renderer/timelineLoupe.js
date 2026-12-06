@@ -24,6 +24,9 @@ let _pending = null;
 let _lastSide = 'above';
 let _atlasCache = new Map();
 let _atlasBytes = 0;
+// 标题截断缓存：截断结果只取决于 (文本, maxWidth, 字体)。旧实现每帧对长标题
+// 做 O(len) 的 measureText 循环；缓存后同一标题只在首次测量。
+const _titleClipCache = new Map();
 
 function _clamp(value, min, max) {
   return Math.max(min, Math.min(max, value));
@@ -98,9 +101,15 @@ function _getAtlas(fragment) {
   if (!canvas) return null;
   if (hit) _atlasBytes -= _calculateAtlasBytes(hit.width);
   const bytes = _calculateAtlasBytes(width);
-  if (_atlasCache.size >= ATLAS_MAX_ENTRIES || _atlasBytes + bytes > 32 * 1024 * 1024) {
-    _atlasCache.clear();
-    _atlasBytes = 0;
+  // 超预算时逐出最久未用的条目（Map 迭代序 = 插入序，set 已有 key 会移到
+  // 尾部，故头部就是 LRU）。旧实现整体 clear()：长项目跨多片段平移时会把
+  // 全部图集一次丢光、随后反复重建最大 ~7MB 的位图。
+  while (_atlasCache.size >= ATLAS_MAX_ENTRIES || _atlasBytes + bytes > 32 * 1024 * 1024) {
+    const oldest = _atlasCache.keys().next();
+    if (oldest.done) break;
+    const evicted = _atlasCache.get(oldest.value);
+    _atlasBytes -= _calculateAtlasBytes(evicted.width);
+    _atlasCache.delete(oldest.value);
   }
   _atlasCache.set(fragment.id, {
     canvas,
@@ -240,8 +249,11 @@ function _ensureRoot() {
   window.addEventListener('resize', hideTimelineLoupe);
 }
 
-function _drawBoundary(ctx, x, active, top, bottom) {
-  if (x < PLOT_INSET_X - 1 || x > _canvas.clientWidth - PLOT_INSET_X + 1) return;
+// Width is passed in from the caller instead of reading _canvas.clientWidth:
+// _render writes style/canvas dimensions just above these calls, and reading
+// clientWidth after a style write forces a synchronous layout every frame.
+function _drawBoundary(ctx, x, active, top, bottom, width) {
+  if (x < PLOT_INSET_X - 1 || x > width - PLOT_INSET_X + 1) return;
   ctx.save();
   ctx.strokeStyle = active ? '#ff5555' : '#8fb7ff';
   ctx.lineWidth = active ? 2.5 : 1.5;
@@ -262,8 +274,8 @@ function _drawBoundary(ctx, x, active, top, bottom) {
   ctx.restore();
 }
 
-function _drawOffscreenBoundary(ctx, side, top, bottom) {
-  const x = side === 'left' ? PLOT_INSET_X + 4 : _canvas.clientWidth - PLOT_INSET_X - 4;
+function _drawOffscreenBoundary(ctx, side, top, bottom, width) {
+  const x = side === 'left' ? PLOT_INSET_X + 4 : width - PLOT_INSET_X - 4;
   const direction = side === 'left' ? 1 : -1;
   ctx.save();
   ctx.fillStyle = '#8fb7ff';
@@ -327,10 +339,17 @@ function _render() {
   const titleMaxWidth = Math.max(40, width - 112);
   let displayTitle = title;
   if (ctx.measureText(displayTitle).width > titleMaxWidth) {
-    while (displayTitle.length > 1 && ctx.measureText(displayTitle + '…').width > titleMaxWidth) {
-      displayTitle = displayTitle.slice(0, -1);
+    const clipKey = `${ctx.font}\u0000${titleMaxWidth}\u0000${title}`;
+    displayTitle = _titleClipCache.get(clipKey);
+    if (displayTitle === undefined) {
+      displayTitle = title;
+      while (displayTitle.length > 1 && ctx.measureText(displayTitle + '…').width > titleMaxWidth) {
+        displayTitle = displayTitle.slice(0, -1);
+      }
+      displayTitle += '…';
+      if (_titleClipCache.size > 256) _titleClipCache.clear();
+      _titleClipCache.set(clipKey, displayTitle);
     }
-    displayTitle += '…';
   }
   ctx.fillText(displayTitle, PLOT_INSET_X, 18);
   ctx.fillStyle = colors.fgMuted;
@@ -387,10 +406,10 @@ function _render() {
 
   const fragmentStartX = PLOT_INSET_X - view.start * beatWidth;
   const fragmentEndX = PLOT_INSET_X + (view.duration - view.start) * beatWidth;
-  _drawBoundary(ctx, fragmentStartX, activeEdge === 'left', 24, PLOT_TOP + PLOT_HEIGHT);
-  _drawBoundary(ctx, fragmentEndX, activeEdge === 'right', 24, PLOT_TOP + PLOT_HEIGHT);
-  if (fragmentStartX < PLOT_INSET_X) _drawOffscreenBoundary(ctx, 'left', PLOT_TOP, PLOT_TOP + PLOT_HEIGHT);
-  if (fragmentEndX > width - PLOT_INSET_X) _drawOffscreenBoundary(ctx, 'right', PLOT_TOP, PLOT_TOP + PLOT_HEIGHT);
+  _drawBoundary(ctx, fragmentStartX, activeEdge === 'left', 24, PLOT_TOP + PLOT_HEIGHT, width);
+  _drawBoundary(ctx, fragmentEndX, activeEdge === 'right', 24, PLOT_TOP + PLOT_HEIGHT, width);
+  if (fragmentStartX < PLOT_INSET_X) _drawOffscreenBoundary(ctx, 'left', PLOT_TOP, PLOT_TOP + PLOT_HEIGHT, width);
+  if (fragmentEndX > width - PLOT_INSET_X) _drawOffscreenBoundary(ctx, 'right', PLOT_TOP, PLOT_TOP + PLOT_HEIGHT, width);
 
   if (Number.isFinite(playheadSeconds)) {
     const playheadBeat = computeLoupePlayheadBeat(playheadSeconds, fragment.startTime, bpm);

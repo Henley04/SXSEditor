@@ -15,6 +15,7 @@
 // 直接读轻量常量模块：既修掉异常，也不必为了回答一次采样率查询去解析整棵
 // 5000 行 pipeline（该常量模块本就是 pipeline/constants.js 的唯一来源）。
 const { SAMPLE_RATE } = require('../inference/shared/constants.js');
+const { parsePositiveBpm } = require('../shared/projectMeta');
 let _pipelineModule = null;
 function getPipelineModule() {
   if (!_pipelineModule) _pipelineModule = require('../inference/pipeline');
@@ -437,7 +438,7 @@ async function _runPluginGroup({ group, bpm, sender, sampleRate }) {
   const maxSamples = Math.floor(MAX_PLUGIN_MIX_SECONDS * sr);
   // bpm 同样来自渲染进程：非正数 / 非有限值时退回 120（与旧实现的 `bpm || 120`
   // 一致），但极小值（如 1e-9）会把 offset 放大几个数量级，交给下面的上限兜住。
-  const effectiveBpm = Number.isFinite(bpm) && bpm > 0 ? bpm : 120;
+  const effectiveBpm = parsePositiveBpm(bpm) ?? 120;
   const parts = [];
   let totalSamples = 0;
 
@@ -447,7 +448,7 @@ async function _runPluginGroup({ group, bpm, sender, sampleRate }) {
     const result = await runPluginBackend({
       backend: group.backend,
       notes: frag.notes,
-      bpm,
+      bpm: effectiveBpm,
       options: frag.options,
       sender,
       sampleRate: sr,
@@ -500,7 +501,7 @@ async function _runApiGroup({ group, bpm, runtime, options, startPercent, endPer
   const { inference } = apiModules();
   const sr = getSampleRate();
   const maxSamples = Math.floor(MAX_PLUGIN_MIX_SECONDS * sr);
-  const effectiveBpm = Number.isFinite(bpm) && bpm > 0 ? bpm : 120;
+  const effectiveBpm = parsePositiveBpm(bpm) ?? 120;
   const parts = [];
   let totalSamples = 0;
   const span = Math.max(0, endPercent - startPercent);
@@ -520,7 +521,7 @@ async function _runApiGroup({ group, bpm, runtime, options, startPercent, endPer
       audio = await inference.synthesize({
         runtime,
         notes: frag.notes || [],
-        bpm,
+        bpm: effectiveBpm,
         options: { ...(frag.options || {}), onProgress },
         onProgress,
       });
@@ -750,7 +751,8 @@ function registerSvsIpc() {
     return { success: true, diffStepLegacyInt8Incompatible: incompatible };
   });
 
-  safeHandle(IPC_CHANNELS.SVS_SYNTHESIZE, async (event, { notes, bpm, options }) => {
+  safeHandle(IPC_CHANNELS.SVS_SYNTHESIZE, async (event, { notes, bpm: rawBpm, options }) => {
+    const bpm = parsePositiveBpm(rawBpm) ?? rawBpm;
     // Load japaneseVocalization setting: 'en-phonemes' (default) / 'hybrid' use English phonemes on base model;
     // 'jp-lora' uses JP LoRA models (in development)
     const settingsForLang = loadSettings();
@@ -842,7 +844,8 @@ function registerSvsIpc() {
 
   // 多分片时间交错流式合成（主页面 Play All 启用分块时使用）
   // 接收所有分片，按时间顺序交错推理各分片的 diffusion chunk，边推理边推送音频
-  safeHandle(IPC_CHANNELS.SVS_SYNTHESIZE_MULTI_STREAMING, async (event, { fragments, bpm }) => {
+  safeHandle(IPC_CHANNELS.SVS_SYNTHESIZE_MULTI_STREAMING, async (event, { fragments, bpm: rawBpm }) => {
+    const bpm = parsePositiveBpm(rawBpm) ?? rawBpm;
     const settingsForLang = loadSettings();
     const japaneseVocalization = settingsForLang.japaneseVocalization || 'en-phonemes';
 
@@ -1036,7 +1039,8 @@ function registerSvsIpc() {
     return { success: true, diffStepLegacyInt8Incompatible: incompatible };
   });
 
-  safeHandle(IPC_CHANNELS.FRAGMENT_SVS_SYNTHESIZE, async (event, { notes, bpm, options }) => {
+  safeHandle(IPC_CHANNELS.FRAGMENT_SVS_SYNTHESIZE, async (event, { notes, bpm: rawBpm, options }) => {
+    const bpm = parsePositiveBpm(rawBpm) ?? rawBpm;
     // Load japaneseVocalization setting: 'en-phonemes' (default) / 'hybrid' use English phonemes on base model;
     // 'jp-lora' uses JP LoRA models (in development)
     const settingsForLang = loadSettings();
@@ -1132,7 +1136,9 @@ function registerSvsIpc() {
           }
           chunkRms = count > 0 ? Math.sqrt(sum / count) : 0;
         }
-        console.log(`[FragStream] send seq=${nextSeq} offset=${chunkInfo.sampleOffset ?? '-'} end=${chunkInfo.sampleEnd ?? '-'} samples=${audio ? audio.length : 0} rms=${chunkRms.toFixed(6)} isLast=${!!chunkInfo.isLast} stream=${fragmentStreamId}`);
+        // 每 chunk 一条的诊断日志降级为 debug：长流式播放下 console.log 的
+        // 序列化/IPC 开销不可忽略，而这条日志只在排查断流时有用。
+        console.debug(`[FragStream] send seq=${nextSeq} offset=${chunkInfo.sampleOffset ?? '-'} end=${chunkInfo.sampleEnd ?? '-'} samples=${audio ? audio.length : 0} rms=${chunkRms.toFixed(6)} isLast=${!!chunkInfo.isLast} stream=${fragmentStreamId}`);
         try {
           win.send(IPC_CHANNELS.FRAGMENT_SVS_CHUNK_AUDIO, {
             ...chunkInfo,

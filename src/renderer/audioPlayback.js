@@ -24,9 +24,11 @@ import { clearPluginBlockingOverlay } from './pluginBlockingOverlay.js';
 // 2.4: 渲染进程此前没有统一的异常兜底策略，静默 catch 占全库 44.8%。
 // 清理型副作用（disconnect / stop / 退订）统一走 safeCleanup，失败留痕但不打断主流程。
 import safeCallModule from '../shared/safeCall.js';
+import projectMeta from '../shared/projectMeta.js';
 import { PROJECT_APPLIED_EVENT } from './constants.js';
 
 const { safeCleanup, safeCallAsync: _safeCallAsync } = safeCallModule;
+const { normalizeBpm: _normalizeProjectBpm } = projectMeta;
 
 // ==================== 插件后端接线 ====================
 
@@ -118,7 +120,7 @@ function _isTrackSegmentAudible(trackId, singersById, audibility) {
  * 与主进程 svsIpc / apiInference 的 `effectiveBpm` 采用同一约定。
  */
 function normalizeBpm(bpm) {
-  return Number.isFinite(bpm) && bpm > 0 ? bpm : 120;
+  return _normalizeProjectBpm(bpm, 120);
 }
 
 /**
@@ -855,7 +857,7 @@ export async function playAll() {
         // F2/F3：与分片编辑器 getClippedNotes 完全一致（inactive 过滤 + 排序 + 裁剪）
         const clippedNotes = computeActiveClippedNotes(fragment, fragment.notes);
         if (clippedNotes.length === 0) continue;
-        const pitchCurveF0 = buildFragmentPitchCurveF0(fragment, clippedNotes, state.project.bpm);
+        const pitchCurveF0 = buildFragmentPitchCurveF0(fragment, clippedNotes, normalizeBpm(state.project?.bpm));
         multiFragments.push({
           notes: clippedNotes,
           startTimeBeat: fragment.startTime,
@@ -891,7 +893,7 @@ export async function playAll() {
             melPostprocess: buildMelPostprocessPayload(
               fragment.postprocess || null,
               clippedNotes,
-              state.project.bpm,
+              normalizeBpm(state.project?.bpm),
               SAMPLE_RATE,
               SVS_HOP_SIZE,
             ),
@@ -1198,7 +1200,7 @@ export async function playAll() {
       try {
         const result = await window.electronAPI.synthesizeMultiStreaming({
           fragments: multiFragments,
-          bpm: state.project.bpm,
+          bpm: normalizeBpm(state.project?.bpm),
         });
         // 返回结构升级为 { audio, segments }（4.4）；兼容旧主进程直接返回 Float32Array。
         const mixedAudio = result && !ArrayBuffer.isView(result) && result.audio ? result.audio : result;
@@ -1285,7 +1287,8 @@ export async function playAll() {
       }
     } else {
       // === 顺序合成路径（未启用分块） ===
-      const totalSeconds = ((globalLastEnd - globalFirstStart) / state.project.bpm) * 60;
+      const seqBpm = normalizeBpm(state.project?.bpm);
+      const totalSeconds = ((globalLastEnd - globalFirstStart) / seqBpm) * 60;
       const totalFrags = allFragments.length;
       let completedFrags = 0;
 
@@ -1300,11 +1303,11 @@ export async function playAll() {
         if (clippedNotes.length === 0) { completedFrags++; continue; }
 
         // 该 fragment 的 pitchCurveF0（与分片编辑器 buildPitchCurveF0Data 等价）
-        const pitchCurveF0 = buildFragmentPitchCurveF0(fragment, clippedNotes, state.project.bpm);
+        const pitchCurveF0 = buildFragmentPitchCurveF0(fragment, clippedNotes, seqBpm);
 
         const audioData = await window.electronAPI.synthesizeSVS({
           notes: clippedNotes,
-          bpm: state.project.bpm,
+          bpm: seqBpm,
           options: attachPluginBackend({
             f0Envelope: null,
             pitchCurveF0,
@@ -1331,7 +1334,7 @@ export async function playAll() {
             melPostprocess: buildMelPostprocessPayload(
               fragment.postprocess || null,
               clippedNotes,
-              state.project.bpm,
+              seqBpm,
               SAMPLE_RATE,
               SVS_HOP_SIZE,
             ),
@@ -1343,14 +1346,14 @@ export async function playAll() {
         // 相对 fragment），而非 fragment 起点。前置零样本使 paddedAudio[0] 对齐到
         // fragment 起点，与下游 startSample = fragment.startTime→sample 的混音逻辑
         // 协作，最终将 audioData[0] 放置在首音符的全局位置，与 MIDI note 对齐。
-        const expectedSamples = Math.ceil((fragment.duration / state.project.bpm) * 60 * SAMPLE_RATE);
+        const expectedSamples = Math.ceil((fragment.duration / seqBpm) * 60 * SAMPLE_RATE);
         // F2：取 min(start) 而非首元素 —— 乱序时首元素可能不是最早的音符，
       // 会让整段音频被前置静音平移（实测乱序首元素 start=8 拍 → 偏移 4.00s）。
-      const firstNoteOffsetSample = Math.floor((firstNoteStart(clippedNotes) / state.project.bpm) * 60 * SAMPLE_RATE);
+      const firstNoteOffsetSample = Math.floor((firstNoteStart(clippedNotes) / seqBpm) * 60 * SAMPLE_RATE);
         const requiredLength = Math.max(expectedSamples, firstNoteOffsetSample + audioData.length);
         const paddedAudio = new Float32Array(requiredLength);
         paddedAudio.set(audioData, firstNoteOffsetSample);
-        const envelopedAudio = _applyFragmentVolumeEnvelope(paddedAudio, fragment, state.project.bpm);
+        const envelopedAudio = _applyFragmentVolumeEnvelope(paddedAudio, fragment, seqBpm);
         audioResults.push({
           audioData: envelopedAudio,
           startTimeBeat: fragment.startTime,
@@ -1366,14 +1369,14 @@ export async function playAll() {
       }
 
       const maxEndBeat = globalLastEnd;
-      const vocalTotalSamples = Math.ceil(((maxEndBeat / state.project.bpm) * 60) * SAMPLE_RATE);
+      const vocalTotalSamples = Math.ceil(((maxEndBeat / seqBpm) * 60) * SAMPLE_RATE);
       // Account for accompaniment tracks that may extend beyond vocal fragments
-      const accMaxSamples = getAccompanimentMaxEndSample(state.project.bpm);
+      const accMaxSamples = getAccompanimentMaxEndSample(seqBpm);
       const totalSamples = Math.max(vocalTotalSamples, accMaxSamples);
       const mixedAudio = new Float32Array(totalSamples);
 
       for (const result of audioResults) {
-        const startSample = Math.round((result.startTimeBeat / state.project.bpm * 60) * SAMPLE_RATE);
+        const startSample = Math.round((result.startTimeBeat / seqBpm * 60) * SAMPLE_RATE);
         const samplesToMix = result.audioData.length;
         for (let i = 0; i < samplesToMix; i++) {
           const targetIndex = startSample + i;
@@ -1387,14 +1390,14 @@ export async function playAll() {
       throwIfCancelled();
       state.currentAudioData = mixedAudio;
       state.currentAudioSignature = mySignature;
-      state.currentAudioChannels = _buildPlaybackChannels(mixedAudio, state.project.bpm, false);
+      state.currentAudioChannels = _buildPlaybackChannels(mixedAudio, seqBpm, false);
 
       // 按 trackId 生成稀疏分片（4.3）：每个分片记自己的绝对起点与音频。
       // 共享播放据此"一轨一 source 接一轨一 GainNode"，M/S 才能实时生效。
       // currentAudioData 仍是所有 segment 的叠加，保持时长/MCP/独占输出等旧消费方不变。
       state.trackSegments = audioResults.map((r) => ({
         trackId: r.singerId,
-        startSample: Math.round((r.startTimeBeat / state.project.bpm * 60) * SAMPLE_RATE),
+        startSample: Math.round((r.startTimeBeat / seqBpm * 60) * SAMPLE_RATE),
         audio: r.audioData,
       }));
       state.trackSegmentsReady = true;
@@ -1542,7 +1545,7 @@ export function computePlaybackSignature() {
   return computeProjectSignature({
     fragments: trackManager.getFragments(),
     singers: trackManager.getSingers(),
-    bpm: state.project.bpm,
+    bpm: normalizeBpm(state.project?.bpm),
     autoShift: !!dom.autoShiftCheck?.checked,
     inferenceOpts: getPreviewInferenceOptions(),
   });
@@ -2117,6 +2120,10 @@ export function stopExclusivePlayback() {
 }
 
 export function pausePlayback() {
+  // 暂停即拆看门狗：它只在播放期有意义，停止/暂停后不必每 400ms 空转。
+  // 下次起播时 startPlayheadAnimation / startExclusivePlayheadAnimation 会重建
+  // （_ensureLoopWatchdog 幂等）。
+  _teardownLoopWatchdog();
   // 无条件停掉独占输出：失败回退到共享模式后 useExclusiveMode 已是 false，
   // 但主进程那一路"没有回执、UI 认为没在播"的播放可能仍在出声。只按标志
   // 判断会漏掉它，表现就是暂停/停止都按不动、清唱停不下来。
@@ -2195,6 +2202,8 @@ export function pausePlayback() {
 }
 
 export function stopPlayback() {
+  // 同 pausePlayback：停止即拆看门狗，避免停止后定时器永久空转。
+  _teardownLoopWatchdog();
   // 合成中被取消 vs 播放中被停止，是两种语义，收尾不同：
   //   · 合成中取消：手上的音频可能只写了一半，必须丢弃，不能让下次 Play 复用。
   //   · 播放中停止：渲染结果已经完整，只是用户不想继续听。丢弃它会让下一次
@@ -2701,6 +2710,7 @@ export async function runExportJob(opts) {
     } catch (_) {}
   }
 
+  const exportBpm = normalizeBpm(state.project?.bpm);
   try {
     for (const fragment of allFragments) {
       const singer = singerMap.get(fragment.singerId);
@@ -2717,11 +2727,11 @@ export async function runExportJob(opts) {
       const clippedNotes = computeActiveClippedNotes(fragment, fragment.notes);
       if (clippedNotes.length === 0) continue;
 
-      const pitchCurveF0 = buildFragmentPitchCurveF0(fragment, clippedNotes, state.project.bpm);
+      const pitchCurveF0 = buildFragmentPitchCurveF0(fragment, clippedNotes, exportBpm);
 
       const audioData = await window.electronAPI.synthesizeSVS({
         notes: clippedNotes,
-        bpm: state.project.bpm,
+        bpm: exportBpm,
         options: attachPluginBackend({
           refAudioWavBuffer: singer?.wavBuffer || null,
           refMidiNotes: singer?.midiNotes || null,
@@ -2752,7 +2762,7 @@ export async function runExportJob(opts) {
           melPostprocess: buildMelPostprocessPayload(
             fragment.postprocess || null,
             clippedNotes,
-            state.project.bpm,
+            exportBpm,
             SAMPLE_RATE,
             SVS_HOP_SIZE,
           ),
@@ -2764,10 +2774,10 @@ export async function runExportJob(opts) {
       // 相对 fragment），而非 fragment 起点。前置零样本使 paddedAudio[0] 对齐到
       // fragment 起点，与下游 startSample = fragment.startTime→sample 的混音逻辑
       // 协作，最终将 audioData[0] 放置在首音符的全局位置，与 MIDI note 对齐。
-      const expectedSamples = Math.ceil((fragment.duration / state.project.bpm) * 60 * SAMPLE_RATE);
+      const expectedSamples = Math.ceil((fragment.duration / exportBpm) * 60 * SAMPLE_RATE);
       // F2：取 min(start) 而非首元素 —— 乱序时首元素可能不是最早的音符，
       // 会让整段音频被前置静音平移（实测乱序首元素 start=8 拍 → 偏移 4.00s）。
-      const firstNoteOffsetSample = Math.floor((firstNoteStart(clippedNotes) / state.project.bpm) * 60 * SAMPLE_RATE);
+      const firstNoteOffsetSample = Math.floor((firstNoteStart(clippedNotes) / exportBpm) * 60 * SAMPLE_RATE);
       const requiredLength = Math.max(expectedSamples, firstNoteOffsetSample + audioData.length);
       const paddedAudio = new Float32Array(requiredLength);
       paddedAudio.set(audioData, firstNoteOffsetSample);
@@ -2778,7 +2788,7 @@ export async function runExportJob(opts) {
 
       // 与 playAll 的 globalLastEnd 一致：结束位置 = 分片起点 + 相对时长，
       // 否则起点靠后的分片会被静默截断丢弃。
-      const fragEndSec = ((fragment.startTime + fragment.duration) / state.project.bpm) * 60;
+      const fragEndSec = ((fragment.startTime + fragment.duration) / exportBpm) * 60;
       if (fragEndSec > maxDuration) maxDuration = fragEndSec;
 
       // 完成一个分片后更新总体进度（onSVSProgress 只在推理过程中触发，
@@ -2799,13 +2809,13 @@ export async function runExportJob(opts) {
 
   // 伴奏长度只在真的要混伴奏时才算：仅人声导出若多出一段静音尾巴，
   // 用户会以为"导出把结尾截多了"。
-  const accMaxSamples = wantAccompaniment ? getAccompanimentMaxEndSample(state.project.bpm) : 0;
+  const accMaxSamples = wantAccompaniment ? getAccompanimentMaxEndSample(exportBpm) : 0;
   const totalSamples = Math.max(Math.ceil(maxDuration * SAMPLE_RATE), accMaxSamples);
 
   const mixedAudio = new Float32Array(totalSamples);
 
   for (const result of audioResults) {
-    const startSample = Math.round((result.startTimeBeat / state.project.bpm * 60) * SAMPLE_RATE);
+    const startSample = Math.round((result.startTimeBeat / exportBpm * 60) * SAMPLE_RATE);
     const samplesToMix = result.audioData.length;
 
     for (let i = 0; i < samplesToMix; i++) {
@@ -2817,7 +2827,7 @@ export async function runExportJob(opts) {
   }
 
   // 第三参决定伴奏是否参与混音：仅人声时传 false，得到的是纯人声声道。
-  const mixedChannels = _buildPlaybackChannels(mixedAudio, state.project.bpm, wantAccompaniment);
+  const mixedChannels = _buildPlaybackChannels(mixedAudio, exportBpm, wantAccompaniment);
   const interleaved = new Float32Array(totalSamples * mixedChannels.length);
   for (let i = 0; i < totalSamples; i++) {
     for (let ch = 0; ch < mixedChannels.length; ch++) interleaved[i * mixedChannels.length + ch] = mixedChannels[ch][i];

@@ -314,10 +314,12 @@ function _edgeScrollTick(ts) {
       // _lastPlayheadSeconds（drawPausedPlayheadAt 内部会写），再重绘时间轴。
       // 若先 render 再更新，会用旧位置画一帧播放头，产生跳动。
       const x = _dragClientX - _getFragmentCanvasRect().left + state.fragmentScrollX;
-      _updatePlayheadVisual(_canvasXToClampedSeconds(x));
-      // 立即同步绘制一次，确保边缘滚屏时播放头始终跟手（不等下一次 rAF）。
-      state.playbackPauseOffset = _playheadDragPendingSeconds;
-      drawPausedPlayheadAt(state.playbackPauseOffset);
+      // 不走 _updatePlayheadVisual：它调度的暂停播放头 rAF 在这里是多余的
+      // （下面的 renderFragmentTimeline 末尾会同步重画暂停态播放头），
+      // 边缘滚动每 tick 会白白多画一次播放头画布。只更新状态与 loupe。
+      state.playbackPauseOffset = _canvasXToClampedSeconds(x);
+      setTimeDisplay(formatTime(state.playbackPauseOffset));
+      _updateSeekLoupe();
       renderFragmentTimeline();
     }
     // 到达滚动上限且无法继续：停止循环（方向被 clamp 掉）
@@ -776,6 +778,16 @@ dom.fragmentCanvas.addEventListener('mousemove', (e) => {
   // per animation frame keeps long-fragment drags responsive and avoids IPC spam.
   if (pendingUpdate) state.dragState.pendingUpdate = pendingUpdate;
   _updateFragmentLoupe(e);
+
+  // Loupe-only right-drag pan mutates nothing the main timeline renders from
+  // (loupeFocusBeat only; scrollX/scrollY untouched) — the loupe redraws itself
+  // on its own rAF via _showFragmentLoupe, so a full main-canvas repaint here
+  // would be 60 full redraws per second for a 360x188 overlay. Gate it: skip
+  // the main render while a loupe pan is in flight with no track update pending.
+  const loupePanOnly = state.dragState?.type === 'pan'
+    && state.dragState.panMode === 'loupe'
+    && !state.dragState.pendingUpdate;
+  if (loupePanOnly) return;
 
   if (!state.renderPending) {
     state.renderPending = true;
