@@ -47,6 +47,10 @@ async function makeHarness({ initialPrecision = 'fp32', saveResult = { success: 
       state.checkCalls.push({ dir, precision });
       return { missing: [], existing: [] };
     },
+    checkMissingFilesAsync: async (dir, precision) => {
+      state.checkCalls.push({ dir, precision });
+      return { missing: [], existing: [] };
+    },
     checkMissingJpFiles: () => ({ missing: [], existing: [] }),
     getJpLocalFilePath: () => null,
     getJpFileDownloadUrl: () => null,
