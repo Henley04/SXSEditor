@@ -385,6 +385,21 @@
   line-height: 1.6;
 }
 
+.error-hint {
+  margin-top: var(--space-3, 12px);
+  max-width: 560px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--fg-secondary);
+}
+
+.error-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3, 12px);
+  justify-content: center;
+}
+
 .error-retry {
   margin-top: var(--space-4, 16px);
   display: inline-flex;

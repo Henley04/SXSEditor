@@ -59,6 +59,7 @@ const dom = {
   errorStateTitle: document.getElementById('error-state-title'),
   errorStateDetail: document.getElementById('error-state-detail'),
   btnRetry: document.getElementById('btn-retry'),
+  btnOpenCreator: document.getElementById('btn-open-creator'),
 
   // Pagination
   pagination: document.getElementById('pagination'),
@@ -597,6 +598,16 @@ dom.btnNextPage.addEventListener('click', () => {
 // Retry after a failed load (network unreachable / service error).
 dom.btnRetry.addEventListener('click', () => {
   if (!state.loading) loadSingers();
+});
+
+// 市场连不上时的离线出路（issue #43）：直接打开本地 Singer Creator。
+// 市场窗口和主窗口共用 preload，所以 openSingerCreator 在这里同样可用。
+dom.btnOpenCreator.addEventListener('click', () => {
+  if (window.electronAPI?.openSingerCreator) {
+    window.electronAPI.openSingerCreator();
+  } else {
+    showToast(tOr('singerMarket.creatorUnavailable', 'Singer Creator is unavailable'), 'error');
+  }
 });
 
 // ==================== Refresh ====================

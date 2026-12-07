@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const https = require('node:https');
 const http = require('node:http');
 const os = require('node:os');
+const { Readable } = require('node:stream');
 const { pipeline } = require('node:stream/promises');
 const { execFile } = require('node:child_process');
 const { URL } = require('node:url');
@@ -102,9 +103,9 @@ const MODEL_FILE_MANIFEST = [
   { filePath: 'cond_emb.onnx.data', required: true },
   { filePath: 'diff_step_dml.onnx', required: true },
   { filePath: 'vocoder_dml.onnx', required: true },
-  // fp16 的 vocoder 是 W16A32：graph 与权重分离，下载器按 <file>.onnx.data 找伴生文件。
-  // 其它精度（fp32 自包含、v3 及更早的 fp16）远端没有该文件时，会由
-  // filterMissingByRemote 的阶段 1 自动过滤掉。
+  // fp16 v4 的 vocoder 是 W16A32：graph 与权重分离，下载器按 <file>.onnx.data 找伴生文件。
+  // fp32/int8 是自包含单文件，由 getManifestForPrecision 剔除该条目；
+  // v3 及更早的 fp16 若远端没有该文件，会由 filterMissingByRemote 的阶段 1 过滤掉。
   { filePath: 'vocoder_dml.onnx.data', required: true },
   { filePath: 'sifigan_vocoder_dml_fp16.onnx', required: false, size: 0.3 * 1024 * 1024, group: 'sifigan-vocoder' },
   { filePath: 'sifigan_vocoder_dml_fp16.onnx.data', required: false, size: 22.7 * 1024 * 1024, group: 'sifigan-vocoder' },
@@ -229,14 +230,27 @@ const PRECISION_SUBDIR_MAP = {
   'int8-npu': path.join('int8', 'optimized_npu'),
 };
 
-// int8-npu 模型已将外部数据自包含到 .onnx 文件中，无需下载 .onnx.data 文件
+// 这些精度的全部模型都把外部数据自包含到 .onnx 中（int8-npu 当前没有 .data）。
 const PRECISION_NO_EXTERNAL_DATA = new Set(['int8-npu']);
 
+// vocoder 外部数据的精度差异（issue #44）：
+//   · fp16 v4：vocoder_dml.onnx 是 graph，权重在同名 .onnx.data 里；
+//   · fp32 v2：vocoder_dml.onnx 是 1,053,635,812 字节的自包含单文件，远端没有 .data；
+//   · int8 v2：vocoder_dml.onnx 同样是自包含单文件，远端没有 .data。
+// 本地校验若仍按基础清单要求 .data，会永远报 "Missing ... vocoder_dml.onnx.data"，
+// 下载器按远端清单过滤掉它后，下一次启动又报缺失，形成下载死循环。
+// 基础清单保留该条目给 fp16；这里按精度把不适用的条目剔除。
+const PRECISION_NO_VOCODER_EXTERNAL_DATA = new Set(['fp32', 'int8']);
+
 function getManifestForPrecision(precision) {
+  let manifest = MODEL_FILE_MANIFEST;
   if (PRECISION_NO_EXTERNAL_DATA.has(precision)) {
-    return MODEL_FILE_MANIFEST.filter(f => !f.filePath.endsWith('.onnx.data'));
+    manifest = manifest.filter(f => !f.filePath.endsWith('.onnx.data'));
   }
-  return MODEL_FILE_MANIFEST;
+  if (PRECISION_NO_VOCODER_EXTERNAL_DATA.has(precision)) {
+    manifest = manifest.filter(f => f.filePath !== 'vocoder_dml.onnx.data');
+  }
+  return manifest;
 }
 
 function isSvsModelFile(filePath) {
@@ -1769,24 +1783,26 @@ async function downloadChunk(url, destPath, chunkIndex, start, end, options = {}
  * 合并所有分片到目标文件（流式合并，内存友好）
  */
 async function mergeChunks(destPath, numChunks) {
-  const finalStream = fs.createWriteStream(destPath, { flags: 'w' });
-
-  try {
+  // 不能对同一个 finalStream 反复调用 pipeline(..., { end: false })：
+  // 每轮都会再挂一组 error/close/finish/end 监听器，16 个分片就会触发
+  // MaxListenersExceededWarning（issue #45 的日志）。
+  // 这里只建立一条 pipeline：async generator 依次读取每个分片，Readable.from
+  // 负责背压，pipeline 负责错误传播与清理，监听器不会按分片数量累积。
+  async function* readChunks() {
     for (let i = 0; i < numChunks; i++) {
       const chunkPath = destPath + CHUNK_PART_SUFFIX + i;
       const chunkStream = fs.createReadStream(chunkPath);
-      await pipeline(chunkStream, finalStream, { end: false });
+      for await (const chunk of chunkStream) {
+        yield chunk;
+      }
       try { fs.unlinkSync(chunkPath); } catch (_) {}
     }
-    await new Promise((resolve, reject) => {
-      finalStream.on('finish', resolve);
-      finalStream.on('error', reject);
-      finalStream.end();
-    });
-  } catch (err) {
-    finalStream.destroy();
-    throw err;
   }
+
+  await pipeline(
+    Readable.from(readChunks()),
+    fs.createWriteStream(destPath, { flags: 'w' }),
+  );
 }
 
 /**
@@ -2361,6 +2377,7 @@ module.exports = {
   downloadFileWithResume,
   downloadFileWithRetry,
   downloadFileChunked,
+  mergeChunks,
   checkModelScopeCLIAvailable,
   getFileDownloadUrl,
   getJpFileDownloadUrl,

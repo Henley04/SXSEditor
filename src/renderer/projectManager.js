@@ -464,7 +464,7 @@ export function showSingerSelectDialog(singerId, options = {}) {
           if (window.electronAPI?.openSingerCreator) {
             window.electronAPI.openSingerCreator();
           } else {
-            showAlertDialog(t('main.singerCreatorNotImplemented'));
+            showAlertDialog(t('main.singerCreatorUnavailable'));
           }
         },
       }]),
@@ -508,7 +508,7 @@ export function showSingerSelectDialog(singerId, options = {}) {
         onClick: async () => {
           closeSelf();
           if (!window.electronAPI?.openSingerEditor) {
-            showAlertDialog(t('main.singerCreatorNotImplemented'));
+            showAlertDialog(t('main.singerCreatorUnavailable'));
             return;
           }
           const res = await window.electronAPI.openSingerEditor();
@@ -1266,7 +1266,51 @@ export async function saveProjectAs() {
  */
 export const BUILTIN_PROJECT_EXTENSIONS = ['sxsproj', 'sxs'];
 
-export async function loadProject(filePath = null) {
+/**
+ * 在途工程加载记录（issue #48）。
+ *
+ * 欢迎页的“最近工程”行是普通 click 处理器：一次双击会派发两次打开请求。
+ * 旧实现没有重入保护，两个 loader 会同时清空/异步装填同一个 singers 数组，
+ * 交错后把同一条轨道追加多次，自动保存再把非法结构写回工程文件。
+ *
+ * 这里做两件事：
+ *   · 同一路径的重复请求合并到同一个 promise（双击 = 一次加载）；
+ *   · 不同路径的请求排队，绝不允许两个 loader 同时改写 trackManager。
+ */
+let _activeLoad = null;
+
+function _loadKey(filePath) {
+  if (typeof filePath !== 'string' || !filePath) return null;
+  return filePath.replace(/\\/g, '/');
+}
+
+export function loadProject(filePath = null) {
+  const requestedKey = _loadKey(filePath);
+  if (_activeLoad) {
+    // 双击同一行 / 重复触发同一路径：直接复用第一次的结果。
+    if (requestedKey !== null && _activeLoad.key === requestedKey) {
+      return _activeLoad.promise;
+    }
+    // 还没选出路径的“打开”对话框同样不应叠出第二个。
+    if (requestedKey === null && _activeLoad.key === null) {
+      return _activeLoad.promise;
+    }
+    // 不同工程：排队，等前一次加载彻底结束后再开始。
+    return _activeLoad.promise.then(
+      () => loadProject(filePath),
+      () => loadProject(filePath),
+    );
+  }
+
+  const entry = { key: requestedKey, promise: null };
+  entry.promise = _loadProjectInternal(filePath, entry).finally(() => {
+    if (_activeLoad === entry) _activeLoad = null;
+  });
+  _activeLoad = entry;
+  return entry.promise;
+}
+
+async function _loadProjectInternal(filePath = null, loadEntry = null) {
   // 立刻取消在途的自动保存。否则：
   //   · 用户确认"丢弃未保存改动"的对话框停留期间，400ms 定时器会把即将被丢弃的
   //     改动写回旧工程文件；
@@ -1296,6 +1340,8 @@ export async function loadProject(filePath = null) {
     }
     targetPath = result.filePaths[0];
   }
+  // 对话框选完路径后更新在途记录：此后对同一路径的重复请求会合并。
+  if (loadEntry) loadEntry.key = _loadKey(targetPath);
 
   try {
     // 投递进来的路径不在授权列表里，读之前显式授权，否则 readFile 会被拒
@@ -1494,13 +1540,27 @@ export async function applyProjectDocument(obj, targetPath, options = {}) {
     state.project.timeSignature = obj.project.timeSignature ?? [4, 4];
     syncProjectControls();
   }
+  // 加载一份工程 = 整体替换当前轨道状态。必须走 clearAll()：只把数组
+  // length 置 0 时 _singerIndex/_fragmentIndex 仍指向旧对象，随后按工程
+  // 里的重复 ID 写入索引会留下“可见但索引不到”的孤儿（issue #48）。
+  trackManager.clearAll();
   if (obj.singers) {
-    trackManager.singers.length = 0;
+    // 旧版本曾把重复轨道写进工程文件。加载时按 ID 去重（保留第一份），
+    // 而不是把重复项原样装回来、让下一次自动保存继续固化损坏结构。
+    const seenSingerIds = new Set();
     // 先清后端缺失标记：下面的校验会按当前插件清单重新判定
     for (const s of obj.singers) {
       if (s && typeof s === 'object') delete s.backendMissing;
     }
     for (const s of obj.singers) {
+      if (!s || typeof s !== 'object') continue;
+      if (s.id != null) {
+        if (seenSingerIds.has(s.id)) {
+          console.warn(`[project] Dropped duplicate singer id "${s.id}" while loading`);
+          continue;
+        }
+        seenSingerIds.add(s.id);
+      }
       const singer = trackManager.addSinger(s);
       // Accompaniment track: load from embedded data or file path
       if (singer.type === 'accompaniment') {
@@ -1567,10 +1627,22 @@ export async function applyProjectDocument(obj, targetPath, options = {}) {
   // 插件后端存在性校验：插件被删掉时只标记，不阻断工程加载
   await validatePluginBackends();
   if (obj.fragments) {
-    trackManager.fragments.length = 0;
+    // 分片同样按 ID 去重：_fragmentIndex 以 id 为键，重复项会让索引与数组
+    // 不一致，后续按 id 查找可能命中另一份副本。
+    const seenFragmentIds = new Set();
     // 使用 addFragment 规范化每个分片（补齐 envelopes/pitchCurve 等字段），
     // 避免 raw JSON push 导致后续访问 fragment.envelopes 等字段时为 undefined
-    for (const f of obj.fragments) trackManager.addFragment(f);
+    for (const f of obj.fragments) {
+      if (!f || typeof f !== 'object') continue;
+      if (f.id != null) {
+        if (seenFragmentIds.has(f.id)) {
+          console.warn(`[project] Dropped duplicate fragment id "${f.id}" while loading`);
+          continue;
+        }
+        seenFragmentIds.add(f.id);
+      }
+      trackManager.addFragment(f);
+    }
   }
   // 插件格式也认作"原生路径"。M4 第 1 段只实现了 read，那时把它置空是对的：
   // 回写会把 sxsproj 的 JSON 塞进 .demo。现在 codec.write 落地了，覆盖原文件

@@ -323,7 +323,7 @@ export default {
     projectFilterAll: 'All supported formats',
     relocateSingerFile: 'Relocate Singer File',
     fragmentEditorNotImplemented: 'Fragment editor not implemented',
-    singerCreatorNotImplemented: 'Singer creator not implemented',
+    singerCreatorUnavailable: 'Singer Creator window is unavailable. Please restart the app and try again.',
     synthesizingShort: 'Synthesizing',
     audioToMidi: 'Audio to MIDI',
     audioToMidiTitle: 'Audio to MIDI',
@@ -1726,6 +1726,9 @@ export default {
     tagsPlaceholder: 'vocal, female, pop...',
     listLoading: 'Loading singers…',
     listTimeout: 'Loading timed out. Check your connection and retry.',
+    offlineHint: 'Market unreachable? Create your own singer with the Singer Creator, or import a .sxssinger file with "Open Existing Singer File" in the main window.',
+    openSingerCreator: 'Open Singer Creator',
+    creatorUnavailable: 'Singer Creator is unavailable',
   },
   plugins: {
     windowTitle: 'Plugins',
