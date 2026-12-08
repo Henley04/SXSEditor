@@ -19,6 +19,10 @@ import { isPluginTrack } from '../editor/trackManager.js';
 import { pitchCurveBadgeKind, PITCH_BADGE_MIXED } from '../shared/pitchControl.js';
 import { beatsPerMeasureOf, isMeasureBoundary, measureNumberAt } from '../shared/timeSignature.js';
 import { createPlayheadFollower } from '../shared/playheadFollow.js';
+// 底部钢琴卷帘：时间轴是"唯一重绘入口"，卷帘的重绘与播放头都挂在这里。
+// 循环依赖（pianoRoll 也 import 本模块的 refreshAll）只发生在函数调用层，
+// 模块顶层没有互相调用，ESM 活绑定下安全。
+import { renderPianoRoll, drawPianoRollPlayhead, clearPianoRollPlayhead, tickPianoRollFollow } from './pianoRoll/index.js';
 
 export function getBeatWidth() {
   return FRAGMENT_BASE_BEAT_WIDTH * state.fragmentZoomX;
@@ -149,15 +153,19 @@ function _getFragmentPitchRange(notes, fragDuration) {
 // ---------------------------------------------------------------------------
 // 之前绘制伴奏波形时对每个像素遍历其覆盖的全部 PCM 样本求峰值：一首 4 分钟
 // 48kHz 音频约 1150 万样本，拖动/滚动/缩放每帧全量重算，是最大的渲染热点。
-// 这里在首次绘制时按 WAVEFORM_BUCKET_SIZE 样本一桶预计算峰值，之后缩放级别
-// 较低（每像素覆盖 ≥ 一桶）时直接取桶；放大到每像素样本数少于桶大小时按像素
-// 直接扫描（本就便宜）。WeakMap 以 singer 对象为 key，轨道删除即随之回收；
-// audioBuffer 引用变化（重新加载音频）时自动失效重建。
+// 这里在首次绘制时按 WAVEFORM_BUCKET_SIZE 样本一桶预计算峰值，之后任何缩放
+// 级别都通过 _peakInRange 取峰值：整桶查表、首尾残桶精确扫描。旧实现把"桶表"
+// 限定在每像素样本数 ≥ 桶大小时的低缩放场景，放大过渡区（每像素几十到几百
+// 样本）仍走逐像素扫描 —— 视口 1920px、每像素 512 样本时每帧要扫约 100 万
+// 样本。桶表在所有缩放级别都更优（未构建的桶用跨步采样给近似峰值），故不再
+// 区分。WeakMap 以 singer 对象为 key，轨道删除即随之回收；audioBuffer 引用
+// 变化（重新加载音频）时自动失效重建。
 //
 // 初始化不再"一口气"同步扫完整个 PCM：一首 4 分钟 48kHz 伴奏约 1150 万样本，
 // 同步构建会让打开工程/首次绘制明显卡住。现在按片（约 26 万样本/片）在空闲
 // 回调里增量构建；构建完成前，未就绪的桶用跨步采样给出近似峰值（视觉上与精确
-// 值几乎无差），全部就绪后自动替换为精确值并补一帧重绘。
+// 值几乎无差），全部就绪后 version 自增（波形条带缓存据此自动重建，见下方
+// 条带缓存说明）并补一帧重绘。
 const WAVEFORM_BUCKET_SIZE = 512;
 const WAVEFORM_BUILD_BUCKETS_PER_SLICE = 512; // 512 桶 × 512 样本 ≈ 26 万样本/片
 const _waveformPeakCache = new WeakMap();
@@ -198,7 +206,9 @@ function _buildWaveformPeakSlice(entry) {
     _scheduleWaveformBuild(entry);
     return;
   }
-  // 精确峰值全部就绪：补一帧，把构建期间的近似波形换成真实波形。
+  // 精确峰值全部就绪：版本自增让波形条带缓存键变化（近似波形自动换成精确波形），
+  // 再补一帧重绘。
+  entry.version++;
   try { renderFragmentTimeline(); } catch (_) { /* 时间线可能已销毁 */ }
 }
 
@@ -217,6 +227,8 @@ function _getWaveformPeaks(singer) {
     peaks: new Float32Array(bucketCount),
     builtBuckets: 0,
     scheduled: false,
+    // 波形条带缓存键的一部分：精确峰值替换近似峰值时自增，条带随之重建。
+    version: 0,
   };
   _waveformPeakCache.set(singer, entry);
   _scheduleWaveformBuild(entry);
@@ -252,6 +264,96 @@ function _peakInRange(entry, buf, sampleStart, sampleEnd) {
   }
   scan(lastBucket * bucketSize, sampleEnd);
   return peak;
+}
+
+// ---------------------------------------------------------------------------
+// 伴奏波形离屏条带缓存：与网格层同一策略（世界坐标锚定 + 按视口量化分页），
+// 但锚定在「块内坐标」上。
+// ---------------------------------------------------------------------------
+// 播放头分页跟随 / 拖拽平移会连续 ~18 帧改写 scrollX，每帧都触发整条时间轴重绘。
+// 旧实现每帧都对视口内每个像素列重算峰值并 stroke 一条几千段的竖线路径 —— 即使
+// 峰值已经查表，长路径 stroke 本身也是毫秒级开销，伴奏轨道因此成为平移掉帧主因。
+// 波形竖线只取决于「块内像素列 → 样本区间」的映射（buf.length / accWidth），与
+// 块的世界位置 accX 无关：拖动伴奏StartTime只平移块，波形内容一字不变。因此条带
+// 按**块内坐标**绘制与键控：
+//   · 条带覆盖 2 个视口宽（复用 GRID_STRIP_VIEWPORTS，页宽 = 1 视口）、高度恰为
+//     一块伴奏块（FRAGMENT_HEIGHT，块内局部坐标，blit 时落到 fragY）；
+//   · 键 = accWidth + 块内页锚点 anchorRel + dpr/视口宽/主题描边色/峰值表 version：
+//     页内平移、拖动 StartTime（accX 变化不改键）都命中 → 每帧只做一次带偏移的
+//     drawImage；跨页、缩放（accWidth 变）、音频重载、峰值表建完时才重建；
+//   · buffer 引用单独比对（重载音频即换键）。
+// 每个伴奏行各留一条（同时可见的行数很少，按插入序逐出最旧条目控制驻留）。
+const WAVEFORM_STRIP_MAX_ENTRIES = 4;
+const _waveformStripCache = new Map();
+
+/** 主题/音频等批量失效时调用；常规变化走键比对，无需手动失效。 */
+export function invalidateWaveformStrips() {
+  _waveformStripCache.clear();
+}
+
+/**
+ * 取伴奏波形条带：命中直接返回 blit 记录，未命中重建一次（成本 ≈ 旧实现的单帧绘制）。
+ *
+ * @param scrollX 当前视口左缘（世界 x）；块内锚点 = 视口左缘相对块起点量化到页边界。
+ */
+function _getWaveformStrip(singer, dpr, accX, accWidth, scrollX, viewportWidth, stroke) {
+  const buf = singer.audioBuffer;
+  if (!buf || buf.length === 0) return null;
+  const peakEntry = _getWaveformPeaks(singer);
+  if (!peakEntry) return null;
+  const stripWidth = viewportWidth * GRID_STRIP_VIEWPORTS;
+  // 块内坐标：rel = 视口左缘落在块内的位置（可为负：块起点已在视口左侧）。
+  const rel = scrollX - accX;
+  const anchorRel = Math.floor(rel / viewportWidth) * viewportWidth;
+  const key = [
+    accWidth, anchorRel, stripWidth, dpr, viewportWidth, stroke, peakEntry.version,
+  ].join('|');
+  const hit = _waveformStripCache.get(singer.id);
+  if (hit && hit.key === key && hit.buf === buf) return hit;
+
+  const pixelW = Math.max(1, Math.round(stripWidth * dpr));
+  const pixelH = Math.max(1, Math.round(FRAGMENT_HEIGHT * dpr));
+  // 复用旧位图：键变化最常见的是分页/缩放，位图尺寸多半不变，免重新分配。
+  const cv = (hit && hit.buf === buf && hit.canvas.width === pixelW && hit.canvas.height === pixelH)
+    ? hit.canvas
+    : document.createElement('canvas');
+  cv.width = pixelW;
+  cv.height = pixelH;
+  const g = cv.getContext('2d');
+  if (!g) return null;
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, stripWidth, FRAGMENT_HEIGHT);
+  // 条带内 x/y 都是块内局部坐标：第 px 列竖线画在 x=px，blit 时 (anchorRel → 世界 accX+anchorRel，0 → fragY)。
+  g.translate(-anchorRel, 0);
+
+  const samplesPerPixel = Math.max(1, Math.floor(buf.length / accWidth));
+  const midY = FRAGMENT_HEIGHT / 2;
+  const maxAmp = FRAGMENT_HEIGHT / 2 - 4;
+  // 列范围与旧逐帧实现一致（±1px 防御 stroke 半像素与 dpr 缩放）：可见块内区间
+  // ⊆ [anchorRel, anchorRel + stripWidth]，blit 后可见像素与逐帧重画完全相同。
+  const pxStart = Math.max(0, Math.floor(anchorRel) - 1);
+  const pxEnd = Math.min(accWidth - 1, Math.ceil(anchorRel + stripWidth) + 1);
+  g.strokeStyle = stroke;
+  g.lineWidth = 1;
+  g.beginPath();
+  for (let px = pxStart; px <= pxEnd; px++) {
+    const sampleStart = Math.floor(px * samplesPerPixel);
+    const sampleEnd = Math.min(sampleStart + samplesPerPixel, buf.length);
+    const peak = _peakInRange(peakEntry, buf, sampleStart, sampleEnd);
+    const barH = peak * maxAmp;
+    g.moveTo(px, midY - barH);
+    g.lineTo(px, midY + barH);
+  }
+  g.stroke();
+
+  if (!hit && _waveformStripCache.size >= WAVEFORM_STRIP_MAX_ENTRIES) {
+    // Map 迭代序 = 插入序：逐出最旧条目（与音符精灵缓存同一策略）。
+    const oldest = _waveformStripCache.keys().next();
+    if (!oldest.done) _waveformStripCache.delete(oldest.value);
+  }
+  const record = { key, canvas: cv, buf, anchorRel, stripWidth };
+  _waveformStripCache.set(singer.id, record);
+  return record;
 }
 
 /** 每帧构建一次 singerId -> fragments 索引，替代 singers.forEach 内的 O(N) filter。 */
@@ -293,6 +395,13 @@ const NOTE_SPRITE_GROWTH = 2;       // 建图时超采样倍数 = 下一次重�
 const NOTE_SPRITE_MAX_BYTES = 48 * 1024 * 1024;
 let _noteSpriteCache = new Map();
 let _noteSpriteCacheBytes = 0;
+// 分片音符内容指纹缓存（精灵缓存的失效判据，详见 _notesFingerprint 的说明）。
+// 声明必须早于 invalidateFragmentNoteSprites：转译后的 CJS 里 const 不提升，
+// 放后面会让 clear() 拿到 undefined。
+const _notesFingerprintCache = new WeakMap();
+// 记录当前缓存过指纹的 notes 数组引用，供 invalidateFragmentNoteSprites 逐键
+// 删除（jsdom 的 WeakMap 实例没有 clear()，见该函数注释）。
+const _trackedNotesArrays = new Set();
 
 /** 当前屏宽下精灵至少需要的 CSS 宽度（夹到 [MIN, MAX]，MAX 之上不再重建）。 */
 function _spriteNeedWidth(fragWidth) {
@@ -303,6 +412,15 @@ function _spriteNeedWidth(fragWidth) {
 export function invalidateFragmentNoteSprites() {
   _noteSpriteCache.clear();
   _noteSpriteCacheBytes = 0;
+  // 指纹缓存与精灵缓存同源（都是"内容是否变了"的判据）：只清精灵不清指纹，
+  // 复用同一 notes 数组的调用方（测试重置工程、undo 后重放同一数组等）会拿到
+  // 陈旧指纹，精灵永远命中旧位图。
+  // 不用 WeakMap.clear()：jsdom（测试环境）的 WeakMap 实例没有 clear 方法
+  // （原生 Node / Chromium 才有），逐键删除在两种环境都成立。
+  for (const notes of _trackedNotesArrays) {
+    _notesFingerprintCache.delete(notes);
+  }
+  _trackedNotesArrays.clear();
 }
 
 /** 单张精灵位图的近似字节数（RGBA 4 字节/像素）。 */
@@ -341,16 +459,65 @@ function _buildNoteSprite(fragment, cssW, fragDuration, dpr) {
   return cv;
 }
 
+// ---------------------------------------------------------------------------
+// 分片音符内容指纹（精灵缓存的失效判据）
+// ---------------------------------------------------------------------------
+// 精灵缓存旧键只比较 notes.length / duration / color / dpr：在**同一数组内**
+// 改音符（底部钢琴卷帘的全部编辑路径：移动、改长度、量化、歌词、删除后补回）
+// 时长度不变、分片时长也不变，键完全命中 → 时间轴上的分片块一直显示旧音符
+// 预览。改成携带与顺序无关的内容指纹：
+//   · 指纹 = 每个音符 "start|duration|pitch"（定长 6 位小数）的排序拼接；
+//   · 按 notes 数组引用缓存：引用变化（load / undo / 编辑器回写）即重扫；
+//   · 同一数组原地改写时先比缓存串、不同才重扫。只读帧（平移/跟随/悬停）
+//     是 O(n) 读 + 一次字符串比较，无分配；内容变化（哪怕只动一个音符）
+//     指纹必然不同 → 精灵重建。
+// 缓存本体 _notesFingerprintCache 声明在精灵缓存旁（见上），这里只放函数。
+
+function _notesFingerprint(notes) {
+  if (!Array.isArray(notes) || notes.length === 0) return '';
+  const parts = new Array(notes.length);
+  for (let i = 0; i < notes.length; i++) {
+    const n = notes[i];
+    if (!n) { parts[i] = 'null'; continue; }
+    parts[i] = `${Number(n.start).toFixed(6)}|${Number(n.duration).toFixed(6)}|${n.pitch}`;
+  }
+  parts.sort();
+  return parts.join(';');
+}
+
+function _getCachedNotesFingerprint(notes) {
+  const hit = _notesFingerprintCache.get(notes);
+  // 只有"数组引用未变 **且内容指纹也未变**"才能复用缓存。
+  // notes 数组常被原地改写（卷帘编辑、undo 重放），引用相同不代表内容相同；
+  // 只比引用会永远命中旧指纹，精灵缓存 consequently 吞掉编辑。
+  // 这里每次都用当前内容重算指纹再比较：内容不变时重算结果与缓存相同，
+  // 缓存仍有效；内容变化时重算结果不同，自动走重算路径更新缓存。
+  if (hit && hit.arr === notes && hit.fp === _notesFingerprint(notes)) return hit.fp;
+  const fp = _notesFingerprint(notes);
+  _notesFingerprintCache.set(notes, { arr: notes, fp });
+  _trackedNotesArrays.add(notes);
+  return fp;
+}
+
 function _getNoteSprite(fragment, fragWidth, fragDuration, dpr) {
   const notes = fragment.notes;
   if (!notes || notes.length < NOTE_SPRITE_MIN_NOTES) return null;
   const needW = _spriteNeedWidth(fragWidth);
   const hit = _noteSpriteCache.get(fragment.id);
+  // 内容指纹：与顺序无关的 "start|duration|pitch" 拼接。按 notes 数组引用缓存，
+  // 引用变化（load / undo / 编辑器回写）即重扫；同一数组原地改写（卷帘的全部
+  // 编辑路径）时先比缓存串、不同才重扫 —— 只读帧（平移/跟随/悬停）零分配。
+  // 内容变化 → 指纹必然改变 → 精灵重建，时间轴预览不再显示旧音符。
+  const fp = _getCachedNotesFingerprint(notes);
   // 命中条件：内容未变，且位图分辨率 ≥ 当前需求。
   // 位图比需求大是好事（缩小/轻微放大都直接插值复用），不要为此重建 ——
   // 旧实现要求精确相等，导致缩放时每帧重建全部精灵。
   if (hit && hit.w >= needW && hit.color === fragment.color
-      && hit.len === notes.length && hit.dur === fragDuration && hit.dpr === dpr) {
+      && hit.fp === fp && hit.dur === fragDuration && hit.dpr === dpr) {
+    // 刷新新近度：Map 迭代序 = 插入序，delete + set 把命中条目移到尾部，
+    // 逐出才是真正的 LRU（不刷新的话只是按重建时间的 FIFO）。
+    _noteSpriteCache.delete(fragment.id);
+    _noteSpriteCache.set(fragment.id, hit);
     return hit.canvas;
   }
   // 重建分辨率取「当前需求 × 超采样」与「旧位图分辨率」的较大者：
@@ -361,11 +528,15 @@ function _getNoteSprite(fragment, fragWidth, fragDuration, dpr) {
   );
   const cv = _buildNoteSprite(fragment, buildW, fragDuration, dpr);
   if (!cv) return null;
-  // 记账：替换旧条目时先扣掉它的占用
-  if (hit) _noteSpriteCacheBytes -= _spriteBytes(hit.w, hit.dpr);
+  // 记账：替换旧条目时先扣掉它的占用，并把旧条目从 Map 里摘掉——
+  // 下面的逐出循环若命中同一个 key（旧条目可能恰是最老的），会对它再扣一次。
+  if (hit) {
+    _noteSpriteCacheBytes -= _spriteBytes(hit.w, hit.dpr);
+    _noteSpriteCache.delete(fragment.id);
+  }
   const bytes = _spriteBytes(buildW, dpr);
-  // 超预算时逐出最久未用的条目（Map 迭代序 = 插入序，set 已有 key 会移到
-  // 尾部，故头部就是 LRU）。旧实现整体 clear()：长项目跨多片段平移时会把
+  // 超预算时逐出最久未用的条目（头部 = 上次 use/build 最早；命中路径已把
+  // 新近度移到尾部）。旧实现整体 clear()：长项目跨多片段平移时会把
   // 全部精灵一次丢光、随后反复重建。
   while (_noteSpriteCache.size >= NOTE_SPRITE_MAX_ENTRIES
       || _noteSpriteCacheBytes + bytes > NOTE_SPRITE_MAX_BYTES) {
@@ -377,7 +548,7 @@ function _getNoteSprite(fragment, fragWidth, fragDuration, dpr) {
   }
   _noteSpriteCache.set(fragment.id, {
     canvas: cv, w: buildW, color: fragment.color,
-    len: notes.length, dur: fragDuration, dpr,
+    fp, dur: fragDuration, dpr,
   });
   _noteSpriteCacheBytes += bytes;
   return cv;
@@ -658,55 +829,35 @@ export function renderFragmentTimeline() {
         ctx.roundRect(accX, fragY, accWidth, FRAGMENT_HEIGHT, radius);
         ctx.stroke();
 
-        // Draw waveform-like pattern if audioBuffer is available
+        // Draw waveform-like pattern if audioBuffer is available.
+        // 波形走离屏条带缓存（键见 _getWaveformStrip，块内坐标锚定）：页内平移、
+        // 播放头跟随动画、拖动伴奏StartTime命中时每帧只做一次带偏移的 drawImage；
+        // 缩放/跨页/音频重载/峰值表建完时才重建一次。blit 后的可见像素与旧逐帧
+        // 重画完全一致。
         if (singer.audioBuffer && singer.audioBuffer.length > 0) {
-          ctx.save();
-          ctx.beginPath();
-          ctx.roundRect(accX, fragY, accWidth, FRAGMENT_HEIGHT, radius);
-          ctx.clip();
-
-          const buf = singer.audioBuffer;
-          const samplesPerPixel = Math.max(1, Math.floor(buf.length / accWidth));
-          const midY = fragY + FRAGMENT_HEIGHT / 2;
-          const maxAmp = FRAGMENT_HEIGHT / 2 - 4;
-
-          // 放大状态下每像素只覆盖少量样本，直接扫描即可；缩小状态下使用
-          // 预计算的桶峰值，避免每帧全量遍历 PCM。
-          // 不管当前是否用到桶都先触发一次增量构建（幂等）：等用户第一次
-          // 缩小到全曲视图时，峰值表通常已经建好，不再有初始化卡顿。
-          const useBuckets = samplesPerPixel > WAVEFORM_BUCKET_SIZE;
-          const peakEntry = _getWaveformPeaks(singer);
-
-          ctx.strokeStyle = c.fragmentText || '#fff';
-          ctx.lineWidth = 1;
-          // 只绘制视口内的像素列。等价性：每列是一条独立的竖线段
-          // (moveTo+lineTo)，横向无连续性，裁剪不会产生接缝；画布 backing store
-          // 恰为视口大小且已 clip 到 roundRect，[ _viewLeft, _viewRight ] 之外的列
-          // 本来就会被裁掉；samplesPerPixel 只依赖 buf.length/accWidth，不随循环
-          // 范围变化，故每一列的 sampleStart/sampleEnd 与旧代码完全相同。
-          // 左右各外扩 1px 是防御性的，覆盖 lineWidth=1 的半像素边与 dpr 缩放。
-          const pxStart = Math.max(0, Math.floor(_viewLeft - accX) - 1);
-          const pxEnd = Math.min(accWidth - 1, Math.ceil(_viewRight - accX) + 1);
-          ctx.beginPath();
-          for (let px = pxStart; px <= pxEnd; px++) {
-            const sampleStart = Math.floor(px * samplesPerPixel);
-            const sampleEnd = Math.min(sampleStart + samplesPerPixel, buf.length);
-            let peak;
-            if (peakEntry && useBuckets) {
-              peak = _peakInRange(peakEntry, buf, sampleStart, sampleEnd);
-            } else {
-              peak = 0;
-              for (let s = sampleStart; s < sampleEnd; s++) {
-                const v = Math.abs(buf[s]);
-                if (v > peak) peak = v;
-              }
+          const strip = _getWaveformStrip(
+            singer, dpr, accX, accWidth, state.fragmentScrollX, viewportWidth,
+            c.fragmentText || '#fff',
+          );
+          if (strip) {
+            ctx.save();
+            ctx.beginPath();
+            ctx.roundRect(accX, fragY, accWidth, FRAGMENT_HEIGHT, radius);
+            ctx.clip();
+            // 只 blit 可见的块内区间（±1px 防御半像素边，与旧逐帧实现的列范围一致），
+            // 圆角裁剪保持不变，与旧实现一样裁掉块四角处的波形。
+            const rel = state.fragmentScrollX - accX;
+            const bx0 = Math.max(0, strip.anchorRel, Math.max(0, rel) - 1);
+            const bx1 = Math.min(accWidth, rel + viewportWidth + 1, strip.anchorRel + strip.stripWidth);
+            if (bx1 > bx0) {
+              ctx.drawImage(
+                strip.canvas,
+                (bx0 - strip.anchorRel) * dpr, 0, (bx1 - bx0) * dpr, FRAGMENT_HEIGHT * dpr,
+                accX + bx0, fragY, bx1 - bx0, FRAGMENT_HEIGHT,
+              );
             }
-            const barH = peak * maxAmp;
-            ctx.moveTo(accX + px, midY - barH);
-            ctx.lineTo(accX + px, midY + barH);
+            ctx.restore();
           }
-          ctx.stroke();
-          ctx.restore();
         }
 
         // Label
@@ -894,6 +1045,10 @@ export function renderFragmentTimeline() {
     if (state.isPlaying) drawPlayheadLine(playheadSeconds);
     else drawPausedPlayheadAt(playheadSeconds);
   }
+
+  // 底部钢琴卷帘跟着一起重绘：分片内容、选择、缩放的任何变化都经过
+  // refreshAll / renderFragmentTimeline，卷帘不需要自己再挂一堆监听。
+  renderPianoRoll();
 }
 
 // 播放头拖拽 hit-test 容差（像素）
@@ -983,6 +1138,8 @@ function _ensureFollow() {
  */
 export function tickPlayheadFollow(elapsedSeconds) {
   if (!Number.isFinite(elapsedSeconds)) return false;
+  // 卷帘有独立的跟随实例与边界（上下两套分页各看各的视口，互不影响）。
+  tickPianoRollFollow(elapsedSeconds);
   const w = _lastViewportWidth;
   if (!(w > 0)) return false;
   // 状态机门控：用户滚轮/缩放（SUPPRESSED）或拖动播放头（SUSPENDED_BY_DRAG）
@@ -1126,6 +1283,9 @@ export function drawPlayheadLine(elapsedSeconds, options = {}) {
   if (!dom.fragmentPlayheadCanvas) return;
   // 记下位置：等待推理/暂停时若发生缩放或横向滚动，重绘要画在同一个时间点上
   if (Number.isFinite(elapsedSeconds)) _lastPlayheadSeconds = elapsedSeconds;
+  // 卷帘的播放头有**自己的视口与滚动**：即使播放头在本时间轴的视口之外
+  // （下面会 early return），卷帘里可能正显示着它。所以在任何提前返回之前先画。
+  drawPianoRollPlayhead(elapsedSeconds, { isPaused: options.isPaused === true });
   const ctx = dom.fragmentPlayheadCanvas.getContext('2d');
   const dpr = window.devicePixelRatio || 1;
   const w = dom.fragmentPlayheadCanvas.width / dpr;
@@ -1189,6 +1349,7 @@ export function drawPausedPlayheadAt(offsetSeconds) {
 }
 
 export function clearPlayheadLine() {
+  clearPianoRollPlayhead();
   if (!dom.fragmentPlayheadCanvas) return;
   _lastPlayheadSeconds = null;
   const ctx = dom.fragmentPlayheadCanvas.getContext('2d');
@@ -1776,6 +1937,7 @@ if (typeof window !== 'undefined') {
   window.addEventListener('theme:changed', () => {
     invalidateCanvasThemeCache();
     invalidateGridCache();
+    invalidateWaveformStrips();
     invalidateFragmentNoteSprites();
     refreshAll();
   });

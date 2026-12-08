@@ -517,7 +517,8 @@ function _drawKanjiGroups(ctx, c) {
   ctx.save();
   // 与 CSS 像素坐标（x1/x2 来自 beatToPixel/scrollX）同一单位：canvas.width
   // 是设备像素，dpr>1 时会让剔除形同虚设（本文件其余剔除都用 w/h）。
-  const canvasW = canvas.clientWidth;
+  // 走布局缓存而不是 canvas.clientWidth：后者是同步 layout 读取。
+  const canvasW = _getParentWidth();
   for (const group of groups) {
     // 复用 O(1) 的 id -> note 索引，避免每次绘制做 O(n) 线性查找
     const groupNotes = [];
@@ -2233,13 +2234,14 @@ function renderPhonemeEditor(ctx, w, h, areaTop, areaBottom, c) {
   // 取值一次（音高曲线主路径同款优化，此处此前漏做）。
   const zoomX = getZoomX();
   const notePixelW = BEAT_WIDTH * zoomX;
+  const scrollX = getScrollX();
   const visible = _phonemeVisibleNotes;
   visible.length = 0;
   for (let i = 0; i < notes.length; i++) {
     const note = notes[i];
     // 未激活的重叠 note 不显示音素
     if (inactiveNoteIds.has(note.id)) continue;
-    const nx = note.start * notePixelW - getScrollX();
+    const nx = note.start * notePixelW - scrollX;
     const nw = note.duration * notePixelW;
     if (nx + nw >= 0 && nx <= w) visible.push(note);
   }
@@ -2381,15 +2383,22 @@ let _pianoKeysCacheCanvas = null;
 let _pianoKeysCacheCtx = null;
 let _pianoKeysCacheKey = '';
 let _pianoKeysCacheDirty = true;
+// 位图对应的 scrollY 基准（已量化到整数个键高）。blit 的平移量必须从它起算，
+// 所以这里存的是量化值而不是原始 scrollY。
 let _pianoKeysCacheScrollY = 0;
+// 位图上下各多留的边距（CSS px）。blit 平移量最大半个键高，平移后露出的边缘
+// 条带必须已有内容，否则滚动时会闪出空白条；一个键高足够盖住。
+// 导出仅供测试断言使用（mock 上下文记录的是平移前的逻辑坐标）。
+export const PIANO_KEYS_CACHE_MARGIN = NOTE_HEIGHT;
 
 function _pianoKeysCacheKeyOf(h, dprVal, scrollY, c) {
   return `${h}|${dprVal}|${Math.round(scrollY / NOTE_HEIGHT)}|${c.bgPanel}|${c.pianoBlackKey}|${c.pianoWhiteKey}|${c.pianoKeyBorder}`;
 }
 
 function _renderPianoKeysToCache(c, h, dprVal) {
+  const cacheH = h + PIANO_KEYS_CACHE_MARGIN * 2;
   const pxW = Math.max(1, Math.round(PIANO_KEY_WIDTH * dprVal));
-  const pxH = Math.max(1, Math.round(h * dprVal));
+  const pxH = Math.max(1, Math.round(cacheH * dprVal));
   if (!_pianoKeysCacheCanvas || _pianoKeysCacheCanvas.width !== pxW || _pianoKeysCacheCanvas.height !== pxH) {
     _pianoKeysCacheCanvas = document.createElement('canvas');
     _pianoKeysCacheCanvas.width = pxW;
@@ -2399,23 +2408,26 @@ function _renderPianoKeysToCache(c, h, dprVal) {
   const kctx = _pianoKeysCacheCtx;
   if (!kctx) return false;
   kctx.setTransform(dprVal, 0, 0, dprVal, 0, 0);
-  kctx.clearRect(0, 0, PIANO_KEY_WIDTH, h);
+  kctx.clearRect(0, 0, PIANO_KEY_WIDTH, cacheH);
   kctx.fillStyle = c.bgPanel;
-  kctx.fillRect(0, 0, PIANO_KEY_WIDTH, h);
+  kctx.fillRect(0, 0, PIANO_KEY_WIDTH, cacheH);
 
-  // 缓存的 scrollY 基准：量化到 NOTE_HEIGHT 整数倍，blit 时补亚像素偏移。
-  const scrollY = Math.round(_pianoKeysCacheScrollY / NOTE_HEIGHT) * NOTE_HEIGHT;
-  const startPitch = yToPitch(h);
-  const endPitch = yToPitch(HEADER_HEIGHT);
-  const startP = Math.max(0, Math.floor(startPitch));
-  const endP = Math.min(127, Math.ceil(endPitch));
+  // 键位按量化基准计算（renderPianoKeys 在重建前已写入）；位图第 MARGIN 行
+  // 对应屏幕 y=0，所以画之前整体下移 MARGIN，把上下边距留出来。
+  const scrollY = _pianoKeysCacheScrollY;
+  // yToPitch 会把越界的 y 钳到 0/127，边距里的键问不出来：音域各扩一个键，
+  // 再由下面的 y 剔除决定哪些真的落在位图内。
+  const startP = Math.max(0, Math.floor(yToPitch(h)) - 1);
+  const endP = Math.min(127, Math.ceil(yToPitch(HEADER_HEIGHT)) + 1);
   // 文本样式只在标签分支用到，提出循环赋值一次（原实现每键重置 3 项）。
   kctx.textAlign = 'right';
   kctx.textBaseline = 'middle';
 
+  kctx.save();
+  kctx.translate(0, PIANO_KEYS_CACHE_MARGIN);
   for (let p = startP; p <= endP; p++) {
     const y = HEADER_HEIGHT + (127 - p) * NOTE_HEIGHT - scrollY;
-    if (y + NOTE_HEIGHT < 0 || y > h) continue;
+    if (y + NOTE_HEIGHT < -PIANO_KEYS_CACHE_MARGIN || y > h + PIANO_KEYS_CACHE_MARGIN) continue;
     const isBlack = BLACK_KEYS.has(p % 12);
 
     kctx.fillStyle = isBlack ? c.pianoBlackKey : c.pianoWhiteKey;
@@ -2436,6 +2448,7 @@ function _renderPianoKeysToCache(c, h, dprVal) {
       kctx.fillText(midiToNoteName(p), PIANO_KEY_WIDTH - 4, y + NOTE_HEIGHT / 2);
     }
   }
+  kctx.restore();
   return true;
 }
 
@@ -2446,15 +2459,26 @@ function renderPianoKeys(c) {
   const scrollY = getScrollY();
   const cacheKey = _pianoKeysCacheKeyOf(h, dprVal, scrollY, c);
   if (_pianoKeysCacheDirty || _pianoKeysCacheKey !== cacheKey) {
-    _pianoKeysCacheScrollY = scrollY;
+    // 必须存**量化后**的基准：位图是按它画的，blit 的平移量也要从它起算。
+    // 存原始 scrollY 会让位图内容与基准错开（最多半个键高）。
+    _pianoKeysCacheScrollY = Math.round(scrollY / NOTE_HEIGHT) * NOTE_HEIGHT;
     if (!_renderPianoKeysToCache(c, h, dprVal)) return;
     _pianoKeysCacheKey = cacheKey;
     _pianoKeysCacheDirty = false;
   }
-  // 命中缓存：键层随 scrollY 线性平移，补一个亚 NOTE_HEIGHT 的 blit 偏移。
-  const dy = scrollY - _pianoKeysCacheScrollY;
+  // 命中缓存：键层随 scrollY 线性平移。位图第 MARGIN 行是「量化基准」下的
+  // 屏幕 y=0，所以整张位图贴到 y =（基准 − 实际 scrollY）− MARGIN。
+  // 源矩形不偏移：9 参 drawImage 的源/目标偏移相等时映射是恒等的，
+  // 内容并不会动 —— 必须靠目标位置本身来平移。
+  // 平移量对齐到整设备像素：半像素 blit 会被双线性重采样，标签和键缝会糊。
+  // 代价是与音符行最多差半个设备像素，远小于一个键高，肉眼不可辨。
+  const dy = Math.round((_pianoKeysCacheScrollY - scrollY) * dprVal) / dprVal
+    - PIANO_KEYS_CACHE_MARGIN;
   pianoKeysCtx.clearRect(0, 0, PIANO_KEY_WIDTH, h);
-  pianoKeysCtx.drawImage(_pianoKeysCacheCanvas, 0, dy * dprVal, PIANO_KEY_WIDTH * dprVal, h * dprVal, 0, dy, PIANO_KEY_WIDTH, h);
+  pianoKeysCtx.drawImage(
+    _pianoKeysCacheCanvas, 0, 0, _pianoKeysCacheCanvas.width, _pianoKeysCacheCanvas.height,
+    0, dy, PIANO_KEY_WIDTH, h + PIANO_KEYS_CACHE_MARGIN * 2,
+  );
 }
 
 // 音高曲线采样时刻的跨帧缓存。
@@ -3304,6 +3328,15 @@ export function invalidateStaticCache() {
   _staticCacheDirty = true;
 }
 
+/** 仅供测试：强制重建钢琴键层缓存（绕过量化档命中）。 */
+export function invalidatePianoKeysCache() {
+  _pianoKeysCacheDirty = true;
+  _pianoKeysCacheKey = '';
+  // 重置基准：否则量化档命中时 _pianoKeysCacheScrollY 仍是旧值，
+  // 新 scrollY 的位图会用错误的基准画。
+  _pianoKeysCacheScrollY = 0;
+}
+
 // 音符绘制按样式分组的复用缓冲（8 种组合：警告 × 选中 × 音高模式）。
 // 每帧只做 length = 0 复用，避免长分段下每帧分配上千个临时对象。
 const _NOTE_STYLE_GROUPS = 8;
@@ -3616,10 +3649,10 @@ function _doRenderImpl(w, h) {
       const tipH = 20;
       let tipX = hx;
       let tipY = hy + NOTE_HEIGHT + 4;
-      // 边界保护：超出画布右侧时左移（与上方 w 同为 CSS 像素，canvas.height
-      // 是设备像素，dpr>1 时边界保护失效）
+      // 边界保护：超出画布右侧/底部时回移。w / h 是本函数的视口尺寸（CSS 像素）；
+      // canvas.width/height 是设备像素，dpr>1 时边界保护会失效。
       if (tipX + tipW > w) tipX = w - tipW;
-      if (tipY + tipH > canvas.clientHeight) tipY = hy - tipH - 4;
+      if (tipY + tipH > h) tipY = hy - tipH - 4;
       ctx.fillStyle = c.bgOverlay;
       ctx.fillRect(tipX, tipY, tipW, tipH);
       ctx.strokeStyle = c.borderDefault;
@@ -3720,8 +3753,8 @@ function _doRenderImpl(w, h) {
         // "最远关键帧 + 2" 定采样范围——一个远处关键帧就能把 steps 推到数万，
         // 每帧对白画几十万个视口外的 lineTo。
         const maxTime = endBeat;
-        // 关键帧圆点仍按全量画（数量少，drawImage 便宜）；曲线在视口外被
-        // 截断不影响圆点的可见性。
+        // 关键帧圆点仍按全量画（数量少，逐个 arc+fill 很便宜）；曲线在视口外
+        // 被截断不影响圆点的可见性。
         const steps = Math.max(300, Math.floor((maxTime - startBeat) / 0.02));
 
         const lineColors = { VOL: c.paramVol, PAN: c.paramPan };

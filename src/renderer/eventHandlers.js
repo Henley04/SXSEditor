@@ -16,7 +16,9 @@ import { exportProjectMidi } from './midiExport.js';
 import { showMcpSetupDialog } from './mcpSetupDialog.js';
 import { showEnvCheckDialog } from './envCheckDialog.js';
 import { appendPluginContextItems, pluginContextItems } from './plugins/contributionContextMenu.js';
-import { showTimelineLoupe, hideTimelineLoupe, isTimelineHeaderAt, findFragmentForPointer, computeTimelinePanScroll, computeLoupePanFocus, computeTimelineEdgeScroll, getLoupePlotWidth } from './timelineLoupe.js';
+// 表头命中 / 平移换算 / 边缘滚屏的纯几何工具。放大镜（loupe）已整条删除：
+// 「分片内预览」改由底部常驻钢琴卷帘承担（见 renderer/pianoRoll/）。
+import { isTimelineHeaderAt, computeTimelinePanScroll, computeTimelineEdgeScroll } from './timelineGeometry.js';
 
 // Click-vs-drag tracking for fragment selection
 let _clickStartPos = null;
@@ -34,8 +36,13 @@ let _suppressPanContextMenu = false;
 // 拖拽开始时是否正在播放。mouseup 时若为 true，则从新位置恢复播放。
 // 拖拽期间只更新视觉（不重启 source），避免每次 mousemove 重启播放导致卡顿。
 let _wasPlayingBeforeDrag = false;
+// 底部钢琴卷帘标尺 seek 专用：卷帘的"开始拖拽"信号是首个 final===false 的请求。
+// 不能像时间轴那样在 mousedown 时记状态 —— 卷帘的第一个事件到达时播放可能
+// 已被第一个 seek 请求自己暂停（pausePlayback 会把 isPlaying 置 false），
+// 松手时再读 state.isPlaying 就永远是 false，播放中拖标尺松手后不会恢复播放。
+let _prSeekWasPlaying = false;
 // 非拖拽悬停 mousemove 的 rAF 合并：只保留最新一次坐标，
-// 每帧最多更新一次放大镜 / cursor，避免高频事件里反复做命中测试与样式写。
+// 每帧最多更新一次光标，避免高频事件里反复做命中测试与样式写。
 let _hoverRaf = 0;
 let _hoverPending = null;
 
@@ -76,7 +83,7 @@ let _panEdgeScrollRaf = 0;
 let _panEdgeScrollLastTs = 0;
 // P3: 滚到边界后循环会停；只有指针曾回到中间区再进入边缘才重启，避免边界处每帧空转。
 let _edgeScrollWasCentered = true;
-// 最近一次拖拽指针位置，供边缘滚屏与放大镜共用。
+// 最近一次拖拽指针位置，供边缘滚屏与边缘自动滚屏共用。
 let _dragClientX = 0;
 let _dragClientY = 0;
 
@@ -88,82 +95,12 @@ function _getCurrentPlayheadX() {
   return playbackTimeToX(getCurrentPlaybackSeconds());
 }
 
-function _showFragmentLoupe(fragment, pointer, mode, activeEdge = null, playheadSeconds = getCurrentPlaybackSeconds(), focusBeat = null) {
-  const beatWidth = getBeatWidth();
-  const x = _mouseToCanvasX(pointer);
-  let resolvedFocusBeat = focusBeat ?? x / beatWidth - fragment.startTime;
-  if (activeEdge === 'left') resolvedFocusBeat = 0;
-  if (activeEdge === 'right') resolvedFocusBeat = fragment.duration;
-  const secondsPerBeat = 60 / (state.project.bpm || 120);
-  showTimelineLoupe({
-    fragment,
-    focusBeat: resolvedFocusBeat,
-    mode,
-    activeEdge,
-    playheadSeconds,
-    anchorX: pointer.clientX,
-    anchorY: pointer.clientY,
-    bounds: _getFragmentContainerRect(),
-    bpm: state.project.bpm || 120,
-    timeSignature: state.project.timeSignature,
-    projectStart: fragment.startTime * secondsPerBeat,
-    viewBeats: getLoupePlotWidth() / beatWidth,
-  });
-}
-
-function _updateSeekLoupe() {
-  const pointer = { clientX: _dragClientX, clientY: _dragClientY };
-  const x = _mouseToCanvasX(pointer);
-  const y = _mouseToCanvasY(pointer);
-  const fragment = findFragmentForPointer(
-    trackManager.getFragments(),
-    trackManager.getSingers(),
-    x,
-    y,
-    getBeatWidth(),
-  );
-  if (fragment) _showFragmentLoupe(fragment, pointer, 'seek', null, state.playbackPauseOffset);
-  else hideTimelineLoupe();
-}
-
-function _updateFragmentLoupe(pointer) {
-  const drag = state.dragState;
-  if (!drag) {
-    hideTimelineLoupe();
-    return;
-  }
-  let fragment = drag.fragment;
-  if (!fragment && drag.type === 'pan') {
-    fragment = findFragmentForPointer(
-      trackManager.getFragments(),
-      trackManager.getSingers(),
-      _mouseToCanvasX(pointer),
-      _mouseToCanvasY(pointer),
-      getBeatWidth(),
-    );
-  }
-  if (!fragment) {
-    hideTimelineLoupe();
-    return;
-  }
-  const previewFragment = drag.pendingUpdate
-    ? { ...fragment, ...drag.pendingUpdate }
-    : fragment;
-  const activeEdge = drag.type === 'resize-left'
-    ? 'left'
-    : drag.type === 'resize-right' ? 'right' : null;
-  const focusBeat = drag.type === 'pan' && drag.panMode === 'loupe'
-    ? drag.loupeFocusBeat
-    : null;
-  const loupePointer = drag.type === 'pan' && drag.panMode === 'loupe'
-    ? { clientX: drag.anchorX, clientY: drag.anchorY }
-    : pointer;
-  _showFragmentLoupe(previewFragment, loupePointer, 'fragment', activeEdge, getCurrentPlaybackSeconds(), focusBeat);
-}
-
 /**
- * 非拖拽悬停的合并刷新：读取最新一次 mousemove 坐标，更新光标 / 放大镜。
+ * 非拖拽悬停的合并刷新：读取最新一次 mousemove 坐标，更新光标。
  * 拖拽或 playhead 拖拽开始后直接丢弃，避免与拖拽路径抢状态。
+ *
+ * 放大镜（loupe）已整条删除：分片内容改由底部常驻的钢琴卷帘呈现，
+ * 悬停不再需要"偷看"浮层，这里只保留光标反馈。
  */
 function _processHoverMove() {
   _hoverRaf = 0;
@@ -172,23 +109,11 @@ function _processHoverMove() {
   if (!pending || _isPlayheadDragging || state.dragState) return;
 
   const x = _mouseToCanvasX(pending);
-  const y = _mouseToCanvasY(pending);
   const playheadX = _getCurrentPlayheadX();
   // 空工程 / 0 秒 / 未播放时播放头同样可见可拖（DAW 契约），不再用音频/位置前置条件。
   const onPlayhead = Math.abs(x - playheadX) <= PLAYHEAD_HIT_WIDTH / 2;
-  const onHeader = isTimelineHeaderAt(y);
-  const fragment = onHeader
-    ? findFragmentForPointer(
-      trackManager.getFragments(),
-      trackManager.getSingers(),
-      x,
-      y,
-      getBeatWidth(),
-    )
-    : null;
+  const onHeader = isTimelineHeaderAt(_mouseToCanvasY(pending));
   dom.fragmentCanvas.style.cursor = onPlayhead || onHeader ? 'ew-resize' : 'default';
-  if (fragment) _showFragmentLoupe(fragment, pending, 'inspect');
-  else hideTimelineLoupe();
 }
 
 /**
@@ -233,7 +158,6 @@ function _canvasXToClampedSeconds(x) {
 function _updatePlayheadVisual(seconds) {
   state.playbackPauseOffset = seconds;
   setTimeDisplay(formatTime(seconds));
-  _updateSeekLoupe();
   _playheadDragPendingSeconds = seconds;
   if (!_playheadDragRaf) {
     _playheadDragRaf = requestAnimationFrame(() => {
@@ -252,7 +176,6 @@ function _endPlayheadDrag() {
   _isPlayheadDragging = false;
   _stopEdgeScroll();
   _detachPlayheadDragWindowListeners();
-  hideTimelineLoupe();
   if (_playheadDragRaf) {
     cancelAnimationFrame(_playheadDragRaf);
     _playheadDragRaf = 0;
@@ -262,25 +185,69 @@ function _endPlayheadDrag() {
   resetFollowAnchor();
   if (_wasPlayingBeforeDrag) {
     _wasPlayingBeforeDrag = false;
-    if (state.isSynthesizing) {
-      // 流式推理进行中拖拽播放头：此刻没有任何可复用的整段音频（chunk 是边合成
-      // 边播、播完即丢的），startAudioPlayback 会因 currentAudioData 为空而静默
-      // return —— 界面就卡在"暂停"：播放头停在新位置，按 Play 也没反应
-      // （playAll 的 isSynthesizing 重入保护把点击吞掉），只能等推理自己跑完。
-      // 这里直接放弃这一轮、从拖拽位置重来：主进程的分段缓存让已经推理过的
-      // 分段几乎瞬时命中，不会再从零算一遍。
-      // 注意不能看 getTransportState()：pausePlayback 已经把传输条改成 PAUSED，
-      // 这里只能靠 state.isSynthesizing 判断"还有一轮推理在跑"。
-      void playAll();
-    } else if (hasReusablePlaybackAudio()) {
-      // 与 btnPlay 同一套判定：输入已经变了的话，续播旧 buffer 就是播错声音，
-      // 此时走 playAll 重新合成（主进程分段缓存让已算过的部分几乎瞬时命中）。
-      startAudioPlayback(state.playbackPauseOffset);
-    } else {
-      void playAll();
-    }
+    _resumePlaybackAfterSeek();
   }
 }
+
+/**
+ * seek 之后的"继续播放"分支：拖播放头松手、卷帘标尺点击/S 拖动共用。
+ *
+ * 三种情况分开处理，原因见下：
+ *   · 流式推理仍在跑：此刻没有可复用的整段音频，startAudioPlayback 会静默
+ *     return，界面卡在"暂停"。直接放弃这一轮、从新位置重来（分段缓存让
+ *     已算过的部分几乎瞬时命中）。
+ *   · 输入未变、手上音频可续播：startAudioPlayback(偏移) 即可。
+ *   · 其余：走 playAll 重新合成。
+ */
+function _resumePlaybackAfterSeek() {
+  if (state.isSynthesizing) {
+    void playAll();
+  } else if (hasReusablePlaybackAudio()) {
+    startAudioPlayback(state.playbackPauseOffset);
+  } else {
+    void playAll();
+  }
+}
+
+/**
+ * 底部钢琴卷帘的 seek（点击/拖动标尺、拖卷帘内播放头）。
+ * 与拖时间轴播放头同一套落点语义：先暂停 → 改位置 → 画暂停态播放头 →
+ * （仅松手时才）恢复播放。detail.final === false 表示还在拖拽中。
+ *
+ * "松手是否恢复播放"由**首个事件**的 wasPlaying 决定：拖拽中的每个中间
+ * 事件都会把 isPlaying 置 false，松手时再读就永远是 false（见
+ * _prSeekWasPlaying 的声明处注释）。
+ */
+function _onPianoRollSeekRequest(event) {
+  const detail = event && event.detail ? event.detail : null;
+  if (!detail || !Number.isFinite(detail.seconds)) return;
+  const duration = getPlaybackContentEndSeconds();
+  const margin = duration > 0.1 ? 0.05 : 0;
+  const target = duration > 0
+    ? Math.max(0, Math.min(detail.seconds, duration - margin))
+    : Math.max(0, detail.seconds);
+
+  if (detail.final !== false && !_prSeekWasPlaying) {
+    // 单点标尺（没有拖拽阶段的 final 事件）：本次就是"按下即定位"。
+    // 与时间轴表头单击一致 —— 播放中点一下只暂停并定位，不自动续播。
+    if (state.isPlaying) pausePlayback();
+  } else {
+    // 拖拽的第一个事件（或单点）：记下"拖之前是否在播放"，供松手时恢复。
+    _prSeekWasPlaying = state.isPlaying;
+    if (state.isPlaying) pausePlayback();
+  }
+  state.playbackPauseOffset = target;
+  setTimeDisplay(formatTime(target));
+  markPlayheadFollowActivity();
+  resetFollowAnchor();
+  drawPausedPlayheadAt(target);
+  if (detail.final !== false) {
+    if (_prSeekWasPlaying) _resumePlaybackAfterSeek();
+    _prSeekWasPlaying = false;
+  }
+}
+
+window.addEventListener('sxs:piano-roll-seek', _onPianoRollSeekRequest);
 
 // 边缘自动滚屏：以 fragmentContainer 的视口为边界，指针距边缘越近滚动越快。
 // 与「分页跟随」互斥——拖拽开始已 pauseFollow()，tickPlayheadFollow 在拖拽态直接 return。
@@ -316,10 +283,13 @@ function _edgeScrollTick(ts) {
       const x = _dragClientX - _getFragmentCanvasRect().left + state.fragmentScrollX;
       // 不走 _updatePlayheadVisual：它调度的暂停播放头 rAF 在这里是多余的
       // （下面的 renderFragmentTimeline 末尾会同步重画暂停态播放头），
-      // 边缘滚动每 tick 会白白多画一次播放头画布。只更新状态与 loupe。
+      // 边缘滚动每 tick 会白白多画一次播放头画布。
       state.playbackPauseOffset = _canvasXToClampedSeconds(x);
       setTimeDisplay(formatTime(state.playbackPauseOffset));
-      _updateSeekLoupe();
+      // 上一轮 mousemove 可能还挂着一个待执行的播放头 rAF（rAF 按注册序执行，
+      // 本 tick 先跑）。不刷新 _playheadDragPendingSeconds 的话，那个 rAF 会在
+      // renderFragmentTimeline 之后画一个旧位置，播放头每帧向后闪一下。
+      _playheadDragPendingSeconds = state.playbackPauseOffset;
       renderFragmentTimeline();
     }
     // 到达滚动上限且无法继续：停止循环（方向被 clamp 掉）
@@ -345,9 +315,16 @@ function _stopEdgeScroll() {
   _edgeScrollLastTs = 0;
 }
 
+/**
+ * 右键拖拽平移时的边缘自动滚屏。
+ *
+ * 关键：滚屏把视口推走之后，必须同步累加 `drag.originalScrollX`。
+ * 平移的换算始终是「原始滚动位置 − 指针位移」，不同步的话下一次 mousemove
+ * 会按旧原点重算，把边缘滚屏的增量抹掉（表现为"滚到边上又弹回来"）。
+ */
 function _panEdgeScrollTick(ts) {
   const drag = state.dragState;
-  if (!drag || drag.type !== 'pan' || drag.panMode !== 'loupe' || !drag.panStarted) {
+  if (!drag || drag.type !== 'pan' || !drag.panStarted) {
     _panEdgeScrollRaf = 0;
     return;
   }
@@ -361,25 +338,12 @@ function _panEdgeScrollTick(ts) {
     const maxScroll = getMaxFragmentScrollX();
     const nextScroll = Math.max(0, Math.min(maxScroll, prevScroll + dir * speed * dt));
     if (nextScroll !== prevScroll) {
-      const scrollDelta = nextScroll - prevScroll;
       state.fragmentScrollX = nextScroll;
-      // 边缘滚动与鼠标位移是两个独立输入流：滚动增量单独记账，再用与
-      // mousemove 相同的公式重算焦点。两者自然叠加，且滚动贡献不会被
-      // 下一帧 mousemove 的固定基准重算抹掉。
-      drag.loupeEdgeScrollDelta += scrollDelta;
-      const beatWidth = getBeatWidth();
-      const focusBeat = computeLoupePanFocus(
-        drag.loupeInitialFocusBeat + drag.loupeEdgeScrollDelta / beatWidth,
-        _dragClientX - drag.startClientX,
-        _dragClientY - drag.startClientY,
-        drag.fragment.duration,
-        0,
-        beatWidth,
-      );
-      if (focusBeat !== null) drag.loupeFocusBeat = focusBeat;
+      // 边缘滚动与鼠标位移是两个独立输入流：滚动增量直接累加到拖拽起点基准，
+      // 平移下一帧仍按「起点 scroll + 累计鼠标位移」一次算到位，不会重复叠加。
+      drag.originalScrollX = (drag.originalScrollX || 0) + (nextScroll - prevScroll);
       markUserViewActivity();
       renderFragmentTimeline();
-      _updateFragmentLoupe({ clientX: _dragClientX, clientY: _dragClientY });
     }
     if (nextScroll === prevScroll && (dir < 0 ? prevScroll <= 0 : prevScroll >= maxScroll)) {
       _panEdgeScrollRaf = 0;
@@ -585,28 +549,18 @@ dom.fragmentCanvas.addEventListener('mousedown', (e) => {
     _dragClientY = e.clientY;
     _suppressPanContextMenu = false;
     state.fragmentDragSnapshot = null;
-    const fragment = findFragmentForPointer(fragments, singers, x, y, beatWidth);
-    const initialFocusBeat = fragment ? x / beatWidth - fragment.startTime : null;
+    // 右键拖拽 = 平移视口（放大镜删除后只剩这一种平移语义，Shift 不再需要）。
     state.dragState = {
       type: 'pan',
-      panMode: e.shiftKey ? 'timeline' : 'loupe',
-      fragment,
       anchorX: e.clientX,
       anchorY: e.clientY,
       startClientX: e.clientX,
       startClientY: e.clientY,
       originalScrollX: state.fragmentScrollX,
       originalScrollY: state.fragmentScrollY,
-      loupeFocusBeat: initialFocusBeat,
-      // 放大镜平移的固定基准：记录拖拽起点焦点，不能被每帧焦点覆盖，
-      // 否则累计位移会被重复叠加，焦点沿平方级漂移。
-      loupeInitialFocusBeat: initialFocusBeat,
-      // 边缘自动滚动的累计像素位移，单独记账以免被固定基准重算抹掉。
-      loupeEdgeScrollDelta: 0,
       panStarted: false,
     };
     dom.fragmentCanvas.style.cursor = 'grabbing';
-    if (fragment) _updateFragmentLoupe(e);
     return;
   }
 
@@ -665,19 +619,16 @@ dom.fragmentCanvas.addEventListener('mousedown', (e) => {
         if (x >= fragX - 4 && x <= fragX + 4) {
           state.dragState = { type: 'resize-left', fragment, startX: x, originalStart: fragment.startTime, originalDuration: fragment.duration };
           state.fragmentDragSnapshot = { startTime: fragment.startTime, duration: fragment.duration };
-          _updateFragmentLoupe(e);
           return;
         }
         if (x >= fragX + fragWidth - 4 && x <= fragX + fragWidth + 4) {
           state.dragState = { type: 'resize-right', fragment, startX: x, originalStart: fragment.startTime, originalDuration: fragment.duration };
           state.fragmentDragSnapshot = { startTime: fragment.startTime, duration: fragment.duration };
-          _updateFragmentLoupe(e);
           return;
         }
         if (x >= fragX && x <= fragX + fragWidth) {
           state.dragState = { type: 'move', fragment, startX: x, startY: y, originalStart: fragment.startTime, originalSingerId: fragment.singerId };
           state.fragmentDragSnapshot = { startTime: fragment.startTime, duration: fragment.duration, singerId: fragment.singerId };
-          _updateFragmentLoupe(e);
           return;
         }
       }
@@ -691,7 +642,7 @@ dom.fragmentCanvas.addEventListener('mousedown', (e) => {
 
 dom.fragmentCanvas.addEventListener('mousemove', (e) => {
   // 拖拽 playhead 时的移动更新由 window 级监听 _onWindowPlayheadDragMove 统一处理
-  // （本事件会冒泡到 window），此处只负责非拖拽态的悬停光标/放大镜。
+  // （本事件会冒泡到 window），此处只负责非拖拽态的悬停光标。
   if (_isPlayheadDragging) return;
 
   if (!state.dragState) {
@@ -711,39 +662,22 @@ dom.fragmentCanvas.addEventListener('mousemove', (e) => {
     _dragClientX = e.clientX;
     _dragClientY = e.clientY;
     const threshold = state.dragState.panStarted ? 0 : CLICK_THRESHOLD;
-    if (state.dragState.panMode === 'loupe') {
-      if (!state.dragState.fragment) return;
-      // 基准固定为拖拽起点焦点，叠加边缘滚动累计位移；delta 是相对起点的累计
-      // 鼠标位移。这样焦点与鼠标线性对应，不会逐帧重复叠加同一段路程。
-      const focusBeat = computeLoupePanFocus(
-        state.dragState.loupeInitialFocusBeat
-          + state.dragState.loupeEdgeScrollDelta / beatWidth,
-        e.clientX - state.dragState.startClientX,
-        e.clientY - state.dragState.startClientY,
-        state.dragState.fragment.duration,
-        threshold,
-        beatWidth,
-      );
-      if (focusBeat === null) return;
-      state.dragState.loupeFocusBeat = focusBeat;
-    } else {
-      const pan = computeTimelinePanScroll(
-        state.dragState.originalScrollX,
-        state.dragState.originalScrollY,
-        state.dragState.startClientX,
-        state.dragState.startClientY,
-        e.clientX,
-        e.clientY,
-        threshold,
-      );
-      if (!pan) return;
-      state.fragmentScrollX = pan.x;
-      state.fragmentScrollY = pan.y;
-      markUserViewActivity();
-    }
+    const pan = computeTimelinePanScroll(
+      state.dragState.originalScrollX,
+      state.dragState.originalScrollY,
+      state.dragState.startClientX,
+      state.dragState.startClientY,
+      e.clientX,
+      e.clientY,
+      threshold,
+    );
+    if (!pan) return;
+    state.fragmentScrollX = pan.x;
+    state.fragmentScrollY = pan.y;
+    markUserViewActivity();
     state.dragState.panStarted = true;
     _suppressPanContextMenu = true;
-    if (state.dragState.panMode === 'loupe') _startPanEdgeScroll();
+    _startPanEdgeScroll();
   } else if (state.dragState.type === 'move-accompaniment') {
     const newStart = Math.max(0, state.dragState.originalStart + dx);
     pendingUpdate = { accompanimentStartTime: Math.round(newStart * 4) / 4 };
@@ -777,17 +711,6 @@ dom.fragmentCanvas.addEventListener('mousemove', (e) => {
   // Coalesce high-frequency mousemove events. Applying track updates only once
   // per animation frame keeps long-fragment drags responsive and avoids IPC spam.
   if (pendingUpdate) state.dragState.pendingUpdate = pendingUpdate;
-  _updateFragmentLoupe(e);
-
-  // Loupe-only right-drag pan mutates nothing the main timeline renders from
-  // (loupeFocusBeat only; scrollX/scrollY untouched) — the loupe redraws itself
-  // on its own rAF via _showFragmentLoupe, so a full main-canvas repaint here
-  // would be 60 full redraws per second for a 360x188 overlay. Gate it: skip
-  // the main render while a loupe pan is in flight with no track update pending.
-  const loupePanOnly = state.dragState?.type === 'pan'
-    && state.dragState.panMode === 'loupe'
-    && !state.dragState.pendingUpdate;
-  if (loupePanOnly) return;
 
   if (!state.renderPending) {
     state.renderPending = true;
@@ -821,7 +744,6 @@ dom.fragmentCanvas.addEventListener('mousemove', (e) => {
 });
 
 dom.fragmentCanvas.addEventListener('mouseup', (e) => {
-  hideTimelineLoupe();
   _stopPanEdgeScroll();
   dom.fragmentCanvas.style.cursor = 'default';
   if (e.button === 2 && state.dragState?.type === 'pan') {
@@ -874,13 +796,12 @@ dom.fragmentCanvas.addEventListener('mouseup', (e) => {
   finishDrag();
 });
 dom.fragmentCanvas.addEventListener('mouseleave', () => {
-  // 丢弃尚未执行的悬停刷新，避免鼠标已离开后又被 rAF 重新弹出放大镜。
+  // 丢弃尚未执行的悬停刷新，避免鼠标已离开后又被 rAF 处理一次过期坐标。
   if (_hoverRaf) {
     cancelAnimationFrame(_hoverRaf);
     _hoverRaf = 0;
   }
   _hoverPending = null;
-  hideTimelineLoupe();
   _stopPanEdgeScroll();
   dom.fragmentCanvas.style.cursor = 'default';
   if (state.dragState?.type === 'move-accompaniment') {
@@ -898,7 +819,6 @@ dom.fragmentCanvas.addEventListener('mouseleave', () => {
 window.addEventListener('mouseup', (e) => {
   _stopPanEdgeScroll();
   if (e.button !== 2 || state.dragState?.type !== 'pan') return;
-  hideTimelineLoupe();
   dom.fragmentCanvas.style.cursor = 'default';
   _clickStartPos = null;
   finishDrag();
@@ -906,7 +826,6 @@ window.addEventListener('mouseup', (e) => {
 });
 
 function _cancelPanOnFocusLoss() {
-  hideTimelineLoupe();
   _stopPanEdgeScroll();
   if (state.dragState?.type !== 'pan') return;
   dom.fragmentCanvas.style.cursor = 'default';
@@ -919,7 +838,6 @@ window.addEventListener('blur', _cancelPanOnFocusLoss);
 window.addEventListener('pointercancel', _cancelPanOnFocusLoss);
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
-    hideTimelineLoupe();
     _stopPanEdgeScroll();
   }
 });
@@ -1024,7 +942,6 @@ function _processPendingWheel() {
   _wheelAcc.has = false;
 
   if (target === dom.fragmentContainer) {
-    hideTimelineLoupe();
     if (zoom) {
       const containerRect = _getFragmentContainerRect();
       const mouseXInContainer = clientX - containerRect.left;
