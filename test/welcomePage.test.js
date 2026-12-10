@@ -30,6 +30,7 @@ let en, zh;
 let saved;      // electronAPI.saveFile 捕获到的 { filePath, data }
 let openCalls;  // showSaveDialog / showOpenDialog 的调用记录
 let recentsCalls;
+let readCalls;  // electronAPI.readFile 的调用记录（issue #48 双击只应读一次）
 
 /** 真·骨架：直接取 src/index.html 里欢迎页那一段，避免测试与实现两张皮。 */
 function welcomeHtml() {
@@ -73,6 +74,7 @@ function installApi(items = []) {
   recentsCalls = { list: 0, record: [], remove: [] };
   saved = null;
   openCalls = { save: [], open: [] };
+  readCalls = [];
   window.electronAPI = {
     setDirty() {},
     getAppVersion: async () => '2.0.2',
@@ -93,9 +95,12 @@ function installApi(items = []) {
       return { canceled: true };
     },
     saveFile: async (filePath, data) => { saved = { filePath, data }; return { success: true }; },
-    readFile: async () => JSON.stringify({
-      version: '1.3.0', project: { bpm: 88, timeSignature: [4, 4] }, singers: [], fragments: [],
-    }),
+    readFile: async () => {
+      readCalls.push(1);
+      return JSON.stringify({
+        version: '1.3.0', project: { bpm: 88, timeSignature: [4, 4] }, singers: [], fragments: [],
+      });
+    },
     fileExists: async () => true,
     authorizePath: async () => ({ success: true }),
   };
@@ -260,6 +265,52 @@ describe('欢迎页 — 行为', () => {
     rows()[0].dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     await new Promise((r) => setTimeout(r, 0));
     expect(state.currentProjectFilePath).to.equal('/tmp/music/第一首.sxsproj');
+  });
+
+  it('双击最近工程只加载一次（issue #48）', async () => {
+    await new Promise((r) => setTimeout(r, 0));
+    const row = rows()[0];
+    row.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+    row.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 0));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(readCalls).to.have.length(1);
+  });
+
+  it('并发打开同一路径合并为一次加载（issue #48）', async () => {
+    const filePath = '/tmp/music/第一首.sxsproj';
+    const [a, b] = await Promise.all([
+      projectManager.loadProject(filePath),
+      projectManager.loadProject(filePath),
+    ]);
+    expect(a.loaded).to.equal(true);
+    expect(b.loaded).to.equal(true);
+    expect(readCalls).to.have.length(1);
+  });
+
+  it('工程文件里的重复轨道/分片 ID 在加载时去重（issue #48）', async () => {
+    window.electronAPI.readFile = async () => {
+      readCalls.push(1);
+      return JSON.stringify({
+        version: '1.3.0',
+        project: { bpm: 88, timeSignature: [4, 4] },
+        singers: [
+          { id: 'dup', trackName: 'First' },
+          { id: 'dup', trackName: 'Duplicate' },
+          { id: 'keep', trackName: 'Keep' },
+        ],
+        fragments: [
+          { id: 'f-dup', singerId: 'dup' },
+          { id: 'f-dup', singerId: 'dup' },
+          { id: 'f-keep', singerId: 'keep' },
+        ],
+      });
+    };
+    const res = await projectManager.loadProject('/tmp/music/duplicate.sxsproj');
+    expect(res.loaded).to.equal(true);
+    expect(trackManager.getSingers().map((s) => s.id)).to.deep.equal(['dup', 'keep']);
+    expect(trackManager.getSinger('dup').trackName).to.equal('First');
+    expect(trackManager.getFragments().map((f) => f.id)).to.deep.equal(['f-dup', 'f-keep']);
   });
 
   it('「新建工程」写出一份空的 .sxsproj 并把它当当前工程', async () => {

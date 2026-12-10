@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const https = require('node:https');
 const http = require('node:http');
 const os = require('node:os');
+const { Readable } = require('node:stream');
 const { pipeline } = require('node:stream/promises');
 const { execFile } = require('node:child_process');
 const { URL } = require('node:url');
@@ -102,9 +103,9 @@ const MODEL_FILE_MANIFEST = [
   { filePath: 'cond_emb.onnx.data', required: true },
   { filePath: 'diff_step_dml.onnx', required: true },
   { filePath: 'vocoder_dml.onnx', required: true },
-  // fp16 的 vocoder 是 W16A32：graph 与权重分离，下载器按 <file>.onnx.data 找伴生文件。
-  // 其它精度（fp32 自包含、v3 及更早的 fp16）远端没有该文件时，会由
-  // filterMissingByRemote 的阶段 1 自动过滤掉。
+  // fp16 v4 的 vocoder 是 W16A32：graph 与权重分离，下载器按 <file>.onnx.data 找伴生文件。
+  // fp32/int8 是自包含单文件，由 getManifestForPrecision 剔除该条目；
+  // v3 及更早的 fp16 若远端没有该文件，会由 filterMissingByRemote 的阶段 1 过滤掉。
   { filePath: 'vocoder_dml.onnx.data', required: true },
   { filePath: 'sifigan_vocoder_dml_fp16.onnx', required: false, size: 0.3 * 1024 * 1024, group: 'sifigan-vocoder' },
   { filePath: 'sifigan_vocoder_dml_fp16.onnx.data', required: false, size: 22.7 * 1024 * 1024, group: 'sifigan-vocoder' },
@@ -229,14 +230,30 @@ const PRECISION_SUBDIR_MAP = {
   'int8-npu': path.join('int8', 'optimized_npu'),
 };
 
-// int8-npu 模型已将外部数据自包含到 .onnx 文件中，无需下载 .onnx.data 文件
+// 这些精度的全部模型都把外部数据自包含到 .onnx 中（int8-npu 当前没有 .data）。
 const PRECISION_NO_EXTERNAL_DATA = new Set(['int8-npu']);
 
+// vocoder 外部数据的精度差异（issue #44）：
+//   · fp16 v4：vocoder_dml.onnx 是 graph，权重在同名 .onnx.data 里；
+//   · fp32 v2：vocoder_dml.onnx 是 1,053,635,812 字节的自包含单文件，远端没有 .data；
+//   · int8 v2：vocoder_dml.onnx 同样是自包含单文件，远端没有 .data。
+// 本地校验若仍按基础清单要求 .data，会永远报 "Missing ... vocoder_dml.onnx.data"，
+// 下载器按远端清单过滤掉它后，下一次启动又报缺失，形成下载死循环。
+// 基础清单保留该条目给 fp16；这里按精度把不适用的条目剔除。
+const PRECISION_NO_VOCODER_EXTERNAL_DATA = new Set(['fp32', 'int8']);
+
+// 注意：这里的精度过滤只用于离线/远端不可用时的兜底。在线检查与下载
+// （checkMissingFilesAsync / filterMissingByRemote）始终以 ModelScope
+// 实际文件列表为准：远端有就下，没有就不要求。
 function getManifestForPrecision(precision) {
+  let manifest = MODEL_FILE_MANIFEST;
   if (PRECISION_NO_EXTERNAL_DATA.has(precision)) {
-    return MODEL_FILE_MANIFEST.filter(f => !f.filePath.endsWith('.onnx.data'));
+    manifest = manifest.filter(f => !f.filePath.endsWith('.onnx.data'));
   }
-  return MODEL_FILE_MANIFEST;
+  if (PRECISION_NO_VOCODER_EXTERNAL_DATA.has(precision)) {
+    manifest = manifest.filter(f => f.filePath !== 'vocoder_dml.onnx.data');
+  }
+  return manifest;
 }
 
 function isSvsModelFile(filePath) {
@@ -329,9 +346,17 @@ function getFileDownloadUrl(filePath, precision, revision) {
  * @param {string} revision tag 名（如 'v1'）
  * @returns {Promise<Set<string>|null>} 文件路径集合，null 表示无法确定
  */
+// 远程文件列表缓存：一次启动流程里 checkMissingFilesAsync 与下载前过滤会
+// 各查一次同一个 tag，缓存后只发一轮请求。失败结果不缓存，下次仍可重试。
+const REMOTE_FILE_LIST_TTL_MS = 5 * 60 * 1000;
+const _remoteFileListCache = new Map();
+
 async function listModelFiles(modelId, revision) {
   if (!modelId || !revision) return null;
   const fetch = async (rev) => {
+    const cacheKey = `${modelId}|${rev}`;
+    const cached = _remoteFileListCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) return cached.files;
     // Recursive=true is required so subdirectory files (preprocess/*.onnx,
     // basic_pitch_model/*) are included. Without it ModelScope only returns
     // root-level blobs, causing required manifest files in subdirectories
@@ -345,6 +370,10 @@ async function listModelFiles(modelId, revision) {
           set.add(f.Path);
         }
       }
+      _remoteFileListCache.set(cacheKey, {
+        files: set,
+        expiresAt: Date.now() + REMOTE_FILE_LIST_TTL_MS,
+      });
       return set;
     }
     return null;
@@ -386,10 +415,13 @@ async function listModelFiles(modelId, revision) {
  * @param {string} modelDir     模型根目录（用于检查本地 data 文件是否存在）
  * @param {string} precision    当前精度
  * @param {string} revision     ModelScope tag
- * @returns {Promise<Array>}    调整后的缺失文件数组
+ * @returns {Promise<{files: Array, remoteAvailable: boolean}>}
+ *          调整后的缺失文件数组，以及远程列表是否至少有一个仓库可用。
  */
-async function filterMissingByRemote(missingFiles, modelDir, precision, revision) {
-  if (!missingFiles || missingFiles.length === 0) return missingFiles;
+async function filterMissingByRemoteDetailed(missingFiles, modelDir, precision, revision) {
+  if (!missingFiles || missingFiles.length === 0) {
+    return { files: missingFiles || [], remoteAvailable: true };
+  }
 
   // 主 SVS 模型仓库（precision 对应）与 preprocess/basic_pitch 仓库（int8）可能不同，
   // 分别查询。int8-npu 的 preprocess/basic_pitch 走 int8 仓库（getFileDownloadUrl 逻辑）。
@@ -408,7 +440,7 @@ async function filterMissingByRemote(missingFiles, modelDir, precision, revision
   // 两个列表都拿不到 → 回退到原清单
   if (!svsSet && !auxSet) {
     console.warn('[ModelManager] Remote file list unavailable for both SVS and aux repos, falling back to local manifest as-is');
-    return missingFiles;
+    return { files: missingFiles, remoteAvailable: false };
   }
 
   // 阶段 1：过滤掉远程不存在的文件
@@ -470,7 +502,18 @@ async function filterMissingByRemote(missingFiles, modelDir, precision, revision
   if (added.length > 0) {
     console.log(`[ModelManager] Remote check: added ${added.length} external data file(s) for bundled download:`, added.map(f => f.filePath));
   }
-  return filtered.concat(added);
+  // 只有"所有涉及到的仓库列表都拿到了"才算完整远程结果。缺少任何一个仓库
+  // 的列表时，该仓库下的文件会按原清单保留，不能据此断言远端已无该文件。
+  const remoteComplete = (!hasSvsFiles || !!svsSet) && (!hasAuxFiles || !!auxSet);
+  return { files: filtered.concat(added), remoteAvailable: remoteComplete };
+}
+
+/**
+ * 包装 filterMissingByRemoteDetailed，保持原有调用方拿数组的行为。
+ */
+async function filterMissingByRemote(missingFiles, modelDir, precision, revision) {
+  const { files } = await filterMissingByRemoteDetailed(missingFiles, modelDir, precision, revision);
+  return files;
 }
 
 /**
@@ -1149,10 +1192,9 @@ function saveFcpeVersion(modelDir, revision) {
   }
 }
 
-function checkMissingFiles(modelDir, precision) {
+function _scanMissingFiles(modelDir, precision, manifest) {
   const missing = [];
   const existing = [];
-  const manifest = getManifestForPrecision(precision);
 
   for (const file of manifest) {
     if (!file.required) continue;
@@ -1180,6 +1222,10 @@ function checkMissingFiles(modelDir, precision) {
   }
 
   return { missing, existing };
+}
+
+function checkMissingFiles(modelDir, precision) {
+  return _scanMissingFiles(modelDir, precision, getManifestForPrecision(precision));
 }
 
 /**
@@ -1218,35 +1264,38 @@ function checkMissingJpFiles(modelDir, precision) {
   return { missing, existing };
 }
 
-async function checkMissingFilesAsync(modelDir, precision) {
-  const manifest = getManifestForPrecision(precision);
-  const requiredFiles = manifest.filter(f => f.required);
-  const results = await Promise.all(requiredFiles.map(async (file) => {
-    const fullPath = getLocalFilePath(modelDir, file.filePath, precision);
-    try {
-      const stats = await fs.promises.stat(fullPath);
-      if (stats.size > 0) {
-        return { type: 'existing', file, localSize: stats.size };
-      }
-    } catch (_) {}
-    let downloadedBytes = 0;
-    try {
-      const tempStats = await fs.promises.stat(fullPath + TEMP_SUFFIX);
-      downloadedBytes = tempStats.size;
-    } catch (_) {}
-    return { type: 'missing', file, downloadedBytes };
-  }));
+/**
+ * 缺失文件检查（远程优先，issue #44）。
+ *
+ * 静态清单只是"期望文件"的候选集：不同精度、不同 ModelScope tag 下
+ * vocoder 等模型可能是自包含单文件，也可能拆成 .onnx + .onnx.data。
+ * 因此只要知道已安装 tag，就以远端文件列表为准取交集：
+ *   · 远端有、本地缺 → 报告缺失并下载；
+ *   · 远端没有 → 不再要求，避免"下载 → 仍缺 → 再下载"的死循环。
+ * 远端不可用时退回静态清单，保持离线可用。
+ *
+ * @param {string} modelDir
+ * @param {string} precision
+ * @param {string|null} [revisionOverride] 下载窗口已选定的 tag（更新流程用）；
+ *        缺省读取本地 version.json 的 revision。
+ */
+async function checkMissingFilesAsync(modelDir, precision, revisionOverride = null) {
+  // 用完整清单做候选（不预先按精度剔除 .data），交给远端决定哪些真实存在。
+  const full = _scanMissingFiles(modelDir, precision, MODEL_FILE_MANIFEST);
+  if (full.missing.length === 0) return full;
 
-  const missing = [];
-  const existing = [];
-  for (const r of results) {
-    if (r.type === 'existing') {
-      existing.push({ ...r.file, localSize: r.localSize });
-    } else {
-      missing.push({ ...r.file, downloadedBytes: r.downloadedBytes });
-    }
-  }
-  return { missing, existing };
+  // 静态清单只用于"拿不到远端 / 不知道 tag"时的离线兜底。
+  const fallback = checkMissingFiles(modelDir, precision);
+  const revision = revisionOverride || getLocalModelRevision(modelDir, precision);
+  // 没有已安装版本（全新安装）或旧版 master 安装：无法确定对应远端结构，
+  // 交给下载窗口按用户选择的 tag 再做远程过滤。
+  if (!revision || revision === 'master') return fallback;
+
+  const { files, remoteAvailable } = await filterMissingByRemoteDetailed(
+    full.missing, modelDir, precision, revision,
+  );
+  if (!remoteAvailable) return fallback;
+  return { missing: files, existing: full.existing };
 }
 
 function deleteModelFiles(modelDir, precision) {
@@ -1769,24 +1818,26 @@ async function downloadChunk(url, destPath, chunkIndex, start, end, options = {}
  * 合并所有分片到目标文件（流式合并，内存友好）
  */
 async function mergeChunks(destPath, numChunks) {
-  const finalStream = fs.createWriteStream(destPath, { flags: 'w' });
-
-  try {
+  // 不能对同一个 finalStream 反复调用 pipeline(..., { end: false })：
+  // 每轮都会再挂一组 error/close/finish/end 监听器，16 个分片就会触发
+  // MaxListenersExceededWarning（issue #45 的日志）。
+  // 这里只建立一条 pipeline：async generator 依次读取每个分片，Readable.from
+  // 负责背压，pipeline 负责错误传播与清理，监听器不会按分片数量累积。
+  async function* readChunks() {
     for (let i = 0; i < numChunks; i++) {
       const chunkPath = destPath + CHUNK_PART_SUFFIX + i;
       const chunkStream = fs.createReadStream(chunkPath);
-      await pipeline(chunkStream, finalStream, { end: false });
+      for await (const chunk of chunkStream) {
+        yield chunk;
+      }
       try { fs.unlinkSync(chunkPath); } catch (_) {}
     }
-    await new Promise((resolve, reject) => {
-      finalStream.on('finish', resolve);
-      finalStream.on('error', reject);
-      finalStream.end();
-    });
-  } catch (err) {
-    finalStream.destroy();
-    throw err;
   }
+
+  await pipeline(
+    Readable.from(readChunks()),
+    fs.createWriteStream(destPath, { flags: 'w' }),
+  );
 }
 
 /**
@@ -2361,6 +2412,7 @@ module.exports = {
   downloadFileWithResume,
   downloadFileWithRetry,
   downloadFileChunked,
+  mergeChunks,
   checkModelScopeCLIAvailable,
   getFileDownloadUrl,
   getJpFileDownloadUrl,

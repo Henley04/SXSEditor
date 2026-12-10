@@ -52,10 +52,18 @@
             <div class="empty-icon icon icon--warning" data-icon="warning"></div>
             <div class="empty-text" id="error-state-title">Unable to reach the singer market</div>
             <div class="error-detail" id="error-state-detail"></div>
-            <button class="error-retry" id="btn-retry">
-              <span class="icon icon--sm" data-icon="refresh"></span>
-              <span data-i18n="singerMarket.retry">Retry</span>
-            </button>
+            <!-- 市场被墙/断网时的离线出路（issue #43）：用户不是只能卡在这里。 -->
+            <div class="error-hint" data-i18n="singerMarket.offlineHint"></div>
+            <div class="error-actions">
+              <button class="error-retry" id="btn-retry">
+                <span class="icon icon--sm" data-icon="refresh"></span>
+                <span data-i18n="singerMarket.retry">Retry</span>
+              </button>
+              <button class="error-retry" id="btn-open-creator">
+                <span class="icon icon--sm" data-icon="microphone"></span>
+                <span data-i18n="singerMarket.openSingerCreator">Open Singer Creator</span>
+              </button>
+            </div>
           </div>
         </div>
         <div id="loading-state" class="loading-state" style="display:none;">

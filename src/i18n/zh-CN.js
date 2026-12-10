@@ -321,7 +321,7 @@ export default {
     projectFilterAll: '所有支持的格式',
     relocateSingerFile: '重新选定歌手文件',
     fragmentEditorNotImplemented: '分片编辑窗口功能待实现',
-    singerCreatorNotImplemented: '歌手创建页面待实现',
+    singerCreatorUnavailable: '歌手创建窗口不可用，请重启应用后重试',
     synthesizingShort: '合成中',
     audioToMidi: '音频转MIDI',
     audioToMidiTitle: '音频转MIDI',
@@ -1730,6 +1730,9 @@ export default {
     // 列表加载态：先出骨架卡，超过 timeout 再切错误态（见 singerMarket.js）
     listLoading: '正在加载歌手列表…',
     listTimeout: '加载超时，请检查网络后重试',
+    offlineHint: '市场连不上？你可以用「歌手创建器」基于参考音频自制歌手，或在主窗口中用「打开已有歌手文件」导入 .sxssinger。',
+    openSingerCreator: '打开歌手创建器',
+    creatorUnavailable: '歌手创建窗口不可用',
   },
   // 插件管理器窗口（src/pluginManager/）。菜单侧的文案在 src/main/locale.js，
   // 两套字典必须同时有对应键 —— 见 src/i18n/index.js 顶部的 B7 说明。

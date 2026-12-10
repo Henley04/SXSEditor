@@ -107,18 +107,34 @@ export function hideWelcome() {
   if (page) page.hidden = true;
 }
 
+/**
+ * 正在打开的路径（issue #48）。
+ *
+ * 行是普通 click 处理器，双击会派发两次点击。除了 projectManager 里的
+ * 同路径合并外，这一层也直接忽略加载期间的重复点击 —— 用户不该因为一次
+ * 双击看到两次确认框/两次欢迎页收起动画。
+ */
+let _openingPath = null;
+
 /** 点某一行打开对应工程。打不开且文件确实不在了，就把这条历史去掉。 */
 async function openRecent(item) {
-  const res = await loadProject(item.path);
-  if (res && res.loaded) {
-    refreshAll();
-    return;
-  }
-  if (res && res.canceled) return;
-  const exists = await window.electronAPI?.fileExists?.(item.path);
-  if (exists === false) {
-    await removeRecentProject(item.path);
-    await refreshWelcomeRecents();
+  const path = item && item.path;
+  if (!path || _openingPath !== null) return;
+  _openingPath = path;
+  try {
+    const res = await loadProject(path);
+    if (res && res.loaded) {
+      refreshAll();
+      return;
+    }
+    if (res && res.canceled) return;
+    const exists = await window.electronAPI?.fileExists?.(path);
+    if (exists === false) {
+      await removeRecentProject(path);
+      await refreshWelcomeRecents();
+    }
+  } finally {
+    _openingPath = null;
   }
 }
 

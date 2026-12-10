@@ -157,38 +157,44 @@ async function checkAppUpdate(channel) {
   try {
     if (channel === 'nightly') {
       const release = await _fetchGithubJson(`${GITHUB_API_BASE}/releases/tags/nightly`);
+      // nightly 复用同一个 tag：首包的 published_at 永远停在旧时间，之后
+      // 上传的新安装包只会更新 asset.updated_at / release.updated_at。
+      // 用 published_at 比较会让任何新构建都被判成“无更新”（issue #44 的
+      // nightly 更新通道报告，也影响 issue #8 的自动更新）。
+      const nightlyAsset = Array.isArray(release.assets)
+        ? release.assets.find((a) => a && a.name === INSTALLER_ASSET)
+        : null;
+      const nightlyBuildAt =
+        (nightlyAsset && (nightlyAsset.updated_at || nightlyAsset.created_at))
+        || release.updated_at
+        || release.published_at
+        || null;
+      const nightlyBuildMs = nightlyBuildAt ? Date.parse(nightlyBuildAt) : NaN;
       // C40: nightly 的 tag 恒为 'nightly'，若把它当作 skip key，
-      // "跳过本次更新" 之后每次检查都会命中旧 key（或者永远对不上）。
-      // 改用 publishedAt 时间戳（缺失时退回 commit sha）构造每次构建唯一的
-      // skip key；渲染侧本来就是拿 latestVersion 存 skip 值，
-      // 因此这里直接让它承载这个 key。
+      // "跳过本次更新" 之后每次检查都会命中同一个旧 key。
+      // 用本次构建的时间戳（缺失时退回 commit sha）构造每次构建唯一的
+      // skip key；渲染侧本来就拿 latestVersion 存 skip 值。
       const sha = typeof release.target_commitish === 'string' ? release.target_commitish.trim() : '';
-      const publishedKeyMs = release.published_at ? Date.parse(release.published_at) : NaN;
-      // publishedAt 每次 nightly 构建都不同，是首选 skip key；
-      // target_commitish 可能只是分支名（如 'main'），只有形如 sha 时才用它。
-      if (!isNaN(publishedKeyMs)) {
-        latestVersion = `nightly-${publishedKeyMs}`;
+      if (!isNaN(nightlyBuildMs)) {
+        latestVersion = `nightly-${nightlyBuildMs}`;
       } else if (/^[0-9a-f]{7,40}$/i.test(sha)) {
         latestVersion = `nightly-${sha.slice(0, 12)}`;
       } else {
         latestVersion = 'nightly';
       }
-      publishedAt = release.published_at || null;
+      publishedAt = nightlyBuildAt;
       releaseUrl = release.html_url || null;
       downloadUrl = `https://github.com/${GITHUB_REPO}/releases/download/nightly/${INSTALLER_ASSET}`;
       releaseNotesHtml = release.body_html || release.body || null;
       // W26: Validate buildTimestamp before comparing. If it is undefined or
-      // non-finite, `undefined + 60000 = NaN` and `publishedMs > NaN` is always
+      // non-finite, `undefined + 60000 = NaN` and the comparison is always
       // false, silently suppressing nightly update prompts. Bail out explicitly
       // so the invalid case is intentional rather than accidental NaN arithmetic.
       // build-info.json 缺失时 _resolveBuildTimestamp 会退回 package.json 的
       // mtime；连它都拿不到就显式跳过，不做时间比较。
       const buildTimestamp = _resolveBuildTimestamp(buildInfo);
-      if (buildTimestamp !== null && publishedAt) {
-        const publishedMs = Date.parse(publishedAt);
-        if (!isNaN(publishedMs)) {
-          updateAvailable = publishedMs > buildTimestamp + NIGHTLY_TOLERANCE_MS;
-        }
+      if (buildTimestamp !== null && !isNaN(nightlyBuildMs)) {
+        updateAvailable = nightlyBuildMs > buildTimestamp + NIGHTLY_TOLERANCE_MS;
       }
     } else {
       // release channel (default)
