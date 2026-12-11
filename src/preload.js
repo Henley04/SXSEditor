@@ -108,6 +108,8 @@ const _fullElectronAPI = {
   readFileBuffer: (filePath) => ipcRenderer.invoke(IPC_CHANNELS.FILE_READ_BUFFER, filePath),
   fileExists: (filePath) => ipcRenderer.invoke(IPC_CHANNELS.FILE_EXISTS, filePath),
   authorizePath: (filePath) => ipcRenderer.invoke(IPC_CHANNELS.FILE_AUTHORIZE, filePath),
+  // 打开工程成功后清掉它旁边的 .bak / .tmp-* 残留（只删不读，能力按窗口裁剪）
+  cleanupWriteArtifacts: (filePath) => ipcRenderer.invoke(IPC_CHANNELS.FILE_CLEANUP_ARTIFACTS, filePath),
   openFragmentEditor: (data) => ipcRenderer.invoke(IPC_CHANNELS.OPEN_FRAGMENT_EDITOR, data),
   saveFragmentData: (fragmentId, data) => ipcRenderer.invoke(IPC_CHANNELS.SAVE_FRAGMENT_DATA, fragmentId, data),
   saveFragmentDataSync: (fragmentId, data) => ipcRenderer.invoke(IPC_CHANNELS.SAVE_FRAGMENT_DATA_SYNC, fragmentId, data),

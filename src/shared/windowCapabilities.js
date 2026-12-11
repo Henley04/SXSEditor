@@ -81,6 +81,9 @@ function windowIdFromPath(pathname) {
 // 能力路径（支持一层嵌套，如 pluginAPI.synthesize）→ 允许使用它的窗口
 const HIGH_RISK_METHOD_WINDOWS = Object.freeze([
   { path: ['saveFile'], windows: ['index', 'fragmenteditor', 'singercreator', 'audiopreprocess', 'settings', 'singermarket'] },
+  // 删除写盘残留（.bak / .tmp-*）只在打开工程的主窗口发生：这是个删文件的能力，
+  // 没有"打开工程"这件事的窗口拿不到。
+  { path: ['cleanupWriteArtifacts'], windows: ['index'] },
   { path: ['saveSettings'], windows: ['index', 'settings'] },
   { path: ['openExternal'], windows: ['index', 'settings', 'updatenotification', 'singermarket'] },
   { path: ['showItemInFolder'], windows: ['index', 'settings', 'singermarket'] },
