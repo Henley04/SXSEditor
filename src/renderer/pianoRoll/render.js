@@ -18,6 +18,7 @@ import { t } from '../../i18n/index.js';
 import { getCanvasColors } from '../../themes/canvasTheme.js';
 import { computeLuminanceCached } from '../../themes/colorUtils.js';
 import { beatsPerMeasureOf, measureNumberAt } from '../../shared/timeSignature.js';
+import { NOTE_TIME_EPS } from '../../shared/activeNotes.js';
 import { midiToNoteName } from '../../utils/midiUtils.js';
 import { notesInRange } from '../../fragmentEditor/notesIndex.js';
 import { PR_LAYOUT, pr, getNotesIndexFor } from './state.js';
@@ -266,7 +267,11 @@ export function renderPianoRollCanvas(fragment) {
     if (x + w < contentX || x > contentX + contentW || y + h < contentY || y > contentY + contentH) continue;
 
     const selected = pr.selected.has(note.id);
-    const outOfBounds = note.start < -1e-6 || note.start + note.duration > fragment.duration + 1e-6;
+    // 右边界与重叠判定共用容差（float32 落盘后 end 会比分片末多出 1e-5 拍，
+    // 用 1e-6 会把完全合法的音符画成"越界"半透明）；负起点是真正的非法值，
+    // 不跟着放宽，否则 -0.5ms 的脏数据也会被当成合法而不再提示。
+    const outOfBounds = note.start < -1e-6
+      || note.start + note.duration > fragment.duration + NOTE_TIME_EPS;
     ctx.globalAlpha = outOfBounds ? 0.45 : 1;
 
     ctx.fillStyle = fillColor;

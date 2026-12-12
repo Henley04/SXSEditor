@@ -12,6 +12,8 @@
  *   · 音高 0..127，127 在最上方。
  */
 
+import { NOTE_TIME_EPS } from '../../shared/activeNotes.js';
+
 /** 最小时长：十六分音符。与 editor 一致，防止拖出零长度音符。 */
 export const MIN_NOTE_DURATION = 1 / 16;
 
@@ -55,7 +57,9 @@ export function quantizeNotes(notes, ids, grid) {
     if (ids && !ids.has(note.id)) continue;
     const next = snapBeat(note.start, grid);
     if (next < 0) continue;
-    if (Math.abs(next - note.start) > 1e-9) updates.push({ id: note.id, start: next });
+    // 与重叠判定同一容差：float32 化的 start 与网格目标差 1e-7 级时，
+    // 不该产生"其实没动"的撤销记录与脏标记。
+    if (Math.abs(next - note.start) > NOTE_TIME_EPS) updates.push({ id: note.id, start: next });
   }
   return { updates, changed: updates.length > 0 };
 }

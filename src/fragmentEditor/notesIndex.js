@@ -13,7 +13,15 @@
  * we mutate it explicitly and return it. No hidden module-level state.
  */
 
+import { NOTE_TIME_EPS, overlapEpsFor } from '../shared/activeNotes.js';
+
+// 精确比较容差：只用于排序 / 查询 / 命中测试（这些地方不该扩大边界，
+// 否则会漏掉或误选边界上的音符）。
 const EPS = 1e-9;
+// 重叠判定容差：吸收 float32 拍位置落盘带来的 1e-5 拍级"假重叠"，
+// 见 shared/activeNotes.js 的 NOTE_TIME_EPS 注释。单次判定还要按区间宽度
+// 收缩，用 overlapEpsFor()。
+const OVERLAP_EPS = NOTE_TIME_EPS;
 
 /**
  * Compare two notes by (start asc, duration desc).
@@ -41,6 +49,10 @@ export function createNotesIndex(notes) {
     sorted: false,
     pitchIndex: null,
     pitchIndexVersion: -1,
+    // 每个 pitch 内"前缀最大 end"（与 pitchIndex 的 arr 同下标）。ends 并不
+    // 随 start 单调（长音在前、短音在后的情形），反向扫描只看当前音符的 end
+    // 会提前停止并漏掉更早的长音；用前缀最大值可安全 break。
+    pitchMaxEnd: null,
     // Max note duration seen in the array. Refreshed on every sort. Used as
     // a lower-bound safety window for findAdjacentBoundary so we can binary
     // search the start index instead of scanning from 0.
@@ -67,6 +79,7 @@ export function markDirty(idx) {
   idx.sorted = false;
   idx.pitchIndex = null;
   idx.pitchIndexVersion = -1;
+  idx.pitchMaxEnd = null;
   idx.maxDuration = 0;
   idx.maxDurationVersion = -1;
   idx.version++;
@@ -111,19 +124,33 @@ export function ensureSorted(idx, externalVersion) {
   idx.notesLength = idx.notes.length;
   idx.pitchIndex = null;
   idx.pitchIndexVersion = -1;
+  idx.pitchMaxEnd = null;
   idx.maxDuration = 0;
   idx.maxDurationVersion = -1;
   idx.version++;
   _ensureMaxDuration(idx);
 }
 
-/** Mark the index unsorted if the array is no longer ordered. */
+/**
+ * Mark the index unsorted if the array is no longer ordered.
+ *
+ * 同时看守"就地改了 duration、顺序没变"：pitchMaxEnd 是从 duration 派生的
+ * 前缀最大 end 缓存，duration 只在变大时会让缓存偏小，从而让反向扫描提前
+ * break、漏掉真实重叠。maxDuration 是同一批数据的最大值，比对它就能发现
+ * 这种绕过 markDirty 的改动（变小只会让缓存偏大，多扫几个候选，安全）。
+ */
 function _verifySorted(idx) {
-  for (let i = 1; i < idx.notes.length; i++) {
-    if (compareNotes(idx.notes[i - 1], idx.notes[i]) > 0) {
+  let maxDuration = 0;
+  for (let i = 0; i < idx.notes.length; i++) {
+    const note = idx.notes[i];
+    if (note.duration > maxDuration) maxDuration = note.duration;
+    if (i > 0 && compareNotes(idx.notes[i - 1], note) > 0) {
       idx.sorted = false;
       return;
     }
+  }
+  if (idx.maxDurationVersion === idx.version && Math.abs(maxDuration - idx.maxDuration) > EPS) {
+    idx.sorted = false;
   }
 }
 
@@ -157,7 +184,21 @@ function _ensurePitchIndex(idx) {
     // notes is already sorted by start, so push preserves order per pitch
     arr.push(i);
   }
+  // 与 pitchIndex 同步构建每个 pitch 的前缀最大 end。
+  const maxEndMap = new Map();
+  for (const [pitch, arr] of map) {
+    const maxEnds = new Float64Array(arr.length);
+    let running = -Infinity;
+    for (let k = 0; k < arr.length; k++) {
+      const note = idx.notes[arr[k]];
+      const end = note.start + note.duration;
+      if (end > running) running = end;
+      maxEnds[k] = running;
+    }
+    maxEndMap.set(pitch, maxEnds);
+  }
   idx.pitchIndex = map;
+  idx.pitchMaxEnd = maxEndMap;
   idx.pitchIndexVersion = idx.version;
 }
 
@@ -240,8 +281,11 @@ export function hasOverlapAtPitch(idx, excludeIds, pitch, tStart, tEnd) {
   _ensurePitchIndex(idx);
   const arr = idx.pitchIndex.get(pitch);
   if (!arr || arr.length === 0) return false;
+  const maxEnds = idx.pitchMaxEnd ? idx.pitchMaxEnd.get(pitch) : null;
   const notes = idx.notes;
-  // Binary search for last index in arr whose note.start < tEnd.
+  // 上界用精确 EPS（不是容差）：候选集必须完整覆盖 [.., tEnd) 的所有音符，
+  // 否则起始位置落在窗口最后 1e-3 拍内的音符会整个漏检，让"新音符塞进已有
+  // 音符"成为可能。容差只在**判定**处生效。
   let lo = 0;
   let hi = arr.length;
   while (lo < hi) {
@@ -251,19 +295,19 @@ export function hasOverlapAtPitch(idx, excludeIds, pitch, tStart, tEnd) {
     if (n.start < tEnd - EPS) lo = mid + 1;
     else hi = mid;
   }
-  // Scan backwards from lo-1 while note.start >= tStart - safety. Since all
-  // candidates whose start < tEnd are at indices < lo, and we only care about
-  // those whose end > tStart, scan backwards until start < tStart AND the
-  // note definitely can't reach tStart (start + duration <= tStart). With
-  // bounded durations this is O(log n + k) where k is the count of notes
-  // starting in [tStart - maxDur, tEnd).
+  // 反向扫描候选。ends 不随 start 单调（长音在前、短音在后），所以用前缀
+  // 最大 end 判断能否停止：maxEnds[i] 是 0..i 内最晚的结束时间，它都到不了
+  // tStart，更早的候选自然也不行。
   for (let i = lo - 1; i >= 0; i--) {
+    if (maxEnds && maxEnds[i] <= tStart + EPS) break;
     const n = notes[arr[i]];
     if (!n) continue; // defensive: stale index
-    if (n.start < tStart - EPS && n.start + n.duration <= tStart + EPS) break;
     if (excludeIds && excludeIds.has(n.id)) continue;
     const nEnd = n.start + n.duration;
-    if (nEnd > tStart + EPS && n.start < tEnd - EPS) return true;
+    // 容差按"较窄的一侧"收缩：固定 1e-3 会把宽度小于它的查询窗口整体吞掉
+    // （亚毫秒音符 / MIDI 高 ppq 导入），导致"新音符能整颗塞进已有音符"。
+    const eps = overlapEpsFor(tEnd - tStart, n.duration);
+    if (nEnd > tStart + eps && n.start < tEnd - eps) return true;
   }
   return false;
 }
@@ -290,12 +334,14 @@ export function clampPosition(idx, excludeId, pitch, start, duration) {
 
   let cur = start;
   const notes = idx.notes;
+  const maxEnds = idx.pitchMaxEnd ? idx.pitchMaxEnd.get(pitch) : null;
   // Multi-pass: each pass scans all candidates once and resolves the first
   // conflict by adjusting cur. Continue until a pass produces no change.
   for (let iter = 0; iter < 16; iter++) {
     const tEnd = cur + duration;
     // Find candidates: notes at this pitch whose start < tEnd (so could
-    // overlap). Binary search for last such index in arr.
+    // overlap). Binary search for last such index in arr. 上界保持精确 EPS，
+    // 容差只在判定处生效（否则窄窗口的候选会被整段排除）。
     let lo = 0;
     let hi = arr.length;
     while (lo < hi) {
@@ -306,20 +352,24 @@ export function clampPosition(idx, excludeId, pitch, start, duration) {
       else hi = mid;
     }
     let changed = false;
-    // Walk backwards from lo-1 while notes still potentially overlap cur
-    // (i.e., their end > cur).
+    // Walk backwards from lo-1 while notes still potentially overlap cur.
+    // 用前缀最大 end 判断能否停止：ends 不随 start 单调，只看当前音符会在
+    // 遇到"长音在前、短音在后"时提前 break，漏掉更早的长音。
     for (let i = lo - 1; i >= 0; i--) {
+      if (maxEnds && maxEnds[i] <= cur + EPS) break; // safely before cur
       const n = notes[arr[i]];
       if (!n) continue; // defensive: stale index
-      if (n.start + n.duration <= cur + EPS) break; // safely before cur
       if (n.id === excludeId) continue;
       const nEnd = n.start + n.duration;
-      if (nEnd > cur + EPS && n.start < tEnd - EPS) {
+      const eps = overlapEpsFor(duration, n.duration);
+      if (nEnd > cur + eps && n.start < tEnd - eps) {
         // Overlap. Decide direction based on cur (not original start) so
         // multi-pass iterations stay consistent and converge.
-        if (cur >= n.start - EPS) {
+        if (cur >= n.start - eps) {
           // cur is inside [n.start, nEnd) → push right.
           const newCur = nEnd;
+          // 收敛判定用精确 EPS：容差内的一小步也是真实位移，若按 1e-3 判成
+          // "没变化"，会直接跳出多轮循环并留下与更早长音符的真实重叠。
           if (Math.abs(newCur - cur) < EPS) { changed = false; break; }
           cur = newCur;
         } else {
@@ -345,6 +395,13 @@ export function clampPosition(idx, excludeId, pitch, start, duration) {
  * active; the shorter is inactive.
  *
  * O(n) after sort.
+ *
+ * 容差说明：本实现只看 start（`n.start < activeEnd - NOTE_TIME_EPS`），固定
+ * 1e-3 且不随区间宽度收缩；shared/activeNotes.js 的原始顺序版用
+ * overlapEpsFor()，两侧都超容差才算重叠。因此两者的分歧条件是
+ * `min(duration, 前区间宽度) < 2 × NOTE_TIME_EPS`，而不只是 duration ≤ 容差。
+ * 生产代码里只有 shared 版被用到（canvasRenderer / audioPlayback / MCP），
+ * 本函数仅供索引自测与排序序语义对照。
  *
  * @param {object} idx
  * @returns {Set<number>} inactive note ids
@@ -381,7 +438,7 @@ export function computeInactiveNoteIds(idx) {
   // start == max end → not strictly less → active. Matches original.
   for (let i = 0; i < notes.length; i++) {
     const n = notes[i];
-    if (n.start < activeEnd - EPS) {
+    if (n.start < activeEnd - OVERLAP_EPS) {
       inactive.add(n.id);
     } else {
       activeEnd = Math.max(activeEnd, n.start + n.duration);
@@ -567,13 +624,15 @@ export function computeMultiDragResult(idx, selectedIds, newPositions) {
     // Two-pointer merge: both arrays sorted by start.
     let i = 0;
     for (const p of proposed) {
-      // Advance i past obstacles that end before p.start.
+      // Advance i past obstacles that end before p.start. 指针推进与候选集
+      // 边界都用精确 EPS（容差会把亚毫秒障碍整段跳过），容差只在判定处生效。
       while (i < obstacles.length && obstacles[i].end <= p.start + EPS) i++;
       // Check obstacles[i] (and possibly subsequent) for overlap with p.
       let j = i;
       while (j < obstacles.length && obstacles[j].start < p.end - EPS) {
         const o = obstacles[j];
-        if (o.end > p.start + EPS && o.start < p.end - EPS) {
+        const eps = overlapEpsFor(p.end - p.start, o.end - o.start);
+        if (o.end > p.start + eps && o.start < p.end - eps) {
           blocked = true;
           break;
         }

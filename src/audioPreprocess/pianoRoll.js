@@ -8,6 +8,7 @@ import { drawWaveformWithPlayhead, getMaxScrollX, getMaxScrollY, updateScrollbar
 import { updateMidiInfo, startInlineEdit, updateInlineInputPosition } from './uiControls.js';
 import { getOptions } from './extractionOptions.js';
 import { beatsPerMeasureOf, isMeasureBoundary, measureNumberAt } from '../shared/timeSignature.js';
+import { overlapEpsFor } from '../shared/activeNotes.js';
 // 播放头画的是"耳朵听到的位置"，不是渲染线程的位置：输出设备缓冲会让声音晚
 // 20–120 ms 才到喇叭，直接用 ctx.currentTime 画，指示器会稳定跑在声音前面。
 import { getAudibleElapsedSec } from '../shared/audioOutputClock.js';
@@ -406,7 +407,10 @@ export function initPianoRoll() {
       for (const note of this.notes) {
         if (note.id === excludeId) continue;
         if (note.pitch !== pitch) continue;
-        if (note.start < end && note.start + note.duration > start) return true;
+        // NOTE_TIME_EPS 吸收 float32 拍位置落盘产生的假重叠（见 shared/activeNotes.js）；
+        // 容差按较窄区间收缩，避免把很短的重叠整体吞掉。
+        const eps = overlapEpsFor(end - start, note.duration);
+        if (note.start < end - eps && note.start + note.duration > start + eps) return true;
       }
       return false;
     },
