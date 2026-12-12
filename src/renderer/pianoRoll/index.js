@@ -163,18 +163,44 @@ export function initPianoRoll() {
 // 布局：时间轴高度与分隔条
 // ---------------------------------------------------------------------------
 
+/** 纵向容器 #workspace：装着上排（歌手栏 + 时间轴）、分隔条与卷帘。 */
+function _layoutRoot() {
+  return pr.dom?.splitter?.parentElement || null;
+}
+
+/**
+ * 上排 #workspace-row：歌手栏与分片时间轴同处这一行。
+ *
+ * 分隔条调的是**这一行**的高度，不是时间轴自身的高度 —— 歌手列表与
+ * canvas 的滚动视口因此永远相等，同一个 scrollTop 才必然指向同一行。
+ * 若只改时间轴高度，右侧视口会比左侧矮，两边最大滚动量相差
+ * （左视口 - 右视口），滚到底时左侧先被 DOM 夹住、右侧还在走。
+ */
+function _timelineRow() {
+  return pr.dom?.timeline?.parentElement || null;
+}
+
+function _splitterHeight() {
+  const h = pr.dom?.splitter ? pr.dom.splitter.getBoundingClientRect().height : 0;
+  return h > 0 ? h : 6;
+}
+
 function _workspaceMaxTimelineHeight() {
-  const workspace = pr.dom?.timeline?.parentElement;
-  const total = workspace ? workspace.getBoundingClientRect().height : 0;
+  const root = _layoutRoot();
+  const total = root ? root.getBoundingClientRect().height : 0;
   if (!(total > 0)) return Infinity;
-  return Math.max(PR_LAYOUT.minTimelineHeight, total - 6 - PR_LAYOUT.minRollHeight);
+  return Math.max(PR_LAYOUT.minTimelineHeight, total - _splitterHeight() - PR_LAYOUT.minRollHeight);
 }
 
 function _setTimelineHeight(px, options = {}) {
   const { timeline } = pr.dom || {};
-  if (!timeline) return;
+  const row = _timelineRow();
+  if (!timeline || !row) return;
   const next = clampNumber(px, PR_LAYOUT.minTimelineHeight, _workspaceMaxTimelineHeight());
-  timeline.style.height = `${Math.round(next)}px`;
+  // 高度落在"上排"而不是时间轴自身：歌手栏随行高一起变，两列视口始终相等。
+  // 清掉可能残留的内联高度（旧版本写的是时间轴，升级后旧值不该继续生效）。
+  if (timeline.style.height) timeline.style.height = '';
+  row.style.height = `${Math.round(next)}px`;
   if (options.persist !== false) writePref(PR_PREF_KEYS.timelineHeight, Math.round(next));
   // 时间轴自身的 canvas 由 autoRelayout 观察 fragment-canvas-container 自动重排；
   // 卷帘这里直接重绘一次，避免拖动分隔条时下半区先"冻住"一帧。
@@ -183,25 +209,25 @@ function _setTimelineHeight(px, options = {}) {
 
 /** 窗口变矮时，把先前持久化的 px 高度收回到可用范围内。 */
 function _clampTimelineHeightToWorkspace() {
-  const { timeline } = pr.dom || {};
-  if (!timeline) return;
+  const row = _timelineRow();
+  if (!row) return;
   const max = _workspaceMaxTimelineHeight();
-  const current = timeline.getBoundingClientRect().height;
-  if (current > max + 0.5) timeline.style.height = `${Math.round(max)}px`;
+  const current = row.getBoundingClientRect().height;
+  if (current > max + 0.5) row.style.height = `${Math.round(max)}px`;
 }
 
 function _bindSplitter() {
-  const { splitter, timeline } = pr.dom;
+  const { splitter } = pr.dom;
   let drag = null;
 
   splitter.addEventListener('pointerdown', (e) => {
     if (e.button !== 0) return;
     e.preventDefault();
-    const workspace = timeline.parentElement;
+    const workspace = _layoutRoot();
     drag = {
       pointerId: e.pointerId,
       startY: e.clientY,
-      startHeight: timeline.getBoundingClientRect().height,
+      startHeight: _timelineRow().getBoundingClientRect().height,
       workspaceHeight: workspace ? workspace.getBoundingClientRect().height : 0,
     };
     splitter.classList.add('is-dragging');
@@ -213,10 +239,10 @@ function _bindSplitter() {
     // 工作区上限按当前实际高度实时重算（不依赖 pointerdown 快照）：
     // 拖到一半窗口被拉矮（或 DevTools 打开）时，max 会立即收紧，
     // 分隔条不会被压出工作区。
-    const liveWorkspace = timeline.parentElement;
+    const liveWorkspace = _layoutRoot();
     const liveTotal = liveWorkspace ? liveWorkspace.getBoundingClientRect().height : 0;
     const max = liveTotal > 0
-      ? Math.max(PR_LAYOUT.minTimelineHeight, liveTotal - 6 - PR_LAYOUT.minRollHeight)
+      ? Math.max(PR_LAYOUT.minTimelineHeight, liveTotal - _splitterHeight() - PR_LAYOUT.minRollHeight)
       : drag.workspaceHeight;
     const next = clampNumber(drag.startHeight + (e.clientY - drag.startY), PR_LAYOUT.minTimelineHeight, max);
     _setTimelineHeight(next, { persist: false });
@@ -226,7 +252,7 @@ function _bindSplitter() {
     if (!drag) return;
     drag = null;
     splitter.classList.remove('is-dragging');
-    writePref(PR_PREF_KEYS.timelineHeight, Math.round(timeline.getBoundingClientRect().height));
+    writePref(PR_PREF_KEYS.timelineHeight, Math.round(_timelineRow().getBoundingClientRect().height));
     renderPianoRoll();
   };
   splitter.addEventListener('pointerup', endDrag);
@@ -236,7 +262,7 @@ function _bindSplitter() {
     if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
     e.preventDefault();
     const step = e.key === 'ArrowDown' ? 16 : -16;
-    _setTimelineHeight(timeline.getBoundingClientRect().height + step);
+    _setTimelineHeight(_timelineRow().getBoundingClientRect().height + step);
   });
 }
 

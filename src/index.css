@@ -55,14 +55,33 @@
 /* ==================== 主内容区 ==================== */
 #main-content {
   display: flex;
+  /* 纵向：#workspace-row（歌手栏 + 时间轴）在上，分隔条与卷帘在下。
+     改成纵向是为了让卷帘横跨整行 —— 它只占右列时会把右侧视口压矮，
+     左侧列表与 canvas 的最大滚动量就不再相等。 */
+  flex-direction: column;
   flex: 1;
+  min-height: 0;
+  min-width: 0;
   overflow: hidden;
+}
+
+/* 上排：歌手栏与分片时间轴。两列由 flex 拉伸成同一高度，这是"左右强对应"
+   的结构保证 —— 只要视口等高、内容高度同为 n × 行高 + 24，同一个 scrollTop
+   就必然指向同一行。高度由分隔条通过 JS 写成 px（初始 52%）。 */
+#workspace-row {
+  display: flex;
+  flex: 0 0 auto;
+  height: 52%;
+  min-height: 132px;
+  min-width: 0;
 }
 
 /* ==================== 歌手面板 ==================== */
 #singer-panel {
   width: 240px;
   min-width: 200px;
+  flex: 0 0 auto;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   background: var(--bg-elevated);
@@ -467,8 +486,9 @@
 
 /* ==================== 分片时间轴 ==================== */
 /* ==================== 工作区（分片时间轴 + 钢琴卷帘） ==================== */
-/* 右侧纵向容器：时间轴 / 分隔条 / 卷帘。歌手面板不在此容器内，保持全高 ——
-   它和分片时间轴共用 --singer-row-height，卷帘横跨过去会破坏行对齐基准。 */
+/* 右侧纵向容器：上排（#workspace-row）/ 分隔条 / 卷帘。
+   歌手面板与分片时间轴同处上排，两列视口因此永远等高 —— 这是
+   "左侧行与右侧行强对应"的结构前提，不靠滚动事件去追。 */
 #workspace {
   flex: 1;
   min-width: 0;
@@ -478,9 +498,10 @@
 }
 
 #fragment-timeline {
-  flex: 0 0 auto;
-  height: 52%;
-  min-height: 132px;
+  flex: 1 1 auto;
+  min-width: 0;
+  /* 高度跟随 #workspace-row（不再自己定 52%）：两列同高由父级保证。 */
+  height: 100%;
   display: flex;
   flex-direction: column;
   background: var(--bg-app);
@@ -584,8 +605,10 @@
 
 /* ==================== 钢琴卷帘面板 ==================== */
 #piano-roll-panel {
+  /* 横跨整行：宽度含左侧 240px 歌手栏的位置，卷帘的钢琴键从窗口左边开始。 */
   flex: 1 1 auto;
   min-height: 150px;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   background: var(--bg-app);

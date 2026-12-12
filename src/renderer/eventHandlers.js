@@ -994,6 +994,19 @@ dom.fragmentContainer.addEventListener('wheel', (e) => _pushWheel(e, dom.fragmen
 
 dom.singerListEl.addEventListener('wheel', (e) => _pushWheel(e, dom.singerListEl), { passive: false });
 
+// 左侧列表仍是原生滚动容器：overflow:hidden 也挡不住"聚焦元素滚入视野"
+// 与中键自动滚动把 scrollTop 改掉。两列现在同处 #workspace-row、由 flex
+// 拉到同一高度，视口与内容高度都相等，所以 state.fragmentScrollY 是唯一权威 ——
+// 任何绕过 wheel 的位移都在这里按 state 回写，否则列表动了、画布没动，
+// 又会退化成"左右不对应"。
+dom.singerListEl.addEventListener('scroll', () => {
+  const top = dom.singerListEl.scrollTop;
+  // 亚像素差会被 scroll 事件放大成自激循环（render 写 scrollTop → 事件 →
+  // 再回写）。0.5px 以内视为同一次滚动。
+  if (Math.abs(top - state.fragmentScrollY) < 0.5) return;
+  dom.singerListEl.scrollTop = state.fragmentScrollY;
+});
+
 // ==================== 播放头分页跟随的用户活动门控 ====================
 // 跟随的规则是"用户前 3s 内无操作才许动视口"，所以窗口侧必须能回答两个问题：
 //   1) 用户最后一次操作是什么时候？
