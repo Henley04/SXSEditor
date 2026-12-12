@@ -1060,6 +1060,25 @@ function _checkSaveResult(res) {
 }
 
 /**
+ * 打开成功后清掉该工程文件的写盘残留（.bak / .tmp-*）。
+ *
+ * 走主进程的 file:cleanupWriteArtifacts：渲染层没有文件系统能力，而且清理必须
+ * 与写盘在同一把按路径的锁里排队（见 main/atomicWrite.js），否则会删掉一笔
+ * 在途保存正要用的兜底文件。
+ *
+ * @param {string} targetPath 刚刚成功装载的工程路径
+ */
+async function cleanupWriteArtifacts(targetPath) {
+  const api = window.electronAPI;
+  if (!targetPath || typeof api?.cleanupWriteArtifacts !== 'function') return;
+  try {
+    await api.cleanupWriteArtifacts(targetPath);
+  } catch (err) {
+    console.warn('[project] Failed to clean write artifacts:', err && err.message);
+  }
+}
+
+/**
  * 广播「一份工程刚刚被装进编辑器」。
  *
  * 监听方：欢迎页（收起）、最近工程（记一笔）。两者都不该被 projectManager 直接
@@ -1665,6 +1684,11 @@ export async function applyProjectDocument(obj, targetPath, options = {}) {
   history.clear();
   state.selectedFragmentId = null;
   markClean();
+  // 工程装载成功 = 主文件被完整读出并解析通过，上一次写盘留下的 .bak 与闪退
+  // 卡在两次 rename 之间留下的 .tmp-* 从这一刻起失去保留价值。退出/闪退后二次
+  // 打开时把它们清掉，工程旁边才不会一份份堆起来（用户看到的"重复备份"）。
+  // 清理只是收尾，失败绝不能把已经装好的工程报成"打开失败"。
+  await cleanupWriteArtifacts(targetPath);
   // refreshAll will be called by the caller
   _notifyProjectApplied(targetPath);
   console.log('Project loaded', targetPath, fromPlugin ? `(via ${options.pluginId})` : '');

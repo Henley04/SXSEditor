@@ -4,7 +4,7 @@ const { t } = require('./locale');
 const fs = require('node:fs');
 const path = require('node:path');
 const { safeHandle } = require('./ipcSafe');
-const { writeFileAtomic } = require('./atomicWrite');
+const { writeFileAtomic, cleanupWriteArtifacts } = require('./atomicWrite');
 const { IPC_CHANNELS } = require('../shared/ipcChannels');
 
 // file:authorizePath 允许渲染进程"自我授权"的最小路径集合。
@@ -362,6 +362,23 @@ function registerDialogIpc() {
       return { success: true };
     } catch (err) {
       console.error('[Main] File save failed:', err.message);
+      return { success: false, error: err.message };
+    }
+  });
+
+  // 打开工程成功后清掉上一次写盘的残留（.bak / .tmp-*）。清理与写盘共用
+  // atomicWrite 的按路径队列 —— 不排队的话，它可能删掉一笔在途写盘正要用的
+  // .bak 或 .tmp，把"保存失败"变成"文件没了"。
+  safeHandle(IPC_CHANNELS.FILE_CLEANUP_ARTIFACTS, async (event, filePath) => {
+    if (!isPathAllowed(filePath)) {
+      return { success: false, error: t('error.pathNotAllowed') };
+    }
+    try {
+      const res = await cleanupWriteArtifacts(filePath);
+      return { success: true, removed: res.removed };
+    } catch (err) {
+      // 清理是收尾动作，失败不能影响工程打开
+      console.error('[Main] Write-artifact cleanup failed:', err.message);
       return { success: false, error: err.message };
     }
   });

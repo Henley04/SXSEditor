@@ -14,6 +14,8 @@ const IPC_CHANNELS = {
   FILE_READ_BUFFER: 'file:readFileBuffer',
   FILE_EXISTS: 'file:exists',
   FILE_AUTHORIZE: 'file:authorizePath',
+  // 打开成功后清理该文件的写盘残留（.bak / .tmp-*），见 main/atomicWrite.js
+  FILE_CLEANUP_ARTIFACTS: 'file:cleanupWriteArtifacts',
 
   // ==================== Window Management ====================
   OPEN_FRAGMENT_EDITOR: 'openFragmentEditor',
