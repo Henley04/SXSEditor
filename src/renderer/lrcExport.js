@@ -62,6 +62,6 @@ export async function exportProjectLrc() {
   });
   if (result.canceled || !result.filePath) return;
   // UTF-8 BOM improves compatibility with older Windows LRC players.
-  const saved = await window.electronAPI.saveFile(result.filePath, `\uFEFF${lrc}`);
+  const saved = await window.electronAPI.saveFile(result.filePath, `\uFEFF${lrc}`, { backup: false });
   if (!saved?.success) showAlertDialog(t('main.lrcExportFailed', { detail: saved?.error || '' }));
 }

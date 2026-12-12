@@ -6,6 +6,8 @@ const path = require('node:path');
 const {
   writeFileAtomic,
   cleanupWriteArtifacts,
+  _lockKey,
+  _foldKeyString,
 } = require('../src/main/atomicWrite.js');
 
 /**
@@ -15,9 +17,10 @@ const {
  * 点保存复现不了，所以每条断言都直接构造出那个窗口：
  *   · 同一目标被两笔写盘同时推进 → .bak 必须是**上一版**内容，且只有一份；
  *   · 写盘中途失败 → 原文件不动、不留 .tmp-*；
- *   · 闪退残留（.bak / .tmp-*）→ 工程打开成功后由 cleanupWriteArtifacts 清掉，
- *     但目标文件不在时一份都不许删（那是仅存的恢复副本）；
- *   · 清理必须排在在途写盘之后，否则会删掉写盘正要用的兜底文件。
+ *   · 清理只删"与主文件相同"的 .bak 副本与 .tmp-*，内容不同的 .bak 是真上一版，保留；
+ *   · 目标文件不在 / 目标是目录 → 一份都不删（那是仅存的恢复副本）；
+ *   · 清理必须排在在途写盘之后，否则会删掉写盘正要用的兜底文件；
+ *   · 不同目标不互相串行（锁的粒度是路径，不是全局）。
  */
 describe('atomicWrite — 写盘与残留清理', () => {
   let dir;
@@ -79,18 +82,51 @@ describe('atomicWrite — 写盘与残留清理', () => {
     expect(siblings()).to.deep.equal(['proj.sxsproj']);
   });
 
-  it('cleanupWriteArtifacts 清掉 .bak 与闪退残留的 .tmp-*，不碰别的文件', async () => {
+  it('backup:false 的写盘不产生 .bak，并顺手清掉旧 .bak', async () => {
+    fs.writeFileSync(file, 'old');
+    fs.writeFileSync(`${file}.bak`, 'older');
+
+    await writeFileAtomic(file, 'new', { backup: false });
+
+    expect(fs.readFileSync(file, 'utf8')).to.equal('new');
+    expect(siblings()).to.deep.equal(['proj.sxsproj']);
+  });
+
+  it('cleanup 只删与主文件相同的 .bak 与 .tmp-*，保留真正的上一版', async () => {
     fs.writeFileSync(file, 'current');
     fs.writeFileSync(`${file}.bak`, 'previous');
     fs.writeFileSync(`${file}.tmp-4242-1700000000000`, 'half written');
-    fs.writeFileSync(`${file}.tmp-1-2`, 'another session');
+    fs.writeFileSync(`${file}.tmp-1-2-abcd1234`, 'another session');
     fs.writeFileSync(path.join(dir, 'notes.txt'), 'keep me');
 
     const res = await cleanupWriteArtifacts(file);
 
-    expect(res.removed).to.equal(3);
-    expect(siblings()).to.deep.equal(['notes.txt', 'proj.sxsproj']);
+    expect(res.removed).to.equal(2);
+    // 内容不同的 .bak 是上一版，用户可能正打算回捞 —— 必须留着
+    expect(fs.readFileSync(`${file}.bak`, 'utf8')).to.equal('previous');
+    expect(siblings()).to.deep.equal(['notes.txt', 'proj.sxsproj', 'proj.sxsproj.bak']);
     expect(fs.readFileSync(file, 'utf8')).to.equal('current');
+  });
+
+  it('cleanup 删掉与主文件逐字节相同的 .bak（竞态产生的垃圾副本）', async () => {
+    fs.writeFileSync(file, 'same content');
+    fs.writeFileSync(`${file}.bak`, 'same content');
+
+    const res = await cleanupWriteArtifacts(file);
+
+    expect(res.removed).to.equal(1);
+    expect(siblings()).to.deep.equal(['proj.sxsproj']);
+  });
+
+  it('大文件的 .bak 也按分块逐字节比较，不因 chunk 边界误判', async () => {
+    const big = Buffer.alloc(600 * 1024, 0x5a);
+    fs.writeFileSync(file, big);
+    fs.writeFileSync(`${file}.bak`, big);
+
+    const res = await cleanupWriteArtifacts(file);
+
+    expect(res.removed).to.equal(1);
+    expect(siblings()).to.deep.equal(['proj.sxsproj']);
   });
 
   it('目标文件不在时一份残留都不删（那是仅存的恢复副本）', async () => {
@@ -104,8 +140,22 @@ describe('atomicWrite — 写盘与残留清理', () => {
     expect(siblings()).to.deep.equal(['proj.sxsproj.bak', 'proj.sxsproj.tmp-4242-1700000000000']);
   });
 
+  it('目标路径是目录时早退，不删旁边的残留', async () => {
+    fs.mkdirSync(file);
+    fs.writeFileSync(`${file}.bak`, 'previous');
+    fs.writeFileSync(`${file}.tmp-1-2`, 'half written');
+
+    const res = await cleanupWriteArtifacts(file);
+
+    expect(res.removed).to.equal(0);
+    expect(fs.existsSync(`${file}.bak`)).to.equal(true);
+    expect(fs.existsSync(`${file}.tmp-1-2`)).to.equal(true);
+  });
+
   it('清理排在在途写盘之后执行，不会删掉写盘正要用的兜底文件', async () => {
     fs.writeFileSync(file, 'v1');
+    fs.writeFileSync(`${file}.bak`, 'v0');
+    fs.writeFileSync(`${file}.tmp-stale`, 'leftover from a crash');
     const orig = fs.promises.rename;
     let delayed = false;
     global.__sinonSandbox.stub(fs.promises, 'rename').callsFake(async (from, to) => {
@@ -119,12 +169,54 @@ describe('atomicWrite — 写盘与残留清理', () => {
 
     const write = writeFileAtomic(file, 'v2');
     const clean = cleanupWriteArtifacts(file); // 写盘还没走完就发起清理
-    await Promise.all([write, clean]);
+    const [, cleanRes] = await Promise.all([write, clean]);
 
     expect(fs.readFileSync(file, 'utf8')).to.equal('v2');
-    // 清理排在写盘之后 → 这一轮新建的 .bak 也被清掉；
-    // 若两者并发，清理会先跑完（当时还没有 .bak），最终 .bak 反而会留下来
-    expect(fs.existsSync(`${file}.bak`)).to.equal(false);
-    expect(siblings()).to.deep.equal(['proj.sxsproj']);
+    // 若两者并发，清理会先跑完并删掉在途 tmp → 写盘第二步 rename 失败
+    expect(cleanRes.removed).to.equal(1); // 只删了旧残留，没碰在途 tmp
+    // 写盘新建的 .bak = v1，与 v2 不同 → 真上一版，保留
+    expect(fs.readFileSync(`${file}.bak`, 'utf8')).to.equal('v1');
+    expect(siblings()).to.deep.equal(['proj.sxsproj', 'proj.sxsproj.bak']);
+  });
+
+  it('不同目标的写盘不互相串行（锁粒度是路径）', async () => {
+    const other = path.join(dir, 'other.sxsproj');
+    const orig = fs.promises.rename;
+    let writeADone = false;
+    global.__sinonSandbox.stub(fs.promises, 'rename').callsFake(async (from, to) => {
+      // 只拖住 A 的第二步 rename，给 B 一个插队窗口
+      if (String(from).includes('proj.sxsproj.tmp-')) {
+        await new Promise((resolve) => setTimeout(resolve, 80));
+      }
+      return orig(from, to);
+    });
+
+    const a = writeFileAtomic(file, 'a').then(() => { writeADone = true; });
+    const b = writeFileAtomic(other, 'b');
+    await b;
+
+    expect(writeADone).to.equal(false); // B 没被 A 堵住
+    await a;
+    expect(fs.readFileSync(file, 'utf8')).to.equal('a');
+    expect(fs.readFileSync(other, 'utf8')).to.equal('b');
+  });
+
+  it('锁键归一软链目录，并在 Windows / macOS 折叠大小写', () => {
+    const realDir = path.join(dir, 'real');
+    fs.mkdirSync(realDir);
+    const linkDir = path.join(dir, 'link');
+    try {
+      fs.symlinkSync(realDir, linkDir, 'dir');
+    } catch (err) {
+      if (err.code !== 'EPERM' && err.code !== 'EACCES') throw err;
+      return; // 某些 CI 不允许建目录软链，跳过软链断言
+    }
+    const a = _lockKey(path.join(linkDir, 'Proj.sxsproj'));
+    const b = _lockKey(path.join(realDir, 'Proj.sxsproj'));
+    expect(a).to.equal(b);
+
+    expect(_foldKeyString('Proj.SXSPROJ', 'win32')).to.equal(_foldKeyString('proj.sxsproj', 'win32'));
+    expect(_foldKeyString('Proj.SXSPROJ', 'darwin')).to.equal(_foldKeyString('proj.sxsproj', 'darwin'));
+    expect(_foldKeyString('Proj.SXSPROJ', 'linux')).to.not.equal(_foldKeyString('proj.sxsproj', 'linux'));
   });
 });

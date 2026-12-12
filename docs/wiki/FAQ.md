@@ -270,6 +270,17 @@ If you didn't embed singer files and the `.sxssinger` file was moved or deleted:
 1. The singer row shows "⚠ Singer file not found".
 2. Click **Relocate** to browse for the file at its new location.
 
+### What are the `.bak` and `.tmp-*` files next to my project?
+
+Saves are atomic: SXSEditor writes a temporary file, renames the existing project to `project.sxsproj.bak`, then renames the temporary file into place. A crash in the middle can leave leftovers behind:
+
+- A `.bak` whose content is **different** from the project is the **previous version**, kept on purpose. If a save produces a broken project, rename it to `.sxsproj` to recover.
+- A `.bak` that is byte-for-byte identical to the project is a duplicate caused by an interrupted/interleaved save; it is removed the next time the project opens successfully.
+- `.tmp-*` files are incomplete writes and are removed on the next successful open.
+- Exports and downloads (WAV, MIDI, LRC, singer packages) are regenerable, so they do not leave a `.bak`.
+
+If the main `.sxsproj` is missing but a `.bak` remains, **keep the `.bak`** — it may be the only surviving copy. SXSEditor deliberately does not delete anything when the main file is absent.
+
 ---
 
 ## Troubleshooting

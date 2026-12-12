@@ -651,7 +651,8 @@ class PluginDataPlane {
         continue;
       }
       try {
-        await writeFileAtomic(target, bytes);
+        // 旁挂文件是可再生成的素材，落盘后不留 .bak（否则工程目录会堆满副本）
+        await writeFileAtomic(target, bytes, { backup: false });
         taken.add(lower);
         out.written++;
         out.names.push(rawName);
@@ -836,7 +837,8 @@ class PluginDataPlane {
     }
 
     try {
-      await writeFileAtomic(filePath, bytes);
+      // 插件导出的音频可重新合成，落盘后不留 .bak
+      await writeFileAtomic(filePath, bytes, { backup: false });
     } catch (err) {
       store.audit('audio-export', pluginId, { exporterId, ok: false, error: err.message });
       return { ok: false, code: ERR.INTERNAL, message: tr(`写入失败：${err.message}`, `Write failed: ${err.message}`) };

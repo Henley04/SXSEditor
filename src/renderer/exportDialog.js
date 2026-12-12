@@ -1438,7 +1438,7 @@ async function runExportTask(panel, body, footer, form, setProgress, setStatus, 
       setProgress(98);
 
       // 保存文件
-      const saveResult = await window.electronAPI.saveFile(form.outputPath, wavData);
+      const saveResult = await window.electronAPI.saveFile(form.outputPath, wavData, { backup: false });
       if (saveResult && saveResult.success === false) throw new Error(saveResult.error || 'Failed to save export');
     }
 

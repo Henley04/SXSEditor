@@ -353,12 +353,15 @@ function registerDialogIpc() {
   // Atomic file save: 写临时文件 → 原文件改名 .bak → rename 覆盖。
   // 崩溃/断电发生在任何一步都不会留下截断的工程。实现见 atomicWrite.js ——
   // 插件的 codec.write 也走同一份，避免两条保存路径的行为漂移。
-  safeHandle(IPC_CHANNELS.FILE_SAVE, async (event, filePath, data) => {
+  safeHandle(IPC_CHANNELS.FILE_SAVE, async (event, filePath, data, options) => {
     if (!isPathAllowed(filePath)) {
       return { success: false, error: t('error.pathNotAllowed') };
     }
     try {
-      await writeFileAtomic(filePath, data);
+      // 只认显式的 backup:false —— 可再生成的产物（导出音频/字幕、插件旁挂）
+      // 不需要上一版，成功落盘后会把 .bak 删掉；工程文件走默认保留。
+      const noBackup = !!(options && options.backup === false);
+      await writeFileAtomic(filePath, data, noBackup ? { backup: false } : undefined);
       return { success: true };
     } catch (err) {
       console.error('[Main] File save failed:', err.message);
@@ -370,7 +373,8 @@ function registerDialogIpc() {
   // atomicWrite 的按路径队列 —— 不排队的话，它可能删掉一笔在途写盘正要用的
   // .bak 或 .tmp，把"保存失败"变成"文件没了"。
   safeHandle(IPC_CHANNELS.FILE_CLEANUP_ARTIFACTS, async (event, filePath) => {
-    if (!isPathAllowed(filePath)) {
+    if (!isPathAllowed(filePath)
+      || !authorizableExtensions().has(path.extname(filePath).toLowerCase())) {
       return { success: false, error: t('error.pathNotAllowed') };
     }
     try {
