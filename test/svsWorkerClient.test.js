@@ -83,4 +83,44 @@ describe('SvsWorkerClient', () => {
       expect(posted[posted.length - 1].args.requestId).to.equal(undefined);
     });
   });
+
+  describe('transfer list 去重（synthesizeMultiStreaming 同歌手多分片）', () => {
+    it('多分片共享同一个 refAudioWavBuffer ArrayBuffer 时只 transfer 一次', async () => {
+      const client = new SvsWorkerClient({ modelDir: '/tmp/models', pipelineOptions: {} });
+      const sharedRef = new Uint8Array([1, 2, 3, 4]).buffer;
+      let capturedTransfer = null;
+      client.readyPromise = Promise.resolve();
+      client.worker = {
+        postMessage(msg, transferList) {
+          capturedTransfer = transferList;
+          // 真实校验 transferList 可被 structuredClone 接受（重复 ArrayBuffer 会直接抛错）
+          const cloned = structuredClone(msg, { transfer: transferList });
+          client.pending.get(msg.id).resolve(cloned.args.fragments.length);
+        },
+      };
+
+      const res = await client.synthesizeMultiStreaming([
+        { notes: [], startTimeBeat: 0, durationBeats: 4, options: { refAudioWavBuffer: sharedRef } },
+        { notes: [], startTimeBeat: 4, durationBeats: 4, options: { refAudioWavBuffer: sharedRef } },
+        { notes: [], startTimeBeat: 8, durationBeats: 4, options: { refAudioWavBuffer: new Uint8Array(sharedRef) } },
+      ], 88);
+
+      expect(res).to.equal(3);
+      expect(capturedTransfer).to.have.lengthOf(1);
+    });
+
+    it('不同歌手使用不同 refAudioWavBuffer 时保留全部独立 ArrayBuffer', () => {
+      const client = new SvsWorkerClient({ modelDir: '/tmp/models', pipelineOptions: {} });
+      const bufA = new Uint8Array([1, 2]).buffer;
+      const bufB = new Uint8Array([3, 4]).buffer;
+      const transfers = client._collectSynthTransfers({
+        options: { refAudioWavBuffer: bufA },
+        fragments: [
+          { options: { refAudioWavBuffer: bufA } },
+          { options: { refAudioWavBuffer: bufB } },
+        ],
+      });
+      expect(transfers).to.deep.equal([bufA, bufB]);
+    });
+  });
 });

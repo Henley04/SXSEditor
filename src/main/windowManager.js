@@ -55,16 +55,19 @@ function getMainWindow() { return mainWindow; }
 /**
  * 通知某个窗口的渲染进程"内容区尺寸可能已变化，请重新布局"。
  *
- * 用于修复：停靠式 DevTools 打开后再关闭，BrowserWindow 的 bounds 不变、
- * window 'resize' 也不一定触发，页面 canvas 仍按旧尺寸绘制，表现为
- * "开发者工具关闭后页面没有自动刷新，必须手动操作一下才正常"。
- *
- * DevTools 关闭后 Chromium 需要若干帧才把新尺寸应用到宿主视图，所以这里
- * 发送多次（0 / 60 / 200ms），由渲染进程自行去重。
+ * 两种触发语义（用 multiShot 区分）：
+ *   · multiShot（DevTools 开关）：停靠式 DevTools 打开后再关闭，BrowserWindow
+ *     的 bounds 不变、window 'resize' 也不一定触发，页面 canvas 仍按旧尺寸
+ *     绘制。DevTools 关闭后 Chromium 需要若干帧才把新尺寸应用到宿主视图，
+ *     所以发送多次（0 / 60 / 200ms），由渲染进程自行去重。
+ *   · 单次（resize / maximize / fullscreen 等）：尺寸在事件触发时已确定，
+ *     渲染进程的 ResizeObserver 是主路径，一条 IPC 足够。拖拽缩放窗口时
+ *     resize 每帧触发，三连发会让全量画布重绘一次拖拽跑好几轮。
  *
  * @param {import('electron').BrowserWindow} win
+ * @param {{ multiShot?: boolean }} [opts]
  */
-function notifyRelayout(win) {
+function notifyRelayout(win, opts = {}) {
   if (!win || win.isDestroyed()) return;
   const send = () => {
     try {
@@ -72,8 +75,10 @@ function notifyRelayout(win) {
     } catch (_) {}
   };
   send();
-  setTimeout(send, 60);
-  setTimeout(send, 200);
+  if (opts.multiShot) {
+    setTimeout(send, 60);
+    setTimeout(send, 200);
+  }
 }
 
 /**
@@ -87,8 +92,8 @@ function attachRelayoutListeners(win) {
   if (!win || win.isDestroyed()) return;
   const wc = win.webContents;
   try {
-    wc.on('devtools-opened', () => notifyRelayout(win));
-    wc.on('devtools-closed', () => notifyRelayout(win));
+    wc.on('devtools-opened', () => notifyRelayout(win, { multiShot: true }));
+    wc.on('devtools-closed', () => notifyRelayout(win, { multiShot: true }));
   } catch (_) {}
   try {
     win.on('resize', () => notifyRelayout(win));

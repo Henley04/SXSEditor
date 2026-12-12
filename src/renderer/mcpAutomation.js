@@ -21,8 +21,10 @@ import {
   getExportInferenceOptions,
 } from './audioPlayback.js';
 import mcpModel from '../shared/mcpModel.js';
+import projectMeta from '../shared/projectMeta.js';
 
 const { normalizeNote, normalizeFragment, validateProjectDoc, shapeSnapshot } = mcpModel;
+const { parsePositiveBpm, normalizeBpm, parseTimeSignature } = projectMeta;
 
 const clone = (v) => JSON.parse(JSON.stringify(v));
 const num = (v, d = 0) => Number.isFinite(Number(v)) ? Number(v) : d;
@@ -141,7 +143,17 @@ function validateOperation(op, index, context) {
   const fragments = context.fragmentIds;
   switch (op.op) {
     case 'set_project':
-      if (!op.value || typeof op.value !== 'object') throw mcpError('VALIDATION_ERROR', 'value must be an object', { field: `${at}.value` });
+      if (!op.value || typeof op.value !== 'object' || Array.isArray(op.value)) {
+        throw mcpError('VALIDATION_ERROR', 'value must be an object', { field: `${at}.value` });
+      }
+      if (op.value.bpm !== undefined && parsePositiveBpm(op.value.bpm) === null) {
+        throw mcpError('VALIDATION_ERROR', 'bpm must be a positive finite number', { field: `${at}.value.bpm` });
+      }
+      if (op.value.timeSignature !== undefined && parseTimeSignature(op.value.timeSignature) === null) {
+        throw mcpError('VALIDATION_ERROR', 'timeSignature must be [numerator, denominator] of positive integers', {
+          field: `${at}.value.timeSignature`,
+        });
+      }
       break;
     case 'add_singer':
       if (!op.value || typeof op.value !== 'object') throw mcpError('VALIDATION_ERROR', 'value must be an object', { field: `${at}.value` });
@@ -206,14 +218,18 @@ function applyInternal(ops) {
   ops.forEach((op, index) => {
     try {
       switch (op.op) {
-        case 'set_project':
-          state.project = { ...state.project, ...op.value };
+        case 'set_project': {
+          const patch = { ...op.value };
+          if (patch.bpm !== undefined) patch.bpm = parsePositiveBpm(patch.bpm);
+          if (patch.timeSignature !== undefined) patch.timeSignature = parseTimeSignature(patch.timeSignature);
+          state.project = { ...state.project, ...patch };
           // state 变了还要落到界面上：工具栏的 BPM / 拍号输入框若留着旧值，
           // 用户下一次编辑 BPM 就会把旧值写回 state；网格也不会按新 BPM / 新拍号重画。
           syncProjectControls();
           refreshAll();
           out.push(state.project);
           break;
+        }
         case 'add_singer':
           out.push(trackManager.addSinger(op.value || {}));
           break;
@@ -316,8 +332,13 @@ function replace(doc, { dryRun = false } = {}) {
       details: { errors: check.errors },
     });
   }
+  const rawProject = { bpm: 120, timeSignature: [4, 4], ...(doc.project || {}) };
   const normalized = {
-    project: { bpm: 120, timeSignature: [4, 4], ...(doc.project || {}) },
+    project: {
+      ...rawProject,
+      bpm: parsePositiveBpm(rawProject.bpm) ?? 120,
+      timeSignature: parseTimeSignature(rawProject.timeSignature) ?? [4, 4],
+    },
     singers: doc.singers || [],
     fragments: (doc.fragments || []).map((f, i) => normalizeFragment(f, i)),
   };
@@ -355,8 +376,10 @@ function replace(doc, { dryRun = false } = {}) {
 
 function importMidi(p) {
   if (p.projectInfo && p.applyProjectInfo !== false) {
-    if (p.projectInfo.bpm > 0) state.project.bpm = p.projectInfo.bpm;
-    if (Array.isArray(p.projectInfo.timeSignature)) state.project.timeSignature = p.projectInfo.timeSignature;
+    const nextBpm = parsePositiveBpm(p.projectInfo.bpm);
+    if (nextBpm !== null) state.project.bpm = nextBpm;
+    const nextTs = parseTimeSignature(p.projectInfo.timeSignature);
+    if (nextTs !== null) state.project.timeSignature = nextTs;
   }
   const created = [];
   (p.tracks || []).forEach((t, i) => {
@@ -465,10 +488,11 @@ async function exportFragmentTo(p) {
   const o = { ...getExportInferenceOptions(), ...(p.options || {}) };
   const clippedNotes = computeActiveClippedNotes(f, f.notes);
   if (clippedNotes.length === 0) throw mcpError('PRECONDITION_FAILED', 'Fragment has no notes');
-  const pitchCurveF0 = buildFragmentPitchCurveF0(f, clippedNotes, state.project.bpm);
+  const bpm = normalizeBpm(state.project?.bpm);
+  const pitchCurveF0 = buildFragmentPitchCurveF0(f, clippedNotes, bpm);
   const audioData = await window.electronAPI.synthesizeSVS({
     notes: clippedNotes,
-    bpm: state.project.bpm,
+    bpm,
     options: {
       refAudioWavBuffer: singer?.wavBuffer || null,
       refMidiNotes: singer?.midiNotes || null,
@@ -491,7 +515,7 @@ async function exportFragmentTo(p) {
       melPostprocess: buildMelPostprocessPayload(
         f.postprocess || null,
         clippedNotes,
-        state.project.bpm,
+        bpm,
         SAMPLE_RATE,
         SVS_HOP_SIZE,
       ),

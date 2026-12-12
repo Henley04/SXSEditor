@@ -5,6 +5,9 @@ import { PROJECT_FORMAT_VERSION, PROJECT_MIN_READER, PROJECT_FEATURES, checkProj
 import { buildAutoCurve, resolvePitchRanges } from '../shared/autoPitchCurve.js';
 import { computeActiveClippedNotes, lastNoteEnd } from '../shared/activeNotes.js';
 import { buildRenderIntent } from '../shared/pluginRenderIntent.js';
+import projectMeta from '../shared/projectMeta.js';
+
+const { normalizeBpm, normalizeTimeSignature } = projectMeta;
 import { t } from '../i18n/index.js';
 import { showAlertDialog, showConfirmDialog } from '../alertDialog.js';
 import { createDialog, showSingerValidationReport } from './uiControls.js';
@@ -1536,8 +1539,8 @@ export function syncRenderIntent() {
 export async function applyProjectDocument(obj, targetPath, options = {}) {
   const fromPlugin = !!options.pluginId;
   if (obj.project) {
-    state.project.bpm = obj.project.bpm ?? 120;
-    state.project.timeSignature = obj.project.timeSignature ?? [4, 4];
+    state.project.bpm = normalizeBpm(obj.project.bpm, 120);
+    state.project.timeSignature = normalizeTimeSignature(obj.project.timeSignature, [4, 4]);
     syncProjectControls();
   }
   // 加载一份工程 = 整体替换当前轨道状态。必须走 clearAll()：只把数组

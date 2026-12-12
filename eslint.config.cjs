@@ -85,6 +85,7 @@ module.exports = [
             'src/shared/ipcChannels.js',
             'src/shared/mcpSchema.js',
             'src/shared/mcpModel.js',
+            'src/shared/projectMeta.js',
             'src/shared/jpPhonemeMap.js',
             'src/shared/pluginPermissions.js',
             // PCM typed-array 归属谓词（主进程 / svsWorker / 单测共用的 CJS 纯函数）

@@ -112,22 +112,84 @@
           </div>
           <div id="singer-list" role="list"></div>
         </div>
-        <div id="fragment-timeline">
-          <div id="fragment-header">
-            <span data-i18n="main.fragmentTimeline">分片时间轴</span>
-            <span id="bpm-display-badge"><span data-icon="music-note" data-icon-class="icon--md"></span><span id="bpm-display-text">120 BPM</span></span>
+        <!-- 工作区：时间轴在上、钢琴卷帘在下，中间是可拖分隔条。
+             歌手面板保持全高（不进入这个纵向容器）——它和分片时间轴共用
+             --singer-row-height 的行高基准，卷帘若横跨到它下方会破坏对齐。 -->
+        <div id="workspace">
+          <div id="fragment-timeline">
+            <div id="fragment-header">
+              <span data-i18n="main.fragmentTimeline">分片时间轴</span>
+              <span id="bpm-display-badge"><span data-icon="music-note" data-icon-class="icon--md"></span><span id="bpm-display-text">120 BPM</span></span>
+            </div>
+            <div id="fragment-canvas-container">
+              <!-- a11y(U3)：分片时间轴是**可交互控件**而不是一张图片。role="img" 会让
+                   读屏软件把它当静态图念一句 label 就结束，键盘也无法聚焦。改为
+                   role="application" + tabindex，并挂一个 aria-live 容器播报状态。 -->
+              <canvas id="fragment-canvas" role="application" tabindex="0"
+                      aria-label="分片时间轴：方向键移动选择，Delete 删除，Enter 打开分片编辑器"></canvas>
+              <canvas id="fragment-playhead-canvas" role="presentation" aria-hidden="true" aria-label="播放指针"></canvas>
+              <!-- 插件浮层：位于画布之上、播放指针之下。默认不接收指针事件，
+                   否则插件一装，时间轴就点不动了（原因还很难看出来）。 -->
+              <div id="plugin-overlay-layer" class="plugin-overlay-layer" hidden aria-live="off"></div>
+              <p id="fragment-canvas-a11y-status" class="sr-only" aria-live="polite" aria-atomic="true"></p>
+            </div>
           </div>
-          <div id="fragment-canvas-container">
-            <!-- a11y(U3)：分片时间轴是**可交互控件**而不是一张图片。role="img" 会让
-                 读屏软件把它当静态图念一句 label 就结束，键盘也无法聚焦。改为
-                 role="application" + tabindex，并挂一个 aria-live 容器播报状态。 -->
-            <canvas id="fragment-canvas" role="application" tabindex="0"
-                    aria-label="分片时间轴：方向键移动选择，Delete 删除，Enter 打开分片编辑器"></canvas>
-            <canvas id="fragment-playhead-canvas" role="presentation" aria-hidden="true" aria-label="播放指针"></canvas>
-            <!-- 插件浮层：位于画布之上、播放指针之下。默认不接收指针事件，
-                 否则插件一装，时间轴就点不动了（原因还很难看出来）。 -->
-            <div id="plugin-overlay-layer" class="plugin-overlay-layer" hidden aria-live="off"></div>
-            <p id="fragment-canvas-a11y-status" class="sr-only" aria-live="polite" aria-atomic="true"></p>
+          <!-- 分隔条：拖动调整时间轴与卷帘的高度（键盘上下键也可调）。 -->
+          <div id="timeline-splitter" role="separator" aria-orientation="horizontal" tabindex="0"
+               aria-label="拖动调整分片时间轴与钢琴卷帘的高度"
+               data-i18n-aria-label="main.splitterAria" data-i18n-title="main.splitterAria"></div>
+          <!-- 钢琴卷帘：常驻呈现"当前选中分片"的音符。双击上方分片块仍打开独立编辑器。
+               这里只承担基础编辑（新建/移动/改长度/删除/双击改歌词/量化/吸附），
+               音高曲线、包络、后处理与参数检查器仍属于独立编辑器。 -->
+          <div id="piano-roll-panel">
+            <div id="piano-roll-header">
+              <div id="pr-crumb">
+                <span class="icon icon--sm" data-icon="piano" data-icon-class="icon--sm"></span>
+                <span id="pr-frag-dot" aria-hidden="true"></span>
+                <b id="pr-frag-name" data-i18n="main.pianoRollNoFragment">未选择分片</b>
+                <span id="pr-frag-meta"></span>
+              </div>
+              <div id="pr-tools">
+                <label id="pr-snap-wrap">
+                  <span data-i18n="main.pianoRollSnap">吸附</span>
+                  <select id="pr-snap" class="pr-tiny-select" data-i18n-aria-label="main.pianoRollSnap" aria-label="吸附网格">
+                    <option value="4">1/1</option>
+                    <option value="2">1/2</option>
+                    <option value="1">1/4</option>
+                    <option value="0.5">1/8</option>
+                    <option value="0.25" selected>1/16</option>
+                    <option value="0.125">1/32</option>
+                    <option value="0">关闭</option>
+                  </select>
+                </label>
+                <button id="pr-quantize" class="pr-icon-btn" type="button"
+                        data-icon="grid" data-i18n-title="main.pianoRollQuantize"
+                        data-i18n-aria-label="main.pianoRollQuantize"
+                        aria-label="量化" title="量化"></button>
+                <div id="pr-zoom-wrap">
+                  <span class="icon icon--sm" data-icon="zoom" data-icon-class="icon--sm" aria-hidden="true"></span>
+                  <input id="pr-zoom" type="range" min="10" max="90" value="30"
+                         data-i18n-aria-label="main.pianoRollZoom" data-i18n-title="main.pianoRollZoom"
+                         aria-label="钢琴卷帘缩放" title="钢琴卷帘缩放">
+                  <button id="pr-fit" class="pr-icon-btn" type="button"
+                          data-icon="fit" data-i18n-title="main.pianoRollFit"
+                          data-i18n-aria-label="main.pianoRollFit"
+                          aria-label="适配当前分片" title="适配当前分片"></button>
+                </div>
+              </div>
+            </div>
+            <div id="piano-roll-container">
+              <canvas id="piano-roll" role="application" tabindex="0"
+                      data-i18n-aria-label="main.pianoRollCanvasAria"
+                      aria-label="钢琴卷帘：空白处左键新建音符，拖动改音高与位置，右边缘改长度，双击改歌词，中键框选"></canvas>
+              <canvas id="piano-roll-overlay" role="presentation" aria-hidden="true"></canvas>
+              <p id="pr-a11y-status" class="sr-only" aria-live="polite" aria-atomic="true"></p>
+              <div id="pr-empty" class="piano-roll-empty" hidden>
+                <span class="icon icon--md" data-icon="piano" data-icon-class="icon--md" aria-hidden="true"></span>
+                <b data-i18n="main.pianoRollEmptyTitle">选择或新建一个分片</b>
+                <small data-i18n="main.pianoRollEmptyHint">点击上方时间轴里的分片即可在这里编辑音符；双击分片块仍会打开独立编辑器。</small>
+              </div>
+            </div>
           </div>
         </div>
       </div>

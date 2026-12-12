@@ -92,20 +92,20 @@ class SvsWorkerClient {
   // 独占等长 buffer。这些载荷每次合成只消费一次，移交后不影响调用方重试
   //（重试是一次新的 IPC 调用，渲染进程会重新克隆一份）。
   _collectSynthTransfers(args) {
-    const list = [];
+    const seen = new Set();
     const add = (v) => {
       if (!v) return;
       if (v instanceof ArrayBuffer) {
-        list.push(v);
+        seen.add(v);
       } else if (ownsWholeBuffer(v)) {
-        list.push(v.buffer);
+        seen.add(v.buffer);
       }
     };
     add(args.options && args.options.refAudioWavBuffer);
     for (const f of args.fragments || []) {
       add(f.options && f.options.refAudioWavBuffer);
     }
-    return list;
+    return [...seen];
   }
 
   async _call(command, args = {}, callbacks = {}) {

@@ -30,6 +30,11 @@ import { installModelConsent } from './plugins/modelConsent.js';
 import { installToolbarPopovers } from './toolbarPopovers.js';
 import { installRecentProjectTracking } from './recentProjects.js';
 import { installWelcomePage, showWelcome } from './welcomePage.js';
+// 底部钢琴卷帘：必须在首次 refreshAll() 之前完成初始化，否则第一帧
+// renderFragmentTimeline 末尾的 renderPianoRoll() 会被初始化守卫直接吞掉。
+import { initPianoRoll } from './pianoRoll/index.js';
+
+initPianoRoll();
 
 // 首屏关键路径之外的工作（图标水合）延后到空闲帧执行，让主窗口更早呈现。
 // 首屏的 i18n 文本替换必须先跑，否则用户会先看到英文再闪成中文。

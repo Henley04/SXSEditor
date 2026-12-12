@@ -42,6 +42,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { parsePositiveBpm } = require('../shared/projectMeta');
 
 /**
  * 惰性取 electron 的 app。
@@ -449,7 +450,7 @@ async function cmdSynth(opts) {
   const modelDir = getModelDir();
   const modelPrecision = settings.modelPrecision || 'fp32';
   const steps = opts.steps || 4;
-  const bpm = opts.bpm || 120;
+  const bpm = parsePositiveBpm(opts.bpm) ?? 120;
 
   // 默认 2 个音符（中文音素），agent 可通过 --notes 覆盖
   const defaultNotes = [
@@ -551,7 +552,7 @@ async function cmdSynthProject(opts) {
   const fragIdx = Number.isInteger(opts.fragment) ? opts.fragment : 0;
   const frag = frags[fragIdx];
   if (!frag) { logErr(`fragment ${fragIdx} not found (project has ${frags.length})`); return 2; }
-  const bpm = opts.bpm || (proj.project && proj.project.bpm) || 120;
+  const bpm = parsePositiveBpm(opts.bpm) ?? parsePositiveBpm(proj.project && proj.project.bpm) ?? 120;
 
   // ---- 歌手参考（工程自带；缺失就退化为纯音符合成）----
   const singerMeta = (proj.singers || []).find(s => s.id === frag.singerId) || null;
@@ -769,7 +770,7 @@ async function cmdQdriftConds(opts) {
   for (const file of files) {
     if (!fs.existsSync(file)) { logErr(`[WARN] project not found: ${file}`); continue; }
     const proj = JSON.parse(fs.readFileSync(file, 'utf-8'));
-    const bpm = (proj.project && proj.project.bpm) || 120;
+    const bpm = parsePositiveBpm(proj.project && proj.project.bpm) ?? 120;
     const stem = path.basename(file, '.sxsproj').replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_+|_+$/g, '').toLowerCase();
     const frags = proj.fragments || [];
     for (let fi = 0; fi < frags.length; fi++) {
