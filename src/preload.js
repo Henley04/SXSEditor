@@ -103,11 +103,14 @@ const _fullElectronAPI = {
     clear: () => ipcRenderer.invoke(IPC_CHANNELS.RECENTS_CLEAR),
   },
   openSingerFileAt: (filePath) => ipcRenderer.invoke(IPC_CHANNELS.SINGER_OPEN_AT, filePath),
-  saveFile: (filePath, data) => ipcRenderer.invoke(IPC_CHANNELS.FILE_SAVE, filePath, data),
+  // options.backup === false：可再生成的产物（导出音频/字幕等）落盘后删掉 .bak
+  saveFile: (filePath, data, options) => ipcRenderer.invoke(IPC_CHANNELS.FILE_SAVE, filePath, data, options),
   readFile: (filePath) => ipcRenderer.invoke(IPC_CHANNELS.FILE_READ, filePath),
   readFileBuffer: (filePath) => ipcRenderer.invoke(IPC_CHANNELS.FILE_READ_BUFFER, filePath),
   fileExists: (filePath) => ipcRenderer.invoke(IPC_CHANNELS.FILE_EXISTS, filePath),
   authorizePath: (filePath) => ipcRenderer.invoke(IPC_CHANNELS.FILE_AUTHORIZE, filePath),
+  // 打开工程成功后清掉它旁边的 .bak / .tmp-* 残留（只删不读，能力按窗口裁剪）
+  cleanupWriteArtifacts: (filePath) => ipcRenderer.invoke(IPC_CHANNELS.FILE_CLEANUP_ARTIFACTS, filePath),
   openFragmentEditor: (data) => ipcRenderer.invoke(IPC_CHANNELS.OPEN_FRAGMENT_EDITOR, data),
   saveFragmentData: (fragmentId, data) => ipcRenderer.invoke(IPC_CHANNELS.SAVE_FRAGMENT_DATA, fragmentId, data),
   saveFragmentDataSync: (fragmentId, data) => ipcRenderer.invoke(IPC_CHANNELS.SAVE_FRAGMENT_DATA_SYNC, fragmentId, data),

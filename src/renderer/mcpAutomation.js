@@ -526,7 +526,8 @@ async function exportFragmentTo(p) {
   const outputAudio = resampleForExport(audioData, SAMPLE_RATE, sr, 1);
   const wav = encodeWav(outputAudio, sr, 1);
   await authorize(p.path);
-  const saved = await window.electronAPI.saveFile(p.path, wav);
+  // 分片导出的音频可重新合成，不需要留一份整份大小的 .bak
+  const saved = await window.electronAPI.saveFile(p.path, wav, { backup: false });
   if (!saved?.success) throw mcpError('INTERNAL', saved?.error || 'Export failed');
   return { path: p.path, sampleRate: sr, duration: outputAudio.length / sr };
 }
@@ -782,7 +783,11 @@ async function execute(m, p = {}) {
       const sr = p.options?.sampleRate || 24000;
       const outputAudio = resampleForExport(r.mixedAudio, SAMPLE_RATE, sr, r.numChannels || 1);
       await authorize(p.path);
-      const saved = await window.electronAPI.saveFile(p.path, encodeWav(outputAudio, sr, r.numChannels || 1));
+      const saved = await window.electronAPI.saveFile(
+        p.path,
+        encodeWav(outputAudio, sr, r.numChannels || 1),
+        { backup: false },
+      );
       if (!saved?.success) throw mcpError('INTERNAL', saved?.error || 'Export failed');
       return { path: p.path, sampleRate: sr, duration: r.maxDuration };
     }
@@ -793,7 +798,7 @@ async function execute(m, p = {}) {
       const lrc = buildProjectLrc();
       if (!lrc) throw mcpError('PRECONDITION_FAILED', 'No lyrics to export');
       await authorize(p.path);
-      const saved = await window.electronAPI.saveFile(p.path, `\uFEFF${lrc}`);
+      const saved = await window.electronAPI.saveFile(p.path, `\uFEFF${lrc}`, { backup: false });
       if (!saved?.success) throw mcpError('INTERNAL', saved?.error || 'Save failed');
       return { path: p.path };
     }

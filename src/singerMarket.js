@@ -897,7 +897,8 @@ dom.btnDetailDownload.addEventListener('click', async () => {
     const buf = dlResult.data.buffer;
     const saveResult = await window.electronAPI.saveFile(
       pick.filePath,
-      new Uint8Array(buf)
+      new Uint8Array(buf),
+      { backup: false } // 市场包可重新下载，不需要留一份 .bak
     );
     if (saveResult && saveResult.success !== false) {
       showToast(tOr('singerMarket.downloadSuccess', 'Downloaded to {path}', { path: pick.filePath }), 'success');

@@ -600,7 +600,7 @@ export async function exportFragment() {
       filters: [{ name: 'WAV Audio', extensions: ['wav'] }],
     });
     if (!result.canceled && result.filePath) {
-      await window.electronAPI.saveFile(result.filePath, wavData);
+      await window.electronAPI.saveFile(result.filePath, wavData, { backup: false });
     }
   } catch (error) {
     console.error(t('fragment.exportFailed') + ':', error);
