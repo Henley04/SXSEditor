@@ -118,8 +118,14 @@ function lastKeysBlit() {
  * PIANO_KEYS_CACHE_MARGIN（位图第 MARGIN 行对应屏幕 y=0）。
  */
 function bitmapLabelY(bitmap, label) {
-  const hit = bitmap.getContext('2d').__ops('fillText').find((o) => o.args[0] === label);
-  return hit ? hit.args[2] : null;
+  const ops = bitmap.getContext('2d').__ops('fillText');
+  // 取**最后一次**绘制，而不是 find() 的第一条：位图 canvas 在多个用例间复用，
+  // 记录型上下文会累积历史绘制；跨量化档重建时，位图里同一标签会以不同 y
+  // 再画一遍，第一条属于旧基准，拿它断言只会测到上一帧的内容。
+  for (let i = ops.length - 1; i >= 0; i--) {
+    if (ops[i].args[0] === label) return ops[i].args[2];
+  }
+  return null;
 }
 
 /** 渲染一帧并返回这一帧的键层 blit。 */
