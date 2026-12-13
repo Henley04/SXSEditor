@@ -584,13 +584,12 @@ describe('NativeSVSPipeline - Pure Logic Tests', () => {
       expect(aFrameCount).to.be.at.least(2, 'jp_a (vowel of か) should get at least 2 frames in 8th note');
     });
 
-    it('should give vowels more frames than consonants in long English note (data-driven stats)', async () => {
+    it('should split a note into equal per-phoneme frames (training distribution)', () => {
       // "apples" -> AE1 P AH0 L Z + SEP = 6 phonemes
       // bpm=120, duration=8 beats = 4s ≈ 200 frames; innerFrames >> 6
-      // 数据驱动统计表查表：元音 AE1/AH0 应比辅音 P/L/Z 获得更多帧
+      // 训练侧 DataProcessor.preprocess 是音符内每音素等分，mel2token 又是模型
+      // 唯一的时长信号 —— 推理必须给同一分布，否则音素身份与帧位置整体错位。
       const pipeline2 = new NativeSVSPipeline('/fake/model/dir/');
-      // 等待统计表异步加载完成
-      await new Promise(r => setTimeout(r, 200));
       const notes = [
         { pitch: 60, start: 0, duration: 8, lyric: 'apples' },
       ];
@@ -604,39 +603,33 @@ describe('NativeSVSPipeline - Pure Logic Tests', () => {
           tokenFrames[t] = (tokenFrames[t] || 0) + 1;
         }
       }
-      // AE1(token 2) 和 AH0(token 4) 是元音；P(3), L(5), Z(6) 是辅音；SEP(7) 是特殊 token
-      const ae1Frames = tokenFrames[2] || 0;
-      const pFrames = tokenFrames[3] || 0;
-      const ah0Frames = tokenFrames[4] || 0;
-
-      // 元音应比相邻辅音获得更多帧（统计规律：元音 100ms+ > 辅音 ~70-90ms）
-      expect(ae1Frames).to.be.greaterThan(pFrames, 'AE1 (vowel) should get more frames than P (consonant)');
-      expect(ah0Frames).to.be.greaterThan(0, 'AH0 (second vowel) must get some frames');
+      const frames = [2, 3, 4, 5, 6, 7].map(t => tokenFrames[t] || 0);
+      // 每个音素都拿到帧（不允许 0 帧 —— 0 帧的 embedding 一次都不会被 gather）
+      frames.forEach((n, i) => expect(n).to.be.greaterThan(0, `token ${i + 2} must get frames`));
+      // 等分：任意两项差 <= 1 帧
+      expect(Math.max(...frames) - Math.min(...frames)).to.be.at.most(1,
+        'per-phoneme frames must be equal (official training distribution)');
     });
 
-    it('should fall back to linear allocation when stats table not loaded', () => {
-      // 构造一个无统计表的 pipeline，验证回退到线性插值
+    it('should keep the vowel audible when the note is too short for every phoneme', () => {
+      // innerFrames < j：等分会给尾音素 0 帧。元音优先保证它至少 1 帧。
       const pipeline2 = new NativeSVSPipeline('/fake/model/dir/');
-      pipeline2._preprocessing._durationStats = null; // 强制未加载
+      // 0.25 拍 @ 240bpm ≈ 6 帧，innerFrames = 4 < "strength" 的 8 个 token
       const notes = [
-        { pitch: 60, start: 0, duration: 4, lyric: 'apples' },
+        { pitch: 60, start: 0, duration: 0.25, lyric: 'strength' },
       ];
-      const result = pipeline2.notesToSequences(notes, 120, null);
-
-      // 线性插值下所有音素帧数应相近（差异 <= 1）
-      const tokenFrames = {};
+      const result = pipeline2.notesToSequences(notes, 240, null);
+      // 元音 EH1 必须拿到帧
+      let eh1Id = null;
+      for (let t = 0; t < result.tokenCount; t++) {
+        if (result.noteTextSeq[t] === pipeline2._preprocessing.textProcessing.phone2idx['en_EH1']) eh1Id = t;
+      }
+      expect(eh1Id).to.not.equal(null);
+      let eh1Frames = 0;
       for (let f = 0; f < result.mel2token.length; f++) {
-        const t = result.mel2token[f];
-        if (t >= 2 && t <= 6) { // en_AE1..en_Z (排除 SEP)
-          tokenFrames[t] = (tokenFrames[t] || 0) + 1;
-        }
+        if (result.mel2token[f] === eh1Id) eh1Frames++;
       }
-      const frames = Object.values(tokenFrames);
-      if (frames.length > 1) {
-        const maxF = Math.max(...frames);
-        const minF = Math.min(...frames);
-        expect(maxF - minF).to.be.at.most(1, 'linear allocation should produce near-equal frames');
-      }
+      expect(eh1Frames).to.be.greaterThan(0, 'vowel must never end up with zero frames');
     });
   });
 

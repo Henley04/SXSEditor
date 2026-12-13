@@ -77,6 +77,8 @@ module.exports = [
             'src/inference/ortRuntime.js',
             // 推理层跨重启 JSON 缓存（主进程 / svsWorker 共用的 CJS 工具）
             'src/inference/persistentCache.js',
+            // Worker 崩溃安全日志（svsWorker 在裸加载路径上 require，CJS）
+            'src/inference/workerCrashLog.js',
             // WinML 后端：主进程 CJS（此前漏在分档外，整个目录的 require/console
             // 全被判 no-undef，等于完全没有 lint 覆盖）
             'src/inference/winml/**/*.js',

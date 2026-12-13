@@ -501,8 +501,11 @@ class AudioSegmentation {
         // 而映射表不属于 notes/bpm 等任何已入键字段。改动映射（例如 い段去 Y、
         // ら行 R→L、お段 OW1→AO1、ん 部位同化）后歌词一个字符都没变，缓存键完全
         // 相同，会直接命中旧音频，听感上"改了代码却一点没变"。因此用一个手动版本
-        // 号占位：**每次改动 JP→EN 映射或 _applyMoraContext 的判定规则都要递增**。
-        const jpMapVersion = 4;
+        // 号占位：**每次改动 JP→EN 映射、_applyMoraContext 判定规则，或音素帧
+        // 分配规则（preprocessing._buildMel2token）都要递增**。
+        // v5：JP 音符不再逐 mora 加 <SEP>、独立 ー 改按延音(noteType 3)、
+        //     帧分配从「朗读统计表加权」改为「音符内每音素等分」。
+        const jpMapVersion = 5;
 
         // 两个来源必须同时进键：
         //   · p<promptSignature> —— prompt 条件（singerData / midiNotes / f0Data），

@@ -50,11 +50,6 @@ module.exports = {
           noErrorOnMissing: true,
         },
         {
-          from: path.resolve(__dirname, 'src/inference/en_phoneme_durations.json'),
-          to: path.resolve(__dirname, '.webpack/main/en_phoneme_durations.json'),
-          noErrorOnMissing: true,
-        },
-        {
           from: path.resolve(__dirname, 'src/inference/pipeline/jpKanjiDict.json'),
           to: path.resolve(__dirname, '.webpack/main/jpKanjiDict.json'),
           noErrorOnMissing: true,

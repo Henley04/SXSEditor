@@ -31,6 +31,23 @@ if (workerData && typeof workerData === 'object') {
     }
 }
 
+// 崩溃安全日志：必须在 pipeline/ORT 之前安装，才能覆盖到加载期的原生崩溃。
+// 同步直写文件，进程被 AV/device-removed 杀掉也不会丢最后一条面包屑。
+const crashLog = require('./workerCrashLog');
+crashLog.install({ logPath: workerData && workerData.workerLogPath });
+
+// 诊断用 EP 维度 A/B：不改用户设置，只在 worker 内切成 DML/CPU 后端。
+// SXS_FORCE_DML=1 时清空 WinML EP 快照，并覆盖 settingsSnapshot 的后端开关。
+if (process.env.SXS_FORCE_DML === '1') {
+    globalThis.__SXS_WINML_EPS__ = [];
+    globalThis.__SXS_SETTINGS_SNAPSHOT__ = {
+        ...(globalThis.__SXS_SETTINGS_SNAPSHOT__ || {}),
+        winmlEnabled: false,
+        nativeInferenceBackend: 'dml',
+    };
+    crashLog.note('diagnostic.SXS_FORCE_DML=1', { winmlEps: 0 });
+}
+
 const { OnnxSVSPipeline } = require('./pipeline');
 const { RmvpePitchDetector } = require('./rmvpePitchDetector');
 const { ownsWholeBuffer } = require('../shared/pcmTransfer');
@@ -91,14 +108,18 @@ function snapshot() {
 
 async function ensurePipeline(language = currentLanguage) {
   if (!pipeline) {
+    crashLog.stage('pipeline.init', 'enter', { language, modelDir: workerData.modelDir });
     pipeline = new OnnxSVSPipeline(workerData.modelDir, {
       ...workerData.pipelineOptions,
       languageOverride: language,
     });
     await pipeline.init();
+    crashLog.stage('pipeline.init', 'done', { language, sessions: Object.keys(pipeline.sessions || {}) });
     currentLanguage = language;
   } else if (pipeline.initialized && language !== currentLanguage) {
+    crashLog.stage('pipeline.swapLanguageModels', 'enter', { from: currentLanguage, to: language });
     await pipeline.swapLanguageModels(language);
+    crashLog.stage('pipeline.swapLanguageModels', 'done', { language });
     currentLanguage = language;
   }
   return pipeline;
@@ -184,7 +205,10 @@ async function handle(msg) {
       }
       try {
         if (options.autoShift && options.refAudioWavBuffer) options.refF0Extractor = await getRefF0Extractor();
-        return await p.synthesize(args.notes, args.bpm, options);
+        crashLog.stage('synthesize', 'enter', { id, notes: (args.notes || []).length, bpm: args.bpm, steps: options.diffSteps ?? options.steps });
+        const result = await p.synthesize(args.notes, args.bpm, options);
+        crashLog.stage('synthesize', 'done', { id, frames: result && result.frames, samples: result && result.audio && result.audio.length });
+        return result;
       } finally {
         activeControllers.delete(id);
       }
@@ -206,7 +230,10 @@ async function handle(msg) {
             fragment.options = { ...fragment.options, refF0Extractor: await getRefF0Extractor() };
           }
         }
-        return await p.synthesizeMultiStreaming(args.fragments, args.bpm, options);
+        crashLog.stage('synthesizeMultiStreaming', 'enter', { id, fragments: (args.fragments || []).length, bpm: args.bpm });
+        const result = await p.synthesizeMultiStreaming(args.fragments, args.bpm, options);
+        crashLog.stage('synthesizeMultiStreaming', 'done', { id });
+        return result;
       } finally {
         activeControllers.delete(id);
       }
@@ -270,9 +297,12 @@ parentPort.on('message', msg => {
       return;
     }
     try {
+      crashLog.step('cmd.begin', { id: msg.id, command: msg.command });
       const result = await handle(msg);
+      crashLog.step('cmd.end', { id: msg.id, command: msg.command });
       parentPort.postMessage({ type: 'result', id: msg.id, result, state: snapshot() });
     } catch (err) {
+      crashLog.step('cmd.error', { id: msg.id, command: msg.command, message: err && err.message });
       parentPort.postMessage({ type: 'error', id: msg.id, error: serializeError(err), state: snapshot() });
     }
   });

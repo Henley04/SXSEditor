@@ -3,6 +3,8 @@ const { TWIDDLE_REAL, TWIDDLE_IMAG, HANN_WINDOW } = require('./constants');
 const { createFloatTensor, outputToFloat32, disposeTensor, normalizePeakTo, gpuDrainAdaptive } = require('./utils');
 const { wsolaCrossfade } = require('./wsola');
 const { loudnormFinal } = require('./loudnorm');
+// 崩溃安全日志：vocoder 分块是第二个 GPU 长跑段（显存耗尽 / device removed 高发）。
+const crashLog = require('../workerCrashLog');
 
 /**
  * Read diagnosticMode flag lazily from settings. Returns false if settings
@@ -1627,6 +1629,7 @@ class Postprocessing {
         const streamGain = { gain: 1 };
         for (let i = 0; i < totalChunkCount; i++) {
             const spec = chunkSpecs[i];
+            crashLog.step('vocoder.chunk', { chunk: i, totalChunks: totalChunkCount, frames: spec.currentChunkFrames, start: spec.chunkStart, end: spec.chunkEnd, vocoderType, fp16: !!isFP16 });
             // 流式创建当前 chunk 的输入张量（不预存到 chunkSpecs）。
             // 直接在 effectiveMelData 上取视图：静态形状路径 padFloat 会复制到
             // 定长缓冲；动态 float16 路径 createFloatTensor 内部转换时复制；

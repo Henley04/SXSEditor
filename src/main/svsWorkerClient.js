@@ -11,6 +11,83 @@ function findWorkerScript() {
   return candidates.find(p => { try { return fs.existsSync(p); } catch (_) { return false; } });
 }
 
+// 保留最近多少份 worker 日志（每次 spawn 一份，够回溯几次崩溃即可）。
+const WORKER_LOG_KEEP = 20;
+
+/**
+ * 为本次 worker 分配一个崩溃安全日志文件。
+ *
+ * 为什么由主进程决定路径：worker 线程与本进程同 pid，且崩溃后没人替它落盘，
+ * 主进程需要在 `exit` 时读这个文件把尾巴贴进正式日志，所以路径必须双方都知道。
+ */
+function prepareWorkerLogPath(userDataDir) {
+  let dir;
+  if (typeof userDataDir === 'string' && userDataDir) dir = path.join(userDataDir, 'logs');
+  else dir = path.join(require('node:os').tmpdir(), 'sxseditor-worker-logs');
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+  } catch (_) {
+    return null;
+  }
+  // 上次的 worker 日志若没有正常收尾（缺 "worker exit code="），说明上一轮是
+  // 进程级异常退出（原生崩溃会连带杀掉主进程，没人有机会打印尾巴）。在启动时
+  // 主动把那份日志的最后几条面包屑贴出来，省去用户翻目录。
+  try {
+    const prev = fs.readdirSync(dir)
+      .filter(f => f.startsWith('worker-') && f.endsWith('.log'))
+      .map(f => ({ f, t: fs.statSync(path.join(dir, f)).mtimeMs }))
+      .sort((a, b) => b.t - a.t)[0];
+    if (prev) {
+      const prevPath = path.join(dir, prev.f);
+      const size = fs.statSync(prevPath).size;
+      const readBytes = Math.min(size, 8192);
+      const fd = fs.openSync(prevPath, 'r');
+      const buf = Buffer.alloc(readBytes);
+      fs.readSync(fd, buf, 0, readBytes, Math.max(0, size - readBytes));
+      fs.closeSync(fd);
+      const text = buf.toString('utf8');
+      if (text.length > 0 && !/worker exit code=/.test(text)) {
+        const tail = text.split(/\r?\n/).filter(Boolean).slice(-6);
+        console.warn(`[SvsWorkerClient] 检测到上一轮 worker 日志未正常收尾（疑似进程级崩溃）：${prevPath}`);
+        for (const line of tail) console.warn(`[SvsWorkerClient] | ${line}`);
+      }
+    }
+  } catch (_) {}
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  const logPath = path.join(dir, `worker-${stamp}-${process.pid}.log`);
+  // 清理旧文件（只动本目录下的 worker-*.log）
+  try {
+    const olds = fs.readdirSync(dir)
+      .filter(f => f.startsWith('worker-') && f.endsWith('.log'))
+      .map(f => ({ f, t: fs.statSync(path.join(dir, f)).mtimeMs }))
+      .sort((a, b) => b.t - a.t)
+      .slice(WORKER_LOG_KEEP);
+    for (const { f } of olds) { try { fs.unlinkSync(path.join(dir, f)); } catch (_) {} }
+  } catch (_) {}
+  return logPath;
+}
+
+/** 崩溃后把 worker 日志尾部贴进主日志（主日志才会被用户看到/上报）。 */
+function dumpWorkerLogTail(logPath, exitCode) {
+  if (!logPath) return;
+  let text;
+  try {
+    const size = fs.statSync(logPath).size;
+    const readBytes = Math.min(size, 65536);
+    const fd = fs.openSync(logPath, 'r');
+    const buf = Buffer.alloc(readBytes);
+    fs.readSync(fd, buf, 0, readBytes, Math.max(0, size - readBytes));
+    fs.closeSync(fd);
+    text = buf.toString('utf8');
+  } catch (_) {
+    return;
+  }
+  const lines = text.split(/\r?\n/).filter(Boolean).slice(-80);
+  console.error(`[SvsWorkerClient] ===== worker 退出 code=${exitCode}，日志尾部（${logPath}）=====`);
+  for (const line of lines) console.error(`[SvsWorkerClient] | ${line}`);
+  console.error('[SvsWorkerClient] ===== 以上为崩溃前最后写入的面包屑 =====');
+}
+
 class SvsWorkerClient {
   constructor(workerData) {
     this.workerData = workerData;
@@ -28,6 +105,8 @@ class SvsWorkerClient {
     this.hardwareInfo = null;
     this.diffStepIsQDIT = false;
     this.diffStepLegacyInt8Incompatible = false;
+    this.workerLogPath = null;
+    this._disposing = false;
   }
 
   _applyState(state) {
@@ -46,7 +125,14 @@ class SvsWorkerClient {
     if (!script) throw new Error('svsWorker.js not found');
     let readyResolve, readyReject;
     this.readyPromise = new Promise((resolve, reject) => { readyResolve = resolve; readyReject = reject; });
-    const worker = new Worker(script, { workerData: this.workerData });
+    // 崩溃安全日志路径：worker 同步直写此文件，主进程在异常退出时把尾巴贴进主日志。
+    const workerLogPath = prepareWorkerLogPath(this.workerData && this.workerData.userDataDir);
+    this.workerLogPath = workerLogPath;
+    if (workerLogPath) console.log(`[SvsWorkerClient] worker crash log: ${workerLogPath}`);
+    const workerData = workerLogPath
+      ? { ...this.workerData, workerLogPath }
+      : this.workerData;
+    const worker = new Worker(script, { workerData });
     this.worker = worker;
     worker.on('message', msg => {
       if (msg.type === 'ready') { readyResolve(); return; }
@@ -82,7 +168,12 @@ class SvsWorkerClient {
       this.initialized = false;
     };
     worker.once('error', fail);
-    worker.once('exit', code => { if (code !== 0) fail(new Error(`SVS worker exited with code ${code}`)); });
+    worker.once('exit', code => {
+      // 原生崩溃（0xC0000005 等）在这里表现为非零退出码；主动 dispose/terminate
+      // 也会走到这里，用 _disposing 区分，避免正常关闭时刷一屏日志。
+      if (!this._disposing) dumpWorkerLogTail(this.workerLogPath, code);
+      if (code !== 0) fail(new Error(`SVS worker exited with code ${code}`));
+    });
     await this.readyPromise;
   }
 
@@ -191,6 +282,7 @@ class SvsWorkerClient {
 
   async dispose() {
     if (!this.worker) return;
+    this._disposing = true;
     try { await this._call('dispose'); } catch (_) {}
     const worker = this.worker;
     this.worker = null;

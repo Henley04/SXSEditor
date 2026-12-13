@@ -24,8 +24,7 @@ test/
 │   ├── preprocessing.test.js         # 前处理（音符编码、F0）
 │   ├── postprocessingDSP.test.js     # 后处理 DSP（FFT、ISTFT、Mel）
 │   ├── audioSegmentation.test.js     # 音频分段（长音频）
-│   ├── textProcessing.test.js        # 文本处理（G2P）
-│   ├── durationStats.test.js         # 时长统计与回退链
+│   ├── textProcessing.test.js        # 文本处理（G2P + 英文歌词归一化）
 │   ├── vocoderChunked.test.js        # 分块 vocoder 推理
 │   ├── float16Utils.test.js          # Float16 ↔ Float32 转换
 │   ├── mergePhoneme.test.js          # SP 音符合并

@@ -262,39 +262,25 @@ async step({ evalDiffStep, combine, step, totalSteps, xtData, buffers }) → { n
 
 > **Chunked inference caveat**: `extrap` and `stork2` keep cross-step velocity state (`_vPrev` / `_velPreds`). A fresh sampler instance is created per `runDiffusionLoop` call, so each vocoder chunk starts from Euler-equivalent behavior at its first step. For chunked previews this resets their advantage at every chunk boundary — prefer `euler` or `heun` there. `reset()` is provided for callers that reuse a sampler instance across runs.
 
-### Phoneme Duration Statistics (Data-Driven)
+### Phoneme Frame Allocation (mel2token)
 
-`build_en_phoneme_duration_stats.py` (project root) generates a data-driven ARPAbet phoneme duration table from MFA-aligned LJSpeech, replacing the previous vowel-priority heuristic in `preprocessing.js`.
+SoulX-Singer has **no duration predictor**. `soulxsinger/models/soulxsinger.py` calls `expand_states(features, mel2note)`, which gathers the text conditioning per frame by `mel2token`. That tensor is the only timing signal in the whole model:
 
-**Pipeline**: MFA TextGrid (phoneme-level alignment) + librispeech-lexicon.txt (CMU dict with stress 0/1/2) + LJSpeech metadata.csv → JSON statistics with unigram / bigram / trigram / by_stress / by_position / trigram_full buckets.
+- a phoneme with `N` frames is sung for `N × 20 ms`;
+- a phoneme with **0 frames** is never gathered, so its embedding cannot influence any frame — the sound is dropped (吞字);
+- **1 frame (20 ms)** is too short for any vowel to be perceived.
 
-**Data sources** (run script without args to see download URLs):
-- LJSpeech TextGrid alignment: `preprocessed_data/LJSpeech/TextGrid/` (from ming024/FastSpeech2)
-- LJSpeech metadata: `raw_data/LJSpeech/metadata.csv`
-- Lexicon: `lexicon/librispeech-lexicon.txt`
-- Optional: `pip install praatio` for more robust TextGrid parsing (falls back to built-in regex)
+**Rule** (integrated in `preprocessing.js`): *equal frames per phoneme inside each note* — the same distribution the training-side `soulxsinger/utils/data_processor.py::DataProcessor.preprocess` produces (it writes `1 frame per phoneme` per cycle and repeats until the note ends).
 
-**Output**: `src/inference/en_phoneme_durations.json`
+1. User `phonemeAdjustments` (boundary drag in the fragment editor) wins → `_allocateByRatios`
+2. Default → `_allocateEqual` (floor boundaries; ≤1 frame deviation from upstream, and no `<PAD>` hole at the note tail)
+3. `innerFrames < phonemeCount` → `_allocateVowelFirst` (vowel stays audible; tail consonants/`<SEP>` give way first)
 
-**Usage**:
-```bash
-python build_en_phoneme_duration_stats.py
-python build_en_phoneme_duration_stats.py --min-samples 10  # filter low-frequency keys
-```
+**Japanese notes carry no `<SEP>`**: `<SEP>` marks a *word* boundary in the English training data, while the unit here is a mora. A lone `ー` note is encoded as a tie (`noteType = 3` + `<SP>`), so the model continues the previous vowel instead of singing silence.
 
-**Application policy** (integrated in `preprocessing.js` via `durationStats.js`):
-1. User `phonemeAdjustments` (manual) wins always
-2. Default for English long notes: `trigram_full` lookup → fall back to `trigram` → `bigram` → `unigram`
-3. Extremely short notes (`innerFrames < phonemeCount`): keep vowel-priority to prevent phoneme swallowing
-4. Non-English or stats-table-not-loaded: linear interpolation (unchanged behavior)
+**Why not a statistics table**: earlier versions weighted phonemes by MFA-aligned LJSpeech *read-speech* means. Those put `S` (124 ms), `SH` (121 ms) and `L` (93 ms) above the short vowel `IH1` (75 ms), so on a long note a coda /l/ could take 320 ms and the vowel 8% — the opposite of singing, and out of distribution against training. A vowel-biased allocation is possible but must be applied on **both** sides (training `data_processor` + inference) with a retrain; changing only inference trades one OOD distribution for another.
 
-**Integration files**:
-- `src/inference/pipeline/durationStats.js` — lazy loader + lookup fallback chain
-- `src/inference/pipeline/preprocessing.js` — `_allocateByStats()` replaces default linear allocation for English
-
-**Lazy loading**: stats JSON (4.1MB) is loaded async in `Preprocessing` constructor, does not block startup. If load fails, silently falls back to linear allocation.
-
-**Cross-note context**: prev/next phonemes span adjacent notes via `_getBoundaryPhone()`, giving trigram context across word boundaries.
+**Diagnostics**: `node scripts/diagnose_phoneme_allocation.js <project.sxsproj | --words>` prints per-note frame counts, zero-frame tokens and vowel frames.
 
 ### Float16 Patch
 

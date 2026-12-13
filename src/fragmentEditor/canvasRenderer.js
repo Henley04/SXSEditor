@@ -1865,11 +1865,11 @@ function _computePhonemeAdjustments(note) {
   // 由 handlePhonemeMouseDown 显式提交保存，自定义音素排列仍可正常生效。
   //
   // 默认 durationRatio 按 phoneme.weight 比例分配：
-  //   - 英文音素：由 main 进程 resolveLyricToPhonemes 用 en_phoneme_durations.json
-  //     统计表附带 weight
-  //   - 日语音素：由 _attachJapaneseWeights 用 JP_MORA_WEIGHTS 拍时序表附带 weight
-  //   - 其他（中文/未解析 fallback）：weight 缺失，回退到平均分布
-  // 使 UI 默认分布呈现"元音长、辅音短"，与推理时的 _allocateByStats 趋势一致。
+  //   - weight 恒为 1（main 进程 resolveLyricToPhonemes 统一附带）
+  //   - 推理侧 preprocessing._allocateEqual 也是音符内每音素等分，
+  //     两者一致；此前用 en_phoneme_durations.json 朗读统计表加权，
+  //     默认边界会画成"辅音比元音长"，与渲染结果不符。
+  // 其他（中文/未解析 fallback）：weight 缺失，回退到平均分布
   const weights = phonemes.map(ph => (typeof ph.weight === 'number' && ph.weight > 0) ? ph.weight : 0);
   const weightSum = weights.reduce((s, v) => s + v, 0);
   const hasWeights = weightSum > 0;

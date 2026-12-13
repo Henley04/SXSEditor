@@ -1,17 +1,17 @@
 'use strict';
 /**
- * preflow.onnx：留在 WinML 白名单（WINML_ELIGIBLE_KEYS）里，但**不用
- * TensorRT-RTX 加载**，固定回退 DML。
+ * preflow.onnx 的 EP 选择与 TRT-RTX 排除机制。
  *
- * 为什么这两件事要分开：白名单决定的不只是"能不能试 WinML"，还决定 TRT 不可用
- * 时的回退目标（白名单内非 diff_step/vocoder 的模型直接掉 CPU）。所以不能简单
- * 把 preflow 从白名单删掉——那样它会被当成普通模型走 DML→CPU 链，EP 上报与
- * 其它按 WinML 主模型处理的逻辑也会跟着变。这里加的是独立的"TRT 例外名单"。
+ * 历史：preflow 曾在 TRT 例外名单里，因 DML 验证失败而落到 CPU EP。2026-12-13
+ * 实测这个组合会稳定触发原生崩溃：CPU preflow 与 TRT-RTX 会话同进程共存时，
+ * `preflow.run` 在 onnxruntime.dll+0x119ebf3 读野指针（5+ 份 dump）。把 preflow
+ * 也交给 TRT-RTX 后，同工程三分片合成 + 导出全程通过。因此**默认改为走 TRT-RTX**，
+ * `SXS_PREFLOW_TRT=0` 保留旧的排除路径做 A/B 对照。
  *
  * 覆盖两层：
- *   1. 行为测试：候选链能按 excludeTrtRtx 只剔除 NV，不封杀其它 WinML EP；
- *   2. 源码守卫：modelLoader 真的把标记传下去、且被排除的模型保留 DML 回退
- *      （否则重构时容易把回退条件改回去，preflow 静默落到 CPU）。
+ *   1. 行为测试：候选链按 excludeTrtRtx 只剔除 NV，不封杀其它 WinML EP（机制本身仍有效）；
+ *   2. 源码守卫：默认不再排除 preflow、excludeTrtRtx 仍会下发、且 preflow 无论
+ *      走哪条路都保留 DML 回退，不会静默掉到 CPU。
  */
 
 const fs = require('node:fs');
@@ -79,7 +79,7 @@ describe('WinML 候选链 — TRT-RTX 按模型排除', function () {
   });
 });
 
-describe('pipeline 接线 — preflow 白名单内但不走 TRT（源码守卫）', function () {
+describe('pipeline 接线 — preflow 默认走 TRT-RTX（源码守卫）', function () {
   const src = readSrc('src/inference/pipeline/modelLoader.js');
 
   it('preflow 在 WinML 白名单内', function () {
@@ -88,10 +88,11 @@ describe('pipeline 接线 — preflow 白名单内但不走 TRT（源码守卫�
     expect(m[1]).to.match(/'preflow'/);
   });
 
-  it('preflow 同时被 TRT-RTX 例外名单排除', function () {
-    const m = /const TRT_RTX_EXCLUDED_KEYS = new Set\(\[([\s\S]*?)\]\);/.exec(src);
+  it('默认例外名单为空，SXS_PREFLOW_TRT=0 才恢复旧的排除路径', function () {
+    const m = /const TRT_RTX_EXCLUDED_KEYS = new Set\(\s*([\s\S]*?)\s*\);/.exec(src);
     expect(m, '未找到 TRT_RTX_EXCLUDED_KEYS').to.be.ok;
-    expect(m[1]).to.match(/'preflow'/);
+    expect(m[1]).to.match(/SXS_PREFLOW_TRT\s*===\s*'0'/);
+    expect(m[1]).to.match(/\?\s*\['preflow'\]\s*:\s*\[\]/);
   });
 
   it('创建 WinML 会话时把 excludeTrtRtx 传给 provider', function () {
@@ -99,9 +100,9 @@ describe('pipeline 接线 — preflow 白名单内但不走 TRT（源码守卫�
     expect(src).to.match(/tryCreateWinMLSession\([\s\S]{0,220}?excludeTrtRtx:\s*trtRtxExcluded/);
   });
 
-  it('被排除的模型保留 DML 回退，不会直接掉到 CPU', function () {
+  it('preflow 保留 DML 回退，不会因 TRT 失败直接掉到 CPU', function () {
     // 原条件 !(winmlEligible && !isDiffStepOrVocoder) 会把白名单模型送去 CPU。
     expect(src).not.to.match(/if \(!\(winmlEligible && !isDiffStepOrVocoder\)\)/);
-    expect(src).to.match(/if \(!winmlEligible \|\| isDiffStepOrVocoder \|\| trtRtxExcluded\)/);
+    expect(src).to.match(/if \(!winmlEligible \|\| isDiffStepOrVocoder \|\| trtRtxExcluded \|\| sessionKey === 'preflow'\)/);
   });
 });
