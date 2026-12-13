@@ -48,6 +48,9 @@ import { normalizePostprocessState } from '../shared/postprocessCurves.js';
 import { render, resizeCanvases, computeInitialScrollY, convertExistingBrushSegmentsToAnchorPoints, resolvePhonemesFromPipeline, genNoteId } from './canvasRenderer.js';
 import { updateParamModeButtons, syncPostprocessUi, updateFragmentPlayButton } from './uiControls.js';
 import { normalizeTrackBackend } from './pluginEditorMode.js';
+import projectMeta from '../shared/projectMeta.js';
+
+const { normalizeBpm, normalizeTimeSignature } = projectMeta;
 import { autoDetectKanjiGroups, cleanupKanjiGroups } from './kanjiGroupUtils.js';
 import { showAlertDialog } from '../alertDialog.js';
 
@@ -118,8 +121,10 @@ export function setupIpcHandlers() {
     const cleanup = window.electronAPI.onProjectSettingsChanged((data) => {
       const currentProject = getCurrentProject();
       if (currentProject) {
-        if (data.bpm !== undefined) currentProject.bpm = data.bpm;
-        if (data.timeSignature !== undefined) currentProject.timeSignature = data.timeSignature;
+        if (data.bpm !== undefined) currentProject.bpm = normalizeBpm(data.bpm, currentProject.bpm || 120);
+        if (data.timeSignature !== undefined) {
+          currentProject.timeSignature = normalizeTimeSignature(data.timeSignature, currentProject.timeSignature || [4, 4]);
+        }
       }
     });
     if (cleanup) _ipcCleanups.push(cleanup);
@@ -247,7 +252,11 @@ async function handleFragmentData(data) {
   setFragmentDataReceived(true);
 
   setCurrentFragment(data.fragment);
-  setCurrentProject(data.project);
+  setCurrentProject(data.project ? {
+    ...data.project,
+    bpm: normalizeBpm(data.project.bpm, 120),
+    timeSignature: normalizeTimeSignature(data.project.timeSignature, [4, 4]),
+  } : data.project);
   // 扩展声明：只有插件来源的工程才有。内置工程为 null，音素面板的行为
   // 与 M4 之前完全一致（只画宿主推导出来的那一份）。
   setProjectExtSchema(data.project && data.project.extSchema);

@@ -68,14 +68,22 @@ export function installAutoRelayout(targets, onRelayout) {
   document.addEventListener('visibilitychange', onVisibility);
 
   // ---- 3. 主进程 IPC 推送 ----
+  // IPC 触发单独去抖（~250ms 静默后才排一次 rAF）：拖拽缩放窗口时主进程的
+  // resize IPC 每帧到达，若每条都立即 schedule，全量重排会跟着每帧跑。
+  // 主进程侧只对 DevTools 开关发多次补发（multiShot），这里合并它们的尾包，
+  // 保证 DevTools 关闭后延迟应用的尺寸仍能收敛。ResizeObserver（主路径）
+  // 不受此去抖影响，尺寸变化的即时性由它保证。
+  let ipcDebounce = 0;
   let offIpc = null;
   if (window.electronAPI?.onRelayout) {
     try {
       offIpc = window.electronAPI.onRelayout(() => {
-        // DevTools 关闭时尺寸可能在数帧内才稳定，多推两次保证收敛。
-        schedule();
-        setTimeout(schedule, 60);
-        setTimeout(schedule, 200);
+        if (disposed) return;
+        if (ipcDebounce) clearTimeout(ipcDebounce);
+        ipcDebounce = setTimeout(() => {
+          ipcDebounce = 0;
+          schedule();
+        }, 250);
       });
     } catch (_) {}
   }
@@ -84,6 +92,8 @@ export function installAutoRelayout(targets, onRelayout) {
     disposed = true;
     if (raf) cancelAnimationFrame(raf);
     raf = 0;
+    if (ipcDebounce) clearTimeout(ipcDebounce);
+    ipcDebounce = 0;
     if (observer) {
       try { observer.disconnect(); } catch (_) {}
       observer = null;

@@ -24,9 +24,11 @@ import { clearPluginBlockingOverlay } from './pluginBlockingOverlay.js';
 // 2.4: 渲染进程此前没有统一的异常兜底策略，静默 catch 占全库 44.8%。
 // 清理型副作用（disconnect / stop / 退订）统一走 safeCleanup，失败留痕但不打断主流程。
 import safeCallModule from '../shared/safeCall.js';
+import projectMeta from '../shared/projectMeta.js';
 import { PROJECT_APPLIED_EVENT } from './constants.js';
 
 const { safeCleanup, safeCallAsync: _safeCallAsync } = safeCallModule;
+const { normalizeBpm: _normalizeProjectBpm } = projectMeta;
 
 // ==================== 插件后端接线 ====================
 
@@ -109,15 +111,31 @@ function _isTrackSegmentAudible(trackId, singersById, audibility) {
 }
 
 /**
+ * 播放侧统一的 bpm 兜底：0 / NaN / 负值一律按 120 处理。
+ *
+ * 为什么需要：`projectManager.loadProject` 用 `obj.project.bpm ?? 120` 赋值，
+ * `??` 只挡 null/undefined，手改过或外部生成的工程文件完全可以把 bpm 写成 0。
+ * 届时节拍→秒换算得到 Infinity/NaN：结束判定 `elapsed >= Infinity` 永不成立，
+ * 播放头走过内容末尾也不收尾（`_finishNaturally` 又会把 Infinity 折成 0）。
+ * 与主进程 svsIpc / apiInference 的 `effectiveBpm` 采用同一约定。
+ */
+function normalizeBpm(bpm) {
+  return _normalizeProjectBpm(bpm, 120);
+}
+
+/**
  * Calculate the maximum end sample across all accompaniment tracks.
  * @param {number} bpm - Project BPM
+ * @param {object} [options]
+ * @param {boolean} [options.includeInaudible=false] - Whether to include muted/non-solo tracks
  * @returns {number} Maximum end sample position
  */
-function getAccompanimentMaxEndSample(bpm) {
+function getAccompanimentMaxEndSample(bpm, { includeInaudible = false } = {}) {
+  const safeBpm = normalizeBpm(bpm);
   let maxEndSample = 0;
-  for (const track of getAccompanimentTracks()) {
-    const startSample = Math.round((track.accompanimentStartTime || 0) / bpm * 60 * SAMPLE_RATE);
-    const sourceLength = track.audioChannels?.[0]?.length || track.audioBuffer.length;
+  for (const track of getAccompanimentTracks({ includeInaudible })) {
+    const startSample = Math.round((track.accompanimentStartTime || 0) / safeBpm * 60 * SAMPLE_RATE);
+    const sourceLength = track.audioChannels?.[0]?.length || track.audioBuffer?.length || 0;
     const endSample = startSample + Math.ceil(sourceLength * SAMPLE_RATE / (track.audioSampleRate || SAMPLE_RATE));
     if (endSample > maxEndSample) maxEndSample = endSample;
   }
@@ -344,6 +362,7 @@ function _onBeforeUnloadForVisibility() {
 // Renderer-specific state:
 let _streamingActive = false;
 let _streamingFirstChunkOffsetSec = 0;  // First chunk's global position (for coordinate conversion)
+let _streamingVocalEndSec = 0;          // Furthest vocal fragment end in playhead seconds
 let _streamingAccEndSec = 0;            // Furthest accompaniment end in playhead seconds
 
 // 播放会话代数：取消后用户可能立刻再点播放，新会话会把 state.synthesisCancelled
@@ -382,11 +401,11 @@ function _clearAccompanimentNodes() {
  * @param {AudioNode} destination 通常是 state.gainNode
  * @param {number} baseCtxTime "offsetSec 那一刻"对应的 ctx.currentTime
  * @param {number} offsetSec 从时间轴的哪一秒开始播放
- * @param {number} maxDurationSec 最多播放多久（与人声长度对齐，避免人声结束后伴奏孤零零继续）
+ * @param {number|null} [maxDurationSec] 可选的播放时长上限；null/非有限值时不截断，播完整条伴奏
  */
 function _scheduleAccompaniment(ctx, destination, baseCtxTime, offsetSec, maxDurationSec, tracker) {
   _clearAccompanimentNodes();
-  const bpm = state.project.bpm;
+  const bpm = normalizeBpm(state.project?.bpm);
   // 调度所有有音频的伴奏轨（含不可听的），不可听轨由 applyAudibility 把增益设为 0。
   // 这样播放中按 Solo/Mute 时伴奏能即时跟着变，而不用重新调度 source。
   for (const track of getAccompanimentTracks({ includeInaudible: true })) {
@@ -553,18 +572,21 @@ function _finishNaturally(endSeconds) {
 function _finishStreamingPlayback() {
   console.log(`[MainPlay] PLAYBACK FINISHED | t=${Date.now()}`);
   state.streamingFinished = true;
+  // 流式前沿 = max(人声已交付/分片/混音末端, 伴奏末端)，作为播放头停留的统一末尾位置。
+  const frontier = Math.max(
+    getPlaybackContentEndSeconds(),
+    _scheduler ? _scheduler.bufferEndSec : 0,
+    _streamingVocalEndSec,
+    _streamingAccEndSec,
+  );
   // 流式路径不经过 stopAudioSource，需在这里清掉伴奏增益表，
   // 否则暂停/播完后 _gains 里仍是已停止的节点（滑块拖了"有值但无声"）。
   clearTrackGains();
   state.streamingSources = [];
   _streamingActive = false;
+  _streamingVocalEndSec = 0;
+  _streamingAccEndSec = 0;
   if (_scheduler) _scheduler.deactivate();
-  // 流式前沿 = max(人声 buffer 前沿, 伴奏末端)，作为播放头停留的末尾位置。
-  const frontier = Math.max(
-    _scheduler ? _scheduler.bufferEndSec : 0,
-    _streamingAccEndSec,
-    state.currentAudioData ? state.currentAudioData.length / SAMPLE_RATE : 0,
-  );
   _finishNaturally(frontier);
 }
 
@@ -655,6 +677,8 @@ function _abandonActiveSession() {
   state.synthesisCancelled = true;
   state.streamingFinished = true;
   _streamingActive = false;
+  _streamingVocalEndSec = 0;
+  _streamingAccEndSec = 0;
   for (const src of state.streamingSources) {
     if (!src) continue;
     safeCleanup('audioPlayback.src.stop', () => { src.onended = null; src.stop(); });
@@ -763,7 +787,7 @@ export async function playAll() {
     // mixAccompanimentIntoArray 混一次（无重采样/无增益），随后
     // _buildPlaybackChannels 又混一次，导致伴奏 +6dB 发虚。
     if (allFragments.length === 0 && accTracks.length > 0) {
-      const accMaxSamples = getAccompanimentMaxEndSample(state.project.bpm);
+      const accMaxSamples = getAccompanimentMaxEndSample(state.project.bpm, { includeInaudible: true });
       const silentVocal = new Float32Array(accMaxSamples);
       state.currentAudioData = silentVocal;
       // 纯伴奏不入签名：这份 buffer 的时长由伴奏轨道决定，与人声输入无关，
@@ -771,6 +795,8 @@ export async function playAll() {
       state.currentAudioSignature = null;
       state.currentAudioChannels = _buildPlaybackChannels(silentVocal, state.project.bpm, false);
       state.currentAudioBuffer = null;
+      state.trackSegments = [];
+      state.trackSegmentsReady = false;
       setTimeDisplay(formatTime(state.playbackPauseOffset));
       if (state.playbackPauseOffset > 0) {
         drawPausedPlayheadAt(state.playbackPauseOffset);
@@ -778,6 +804,14 @@ export async function playAll() {
       await startAudioPlayback(state.playbackPauseOffset);
       return;
     }
+
+    // 新一轮推理开始时丢弃旧混音，避免流式结束位置或失败回退沿用上一轮时长。
+    state.currentAudioData = null;
+    state.currentAudioSignature = null;
+    state.currentAudioChannels = null;
+    state.currentAudioBuffer = null;
+    state.trackSegments = [];
+    state.trackSegmentsReady = false;
 
     let globalFirstStart = Infinity;
     let globalLastEnd = 0;
@@ -802,6 +836,15 @@ export async function playAll() {
     // "记录下来的签名"与"真正送去推理的输入"是同一时刻的快照。
     const mySignature = computePlaybackSignature();
 
+    // 新一轮合成前先丢弃上一轮的流式前沿。两条路径都要清：_scheduler 只在
+    // _createScheduler() 里被赋值、从不置回 null，而 getPlaybackContentEndSeconds()
+    // 只看 _streamingActive 决定是否计入 bufferEndSec / _streaming*EndSec。
+    // 顺序合成路径不建 scheduler，若这里不清，上一首流式会话的末端会继续参与
+    // 本首的结束判定与 seek 上限。
+    _streamingActive = false;
+    _streamingVocalEndSec = 0;
+    _streamingAccEndSec = 0;
+
     if (inferenceOpts.diffStepChunk) {
       // === 流式合成路径 ===
       // 启用分块时使用 synthesizeMultiStreaming：按全局时间顺序交错推理各分片的 chunk，
@@ -814,7 +857,7 @@ export async function playAll() {
         // F2/F3：与分片编辑器 getClippedNotes 完全一致（inactive 过滤 + 排序 + 裁剪）
         const clippedNotes = computeActiveClippedNotes(fragment, fragment.notes);
         if (clippedNotes.length === 0) continue;
-        const pitchCurveF0 = buildFragmentPitchCurveF0(fragment, clippedNotes, state.project.bpm);
+        const pitchCurveF0 = buildFragmentPitchCurveF0(fragment, clippedNotes, normalizeBpm(state.project?.bpm));
         multiFragments.push({
           notes: clippedNotes,
           startTimeBeat: fragment.startTime,
@@ -850,7 +893,7 @@ export async function playAll() {
             melPostprocess: buildMelPostprocessPayload(
               fragment.postprocess || null,
               clippedNotes,
-              state.project.bpm,
+              normalizeBpm(state.project?.bpm),
               SAMPLE_RATE,
               SVS_HOP_SIZE,
             ),
@@ -877,6 +920,9 @@ export async function playAll() {
       // 重置 streaming scheduler 状态
       _streamingActive = false;
       _streamingFirstChunkOffsetSec = 0;
+      _streamingVocalEndSec = canStreamPlayback
+        ? (globalLastEnd / normalizeBpm(state.project.bpm)) * 60
+        : 0;
       _streamingAccEndSec = 0;
       _streamingStreamEnds = new Map();
       _createScheduler();
@@ -1001,7 +1047,7 @@ export async function playAll() {
                 accSource.connect(accGain).connect(state.gainNode);
                 // 登记给音量滑块 / M-S：流式路径同样支持播放中实时生效。
                 registerTrackGain(accTrack.id, accGain, accBaseGain, accAudible);
-                const accStartSec = (accTrack.accompanimentStartTime || 0) / state.project.bpm * 60;
+                const accStartSec = (accTrack.accompanimentStartTime || 0) / normalizeBpm(state.project.bpm) * 60;
                 const accScheduleTime = state.playbackStartTime + accStartSec;
                 const safeNow = ctx.currentTime + 0.01;
         // 必须先登记 onended / 计数，再 start()：极短 buffer 或已过期的
@@ -1154,7 +1200,7 @@ export async function playAll() {
       try {
         const result = await window.electronAPI.synthesizeMultiStreaming({
           fragments: multiFragments,
-          bpm: state.project.bpm,
+          bpm: normalizeBpm(state.project?.bpm),
         });
         // 返回结构升级为 { audio, segments }（4.4）；兼容旧主进程直接返回 Float32Array。
         const mixedAudio = result && !ArrayBuffer.isView(result) && result.audio ? result.audio : result;
@@ -1203,20 +1249,22 @@ export async function playAll() {
 
         if (!streamingStarted) {
           // 流式未启动（offset > 0 或无 chunk 到达）：回退到整段播放。
-          // 必须复位 _streamingActive：否则 startPlayheadAnimation 的流式兜底块
-          // 仍会生效（_scheduler.inferenceDone 已为真、前沿为 0），播放头会在
-          // 0.5s 后被误判为“已播完”而停止，音频却仍在出声。
+          // 必须复位 _streamingActive 与两个流式末端：只要它还是 true，
+          // getPlaybackContentEndSeconds() 就会把本轮 scheduler 的 bufferEndSec /
+          // 计划人声末端继续计入内容末尾，而整段播放真正能播的长度由
+          // currentAudioData 决定 —— 于是播放头在混音结束后仍往前走，靠兜底
+          // 停在错误位置。
           _streamingActive = false;
+          _streamingVocalEndSec = 0;
+          _streamingAccEndSec = 0;
           setTimeDisplay(formatTime(state.playbackPauseOffset));
           if (state.playbackPauseOffset > 0) {
             drawPausedPlayheadAt(state.playbackPauseOffset);
           }
           await startAudioPlayback(state.playbackPauseOffset);
-        } else if (!_streamingActive) {
-          // 流式播放已结束（所有 chunk 已播完）
-          setTimeDisplay(formatTime(0));
         }
-        // 否则流式播放仍在进行，playhead 动画已在运行，不重置 timeDisplay
+        // 流式已结束或仍在播放时，时间显示已由 _finishStreamingPlayback / stopPlayback /
+        // pausePlayback / updatePlayhead 各自维护，这里不再覆写成 0。
       } catch (error) {
         if (streamingChunkCleanup) { safeCleanup('audioPlayback.streamingChunkCleanup', streamingChunkCleanup); streamingChunkCleanup = null; }
         // 只有"最新一代"才能清理共享的流式状态：被取代的旧会话如果在这里停掉
@@ -1226,6 +1274,8 @@ export async function playAll() {
           // 停止已调度的流式 source
           state.streamingFinished = true;
           _streamingActive = false;
+          _streamingVocalEndSec = 0;
+          _streamingAccEndSec = 0;
           if (_scheduler) _scheduler.deactivate();
           for (const src of state.streamingSources) {
             if (!src) continue;
@@ -1237,7 +1287,8 @@ export async function playAll() {
       }
     } else {
       // === 顺序合成路径（未启用分块） ===
-      const totalSeconds = ((globalLastEnd - globalFirstStart) / state.project.bpm) * 60;
+      const seqBpm = normalizeBpm(state.project?.bpm);
+      const totalSeconds = ((globalLastEnd - globalFirstStart) / seqBpm) * 60;
       const totalFrags = allFragments.length;
       let completedFrags = 0;
 
@@ -1252,11 +1303,11 @@ export async function playAll() {
         if (clippedNotes.length === 0) { completedFrags++; continue; }
 
         // 该 fragment 的 pitchCurveF0（与分片编辑器 buildPitchCurveF0Data 等价）
-        const pitchCurveF0 = buildFragmentPitchCurveF0(fragment, clippedNotes, state.project.bpm);
+        const pitchCurveF0 = buildFragmentPitchCurveF0(fragment, clippedNotes, seqBpm);
 
         const audioData = await window.electronAPI.synthesizeSVS({
           notes: clippedNotes,
-          bpm: state.project.bpm,
+          bpm: seqBpm,
           options: attachPluginBackend({
             f0Envelope: null,
             pitchCurveF0,
@@ -1283,7 +1334,7 @@ export async function playAll() {
             melPostprocess: buildMelPostprocessPayload(
               fragment.postprocess || null,
               clippedNotes,
-              state.project.bpm,
+              seqBpm,
               SAMPLE_RATE,
               SVS_HOP_SIZE,
             ),
@@ -1295,14 +1346,14 @@ export async function playAll() {
         // 相对 fragment），而非 fragment 起点。前置零样本使 paddedAudio[0] 对齐到
         // fragment 起点，与下游 startSample = fragment.startTime→sample 的混音逻辑
         // 协作，最终将 audioData[0] 放置在首音符的全局位置，与 MIDI note 对齐。
-        const expectedSamples = Math.ceil((fragment.duration / state.project.bpm) * 60 * SAMPLE_RATE);
+        const expectedSamples = Math.ceil((fragment.duration / seqBpm) * 60 * SAMPLE_RATE);
         // F2：取 min(start) 而非首元素 —— 乱序时首元素可能不是最早的音符，
       // 会让整段音频被前置静音平移（实测乱序首元素 start=8 拍 → 偏移 4.00s）。
-      const firstNoteOffsetSample = Math.floor((firstNoteStart(clippedNotes) / state.project.bpm) * 60 * SAMPLE_RATE);
+      const firstNoteOffsetSample = Math.floor((firstNoteStart(clippedNotes) / seqBpm) * 60 * SAMPLE_RATE);
         const requiredLength = Math.max(expectedSamples, firstNoteOffsetSample + audioData.length);
         const paddedAudio = new Float32Array(requiredLength);
         paddedAudio.set(audioData, firstNoteOffsetSample);
-        const envelopedAudio = _applyFragmentVolumeEnvelope(paddedAudio, fragment, state.project.bpm);
+        const envelopedAudio = _applyFragmentVolumeEnvelope(paddedAudio, fragment, seqBpm);
         audioResults.push({
           audioData: envelopedAudio,
           startTimeBeat: fragment.startTime,
@@ -1318,14 +1369,14 @@ export async function playAll() {
       }
 
       const maxEndBeat = globalLastEnd;
-      const vocalTotalSamples = Math.ceil(((maxEndBeat / state.project.bpm) * 60) * SAMPLE_RATE);
+      const vocalTotalSamples = Math.ceil(((maxEndBeat / seqBpm) * 60) * SAMPLE_RATE);
       // Account for accompaniment tracks that may extend beyond vocal fragments
-      const accMaxSamples = getAccompanimentMaxEndSample(state.project.bpm);
+      const accMaxSamples = getAccompanimentMaxEndSample(seqBpm);
       const totalSamples = Math.max(vocalTotalSamples, accMaxSamples);
       const mixedAudio = new Float32Array(totalSamples);
 
       for (const result of audioResults) {
-        const startSample = Math.round((result.startTimeBeat / state.project.bpm * 60) * SAMPLE_RATE);
+        const startSample = Math.round((result.startTimeBeat / seqBpm * 60) * SAMPLE_RATE);
         const samplesToMix = result.audioData.length;
         for (let i = 0; i < samplesToMix; i++) {
           const targetIndex = startSample + i;
@@ -1339,14 +1390,14 @@ export async function playAll() {
       throwIfCancelled();
       state.currentAudioData = mixedAudio;
       state.currentAudioSignature = mySignature;
-      state.currentAudioChannels = _buildPlaybackChannels(mixedAudio, state.project.bpm, false);
+      state.currentAudioChannels = _buildPlaybackChannels(mixedAudio, seqBpm, false);
 
       // 按 trackId 生成稀疏分片（4.3）：每个分片记自己的绝对起点与音频。
       // 共享播放据此"一轨一 source 接一轨一 GainNode"，M/S 才能实时生效。
       // currentAudioData 仍是所有 segment 的叠加，保持时长/MCP/独占输出等旧消费方不变。
       state.trackSegments = audioResults.map((r) => ({
         trackId: r.singerId,
-        startSample: Math.round((r.startTimeBeat / state.project.bpm * 60) * SAMPLE_RATE),
+        startSample: Math.round((r.startTimeBeat / seqBpm * 60) * SAMPLE_RATE),
         audio: r.audioData,
       }));
       state.trackSegmentsReady = true;
@@ -1494,7 +1545,7 @@ export function computePlaybackSignature() {
   return computeProjectSignature({
     fragments: trackManager.getFragments(),
     singers: trackManager.getSingers(),
-    bpm: state.project.bpm,
+    bpm: normalizeBpm(state.project?.bpm),
     autoShift: !!dom.autoShiftCheck?.checked,
     inferenceOpts: getPreviewInferenceOptions(),
   });
@@ -1541,8 +1592,10 @@ export function applyAudioSettings() {
 }
 
 export async function startAudioPlayback(offset) {
-  if (!state.currentAudioData || state.currentAudioData.length === 0) {
-    return;
+  const contentEndSec = getPlaybackContentEndSeconds();
+  if (contentEndSec <= 0) return;
+  if (offset >= contentEndSec - 1e-3) {
+    offset = 0;
   }
 
   await loadAudioSettings();
@@ -1566,13 +1619,14 @@ export async function startAudioPlayback(offset) {
  *   离线渲染一次性混好即可。
  */
 function _buildPlaybackChannels(vocalMono, bpm, includeAccompaniment = true) {
+  const safeBpm = normalizeBpm(bpm);
   const tracks = includeAccompaniment ? getAccompanimentTracks() : [];
   const maxChannels = Math.max(2, ...tracks.map(t => t.audioChannels?.length || 1));
   const result = Array.from({ length: maxChannels }, () => new Float32Array(vocalMono.length));
   for (let ch = 0; ch < maxChannels; ch++) result[ch].set(vocalMono);
   for (const track of tracks) {
     const src = track.audioChannels?.length ? track.audioChannels : [track.audioBuffer];
-    const start = Math.round((track.accompanimentStartTime || 0) / bpm * 60 * SAMPLE_RATE);
+    const start = Math.round((track.accompanimentStartTime || 0) / safeBpm * 60 * SAMPLE_RATE);
     for (let ch = 0; ch < maxChannels; ch++) {
       const input = src[Math.min(ch, src.length - 1)];
       const srcRate = track.audioSampleRate || SAMPLE_RATE;
@@ -1644,7 +1698,15 @@ function _buildAudibleVocalMono() {
  * 最后下混为单声道（decibri 的 PCM 写入是按单声道数据组织的）。
  */
 function _buildExclusiveMonoMix() {
-  const channels = _buildPlaybackChannels(_buildAudibleVocalMono(), state.project.bpm, true);
+  const vocal = _buildAudibleVocalMono();
+  const accMaxSamples = getAccompanimentMaxEndSample(state.project?.bpm, { includeInaudible: true });
+  const targetLength = Math.max(vocal.length, accMaxSamples);
+  let paddedVocal = vocal;
+  if (targetLength > vocal.length) {
+    paddedVocal = new Float32Array(targetLength);
+    paddedVocal.set(vocal);
+  }
+  const channels = _buildPlaybackChannels(paddedVocal, state.project?.bpm, true);
   if (channels.length === 1) return channels[0];
   const length = channels[0].length;
   const mono = new Float32Array(length);
@@ -1693,6 +1755,7 @@ function _settleSharedPlaybackEnd(tracker) {
     // 播放刚启动就结束（用户拖拽到接近末尾）：保留当前位置，不重置到 0。
     // 同样要停掉仍在响的伴奏（P1-3）：此时所有 source 的 onended 都已触发，
     // stopAudioSource 幂等且只清残留，不会影响已结束的 source。
+    state.isPlaying = false;
     stopAudioSource();
     setTimeDisplay(formatTime(state.playbackPauseOffset));
     drawPausedPlayheadAt(state.playbackPauseOffset);
@@ -1705,11 +1768,14 @@ function _settleSharedPlaybackEnd(tracker) {
 }
 
 /**
- * 当前可播内容的末尾（秒）：人声分片末端、完整混音时长、伴奏末端三者取最大。
- * 用于判断 offset 是否已落在内容之外（P1-2：末尾再按 Play 必须回 0 重播），
- * 也用于 P1-3 的自然结束哨兵（结束位置不能只取最后一个人声分片）。
+ * 当前可播内容的末尾（秒）：
+ *   · 人声分片末端（state.trackSegments）
+ *   · 完整混音时长（state.currentAudioData）
+ *   · 伴奏末端（含静音/非独奏轨，确保播中实时 M/S 恢复与播放头终点一致）
+ *   · （流式播放进行中）流式人声末端 / buffer 前沿 / 已调度伴奏末端
+ * 统一用于结束位置计算、重播回零判定、拖拽/seek 上限、独占时长及 MCP 状态上报。
  */
-function _getSharedContentEndSec() {
+export function getPlaybackContentEndSeconds() {
   let end = 0;
   if (state.trackSegmentsReady === true && Array.isArray(state.trackSegments)) {
     for (const seg of state.trackSegments) {
@@ -1720,8 +1786,15 @@ function _getSharedContentEndSec() {
   if (state.currentAudioData && state.currentAudioData.length) {
     end = Math.max(end, state.currentAudioData.length / SAMPLE_RATE);
   }
-  end = Math.max(end, getAccompanimentMaxEndSample(state.project.bpm) / SAMPLE_RATE);
+  end = Math.max(end, getAccompanimentMaxEndSample(state.project?.bpm, { includeInaudible: true }) / SAMPLE_RATE);
+  if (_streamingActive && _scheduler) {
+    end = Math.max(end, _scheduler.bufferEndSec, _streamingVocalEndSec, _streamingAccEndSec);
+  }
   return end;
+}
+
+function _getSharedContentEndSec() {
+  return getPlaybackContentEndSeconds();
 }
 
 export function startSharedPlayback(offset) {
@@ -1810,22 +1883,29 @@ export function startSharedPlayback(offset) {
   } else {
     // 回退路径：单条完整混音（伴奏仍在下方独立调度）。
     const channels = state.currentAudioChannels?.length ? state.currentAudioChannels : [state.currentAudioData];
-    const audioBuffer = context.createBuffer(channels.length, channels[0].length, SAMPLE_RATE);
-    for (let ch = 0; ch < channels.length; ch++) audioBuffer.getChannelData(ch).set(channels[ch]);
-    state.currentAudioBuffer = audioBuffer;
+    const audioLen = channels[0]?.length || 0;
+    const audioDurSec = audioLen / SAMPLE_RATE;
+    if (offset < audioDurSec) {
+      const audioBuffer = context.createBuffer(channels.length, audioLen, SAMPLE_RATE);
+      for (let ch = 0; ch < channels.length; ch++) audioBuffer.getChannelData(ch).set(channels[ch]);
+      state.currentAudioBuffer = audioBuffer;
 
-    const source = context.createBufferSource();
-    source.buffer = audioBuffer;
-    source.connect(state.gainNode);
-    source.start(startAt, offset);
-    state.currentAudioSource = source;
-    tracker.watch(source);
+      const source = context.createBufferSource();
+      source.buffer = audioBuffer;
+      source.connect(state.gainNode);
+      source.start(startAt, offset);
+      state.currentAudioSource = source;
+      tracker.watch(source);
+    } else {
+      state.currentAudioBuffer = null;
+      state.currentAudioSource = null;
+    }
   }
 
   // 伴奏独立调度：所有伴奏轨都调度，不可听的由 applyAudibility 把增益设为 0。
-  // P1-3: 伴奏 source 纳入结束计数；outro 比人声长时不会提前收尾，收尾时统一停掉。
-  const vocalDurSec = (state.currentAudioData?.length || 0) / SAMPLE_RATE;
-  _scheduleAccompaniment(context, state.gainNode, startAt, offset, Math.max(0, vocalDurSec - offset), tracker);
+  // P1-3: 伴奏 source 纳入结束计数；不按人声长度截断，确保更长的伴奏能完整播完，
+  // 并在所有人声与伴奏 source 结束后统一停到末尾。
+  _scheduleAccompaniment(context, state.gainNode, startAt, offset, null, tracker);
 
   // P1-2: 若一条 source 都没调度成功（例如所有分片都在 offset 之后但数据为空），
   // 绝不能置 isPlaying=true 启动 rAF —— 那会是"假播放"（时间码走但没声音、Pause 失效）。
@@ -1926,7 +2006,7 @@ export async function startExclusivePlayback(offset) {
         setTransport(TRANSPORT.PAUSED);
       } else {
         // 自然播放结束：停在末尾（不回 0，播放头保持可见），视口以末尾为锚点复位。
-        _finishNaturally(state.currentAudioData ? state.currentAudioData.length / SAMPLE_RATE : state.playbackPauseOffset);
+        _finishNaturally(getPlaybackContentEndSeconds() || state.playbackPauseOffset);
       }
     });
 
@@ -1986,8 +2066,8 @@ export function startExclusivePlayheadAnimation(removeEndedListener, playbackSta
     // 活性心跳：看门狗与恢复逻辑据此判断循环是否真的在跑（rAF id 不算数）。
     _lastExclusiveTickAt = Date.now();
 
-    const elapsed = Date.now() / 1000 - state.playbackStartTime;
-    const duration = state.currentAudioData ? state.currentAudioData.length / SAMPLE_RATE : 0;
+    const elapsed = Math.max(0, Date.now() / 1000 - state.playbackStartTime);
+    const duration = getPlaybackContentEndSeconds();
 
     if (elapsed >= duration) {
       // 兜底检查：rAF 检测到 elapsed >= duration（onAudioEnded IPC 可能未及时触发）
@@ -2040,6 +2120,10 @@ export function stopExclusivePlayback() {
 }
 
 export function pausePlayback() {
+  // 暂停即拆看门狗：它只在播放期有意义，停止/暂停后不必每 400ms 空转。
+  // 下次起播时 startPlayheadAnimation / startExclusivePlayheadAnimation 会重建
+  // （_ensureLoopWatchdog 幂等）。
+  _teardownLoopWatchdog();
   // 无条件停掉独占输出：失败回退到共享模式后 useExclusiveMode 已是 false，
   // 但主进程那一路"没有回执、UI 认为没在播"的播放可能仍在出声。只按标志
   // 判断会漏掉它，表现就是暂停/停止都按不动、清唱停不下来。
@@ -2051,6 +2135,15 @@ export function pausePlayback() {
     return;
   }
 
+  // 流式前沿属于"这一轮正在交付的播放"。暂停即打断本轮，必须先无条件丢掉：
+  // 只在 streamingSources.length > 0 的分支里复位的话，"首 chunk 还没发声就暂停"
+  // 会留下 _streamingActive=true，而 getPlaybackContentEndSeconds() 只看这个标志
+  // 决定是否计入流式末端 → 内容末尾被一轮从未真正出声的会话撑住，seek 上限和
+  // 结束判定全都跟着错。
+  _streamingActive = false;
+  _streamingVocalEndSec = 0;
+  _streamingAccEndSec = 0;
+
   // 流式播放暂停：停止所有流式 source，记录当前位置
   if (state.streamingSources && state.streamingSources.length > 0) {
     const context = getAudioContext();
@@ -2058,7 +2151,6 @@ export function pausePlayback() {
     const elapsed = getAudibleElapsedSec(context, state.playbackStartTime);
     state.playbackPauseOffset = Math.max(0, elapsed);
     state.streamingFinished = true;
-    _streamingActive = false;
     for (const src of state.streamingSources) {
       if (!src) continue;  // 已 onended 释放的中间 chunk 跳过
       safeCleanup('audioPlayback.src.stop', () => { src.onended = null; src.stop(); });
@@ -2110,6 +2202,8 @@ export function pausePlayback() {
 }
 
 export function stopPlayback() {
+  // 同 pausePlayback：停止即拆看门狗，避免停止后定时器永久空转。
+  _teardownLoopWatchdog();
   // 合成中被取消 vs 播放中被停止，是两种语义，收尾不同：
   //   · 合成中取消：手上的音频可能只写了一半，必须丢弃，不能让下次 Play 复用。
   //   · 播放中停止：渲染结果已经完整，只是用户不想继续听。丢弃它会让下一次
@@ -2123,6 +2217,11 @@ export function stopPlayback() {
   // 立即关闭流式 chunk 接收：监听器可能还没撤掉，旧会话的迟到 chunk 不能再
   // 启动播放或重置时间基准（播放头位置错误 + 重复播放的直接来源）。
   state.streamingFinished = true;
+  // 同 pausePlayback：停止一定意味着本轮流式交付结束，复位不能依赖
+  // streamingSources 已经建起来（首 chunk 未发声时按停止就是这种情况）。
+  _streamingActive = false;
+  _streamingVocalEndSec = 0;
+  _streamingAccEndSec = 0;
   // 解除推理等待冻结（等待在途 suspend 落地后再 resume，避免冻结泄漏）
   if (_scheduler) _scheduler.deactivate();
   if (state.isSynthesizing) {
@@ -2140,8 +2239,6 @@ export function stopPlayback() {
   }
   // 停止流式播放
   if (state.streamingSources && state.streamingSources.length > 0) {
-    state.streamingFinished = true;
-    _streamingActive = false;
     for (const src of state.streamingSources) {
       if (!src) continue;  // 已 onended 释放的中间 chunk 跳过
       safeCleanup('audioPlayback.src.stop', () => { src.onended = null; src.stop(); });
@@ -2283,11 +2380,22 @@ export function resynthesizePlayback() {
  * 等用户点击 Play 时从该位置开始。
  */
 export async function seekPlayback(newOffset) {
+  const duration = getPlaybackContentEndSeconds();
+  const margin = duration > 0.1 ? 0.05 : duration * 0.5;
+  const clamped = duration > 0
+    ? Math.max(0, Math.min(duration - margin, newOffset))
+    : Math.max(0, newOffset);
+
+  // 边界算完之后立刻丢掉流式前沿（同 pausePlayback）：拖播放头意味着放弃本轮流式
+  // 交付，残留 _streamingActive=true 会让后续 seek 一直沿用这一轮的末端。
+  _streamingActive = false;
+  _streamingVocalEndSec = 0;
+  _streamingAccEndSec = 0;
+
   // 流式播放中拖拽 playhead：停止流式播放，记录位置。
   // 合成仍在后台进行，完成后 state.currentAudioData 会被设置，用户可从该位置按 Play 继续播放。
   if (state.streamingSources && state.streamingSources.length > 0) {
     state.streamingFinished = true;
-    _streamingActive = false;
     for (const src of state.streamingSources) {
       if (!src) continue;  // 已 onended 释放的中间 chunk 跳过
       safeCleanup('audioPlayback.src.stop', () => { src.onended = null; src.stop(); });
@@ -2299,7 +2407,7 @@ export async function seekPlayback(newOffset) {
       cancelAnimationFrame(state.playheadRaf);
       state.playheadRaf = null;
     }
-    state.playbackPauseOffset = Math.max(0, newOffset);
+    state.playbackPauseOffset = clamped;
     setTransport(TRANSPORT.PAUSED);
     drawPausedPlayheadAt(state.playbackPauseOffset);
     setTimeDisplay(formatTime(state.playbackPauseOffset));
@@ -2309,16 +2417,11 @@ export async function seekPlayback(newOffset) {
   const audioData = state.currentAudioData;
   if (!audioData || audioData.length === 0) {
     // 没有缓存的音频：仅记录用户选择的位置，等合成后从这里开始
-    state.playbackPauseOffset = Math.max(0, newOffset);
+    state.playbackPauseOffset = clamped;
     drawPausedPlayheadAt(state.playbackPauseOffset);
     setTimeDisplay(formatTime(state.playbackPauseOffset));
     return;
   }
-
-  // 限制到 [0, duration - margin)，余量 50ms 防止拖拽到接近末尾时 source 立即结束
-  const duration = audioData.length / SAMPLE_RATE;
-  const margin = duration > 0.1 ? 0.05 : duration * 0.5;
-  const clamped = Math.max(0, Math.min(duration - margin, newOffset));
 
   // 停止当前播放（保留 currentAudioData，不 null）
   // 独占输出无条件兜底（幂等）；共享模式再清 WebAudio 侧的 source 与伴奏。
@@ -2342,17 +2445,22 @@ export async function seekPlayback(newOffset) {
  * 用于事件处理器的 hit-test 与 tooltip 显示。
  */
 export function getCurrentPlaybackSeconds() {
+  const end = getPlaybackContentEndSeconds();
+  const clampToContent = (position) => {
+    const safe = Math.max(0, position);
+    return end > 0 ? Math.min(safe, end) : safe;
+  };
   if (state.isPlaying) {
     if (state.useExclusiveMode) {
-      return Math.max(0, Date.now() / 1000 - state.playbackStartTime);
+      return clampToContent(Date.now() / 1000 - state.playbackStartTime);
     }
     if (state.audioContext) {
       // hit test / tooltip 用的是"用户看到并听到的位置"，与播放头同一基准。
-      return getAudibleElapsedSec(state.audioContext, state.playbackStartTime);
+      return clampToContent(getAudibleElapsedSec(state.audioContext, state.playbackStartTime));
     }
     return 0;
   }
-  return state.playbackPauseOffset || 0;
+  return clampToContent(state.playbackPauseOffset || 0);
 }
 
 export function stopAudioSource() {
@@ -2431,39 +2539,29 @@ export function startPlayheadAnimation() {
     // 窗口最小化时 rAF 会被挂起，由 _ensureStreamingWatchdog 兜底检测。
     if (_enterStreamingWaitIfUnderrun(context, renderedElapsed)) return;
 
-    // 流式播放兜底停止：推理已完成且 playhead 越过播放前沿后，
-    // 说明所有已调度的 source 已播完（或 onended 清理未触发）。
-    // 此时无音频可播，必须停止 rAF，否则 playhead 持续在静音区前进。
-    // 0.5s 容差防止 chunk 边界抖动导致误停。
-    // 播放前沿取 {人声 chunk 前沿, 伴奏结束位置} 的最大值，避免伴奏长于
-    // 人声时在人声结束后就提前停止（会截断仍在播放的伴奏）。
-    // 仅在流式调度器存在时访问其字段；非流式路径（_scheduler === null）不进入此分支，
-    // 否则首帧会抛 TypeError 且 playheadRaf 残留，导致后续启动被幂等保护短路。
-    if (_streamingActive && _scheduler) {
-      const totalFrontierSec = Math.max(_scheduler.bufferEndSec, _streamingAccEndSec);
-      if (_scheduler.inferenceDone && renderedElapsed >= totalFrontierSec + 0.5) {
+    // 自然播完的统一兜底：播放头越过"可播内容末尾"（人声分片末端、整段混音、
+    // 伴奏 outro、流式前沿取最大）即收尾，否则 rAF 会持续在静音区前进。
+    const duration = getPlaybackContentEndSeconds();
+    if (duration > 0 && renderedElapsed >= duration) {
+      // 流式会话必须走 _finishStreamingPlayback 收尾：它负责清分轨/伴奏增益表、
+      // 丢弃 streamingSources、复位 _streaming* 前沿并停用 scheduler 看门狗。
+      // 直接调 _finishNaturally 会把 _streamingActive 留在 true —— 而 _scheduler
+      // 只在 _createScheduler() 里赋值、从不置 null，内容末尾只由该标志决定是否
+      // 计入流式前沿。漏掉这一步的下一轮播放会把上一首的 bufferEndSec 当成末尾：
+      // 表现为播放头走过末尾不收尾，或停在上一首歌的时长处。
+      if (_streamingActive) {
         if (!state.streamingFinished) {
-          state.streamingFinished = true;
-          _streamingActive = false;
           for (const src of (state.streamingSources || [])) {
             if (!src) continue;
             safeCleanup('audioPlayback.src.stop', () => { src.onended = null; src.stop(); });
           }
-          state.streamingSources = [];
-          // 自然播完：停在末尾（不回 0），播放头保持可见。
-          _finishNaturally(totalFrontierSec);
+          _finishStreamingPlayback();
         }
         return;
       }
-    }
-
-    if (state.currentAudioBuffer) {
-      const duration = state.currentAudioBuffer.duration;
-      if (renderedElapsed >= duration) {
-        // 兜底判定自然结束：停末尾（不回 0），播放头保持可见。
-        _finishNaturally(duration);
-        return;
-      }
+      // 兜底判定自然结束：停末尾（不回 0），播放头保持可见。
+      _finishNaturally(duration);
+      return;
     }
 
     setTimeDisplay(formatTime(elapsed));
@@ -2612,6 +2710,7 @@ export async function runExportJob(opts) {
     } catch (_) {}
   }
 
+  const exportBpm = normalizeBpm(state.project?.bpm);
   try {
     for (const fragment of allFragments) {
       const singer = singerMap.get(fragment.singerId);
@@ -2628,11 +2727,11 @@ export async function runExportJob(opts) {
       const clippedNotes = computeActiveClippedNotes(fragment, fragment.notes);
       if (clippedNotes.length === 0) continue;
 
-      const pitchCurveF0 = buildFragmentPitchCurveF0(fragment, clippedNotes, state.project.bpm);
+      const pitchCurveF0 = buildFragmentPitchCurveF0(fragment, clippedNotes, exportBpm);
 
       const audioData = await window.electronAPI.synthesizeSVS({
         notes: clippedNotes,
-        bpm: state.project.bpm,
+        bpm: exportBpm,
         options: attachPluginBackend({
           refAudioWavBuffer: singer?.wavBuffer || null,
           refMidiNotes: singer?.midiNotes || null,
@@ -2663,7 +2762,7 @@ export async function runExportJob(opts) {
           melPostprocess: buildMelPostprocessPayload(
             fragment.postprocess || null,
             clippedNotes,
-            state.project.bpm,
+            exportBpm,
             SAMPLE_RATE,
             SVS_HOP_SIZE,
           ),
@@ -2675,10 +2774,10 @@ export async function runExportJob(opts) {
       // 相对 fragment），而非 fragment 起点。前置零样本使 paddedAudio[0] 对齐到
       // fragment 起点，与下游 startSample = fragment.startTime→sample 的混音逻辑
       // 协作，最终将 audioData[0] 放置在首音符的全局位置，与 MIDI note 对齐。
-      const expectedSamples = Math.ceil((fragment.duration / state.project.bpm) * 60 * SAMPLE_RATE);
+      const expectedSamples = Math.ceil((fragment.duration / exportBpm) * 60 * SAMPLE_RATE);
       // F2：取 min(start) 而非首元素 —— 乱序时首元素可能不是最早的音符，
       // 会让整段音频被前置静音平移（实测乱序首元素 start=8 拍 → 偏移 4.00s）。
-      const firstNoteOffsetSample = Math.floor((firstNoteStart(clippedNotes) / state.project.bpm) * 60 * SAMPLE_RATE);
+      const firstNoteOffsetSample = Math.floor((firstNoteStart(clippedNotes) / exportBpm) * 60 * SAMPLE_RATE);
       const requiredLength = Math.max(expectedSamples, firstNoteOffsetSample + audioData.length);
       const paddedAudio = new Float32Array(requiredLength);
       paddedAudio.set(audioData, firstNoteOffsetSample);
@@ -2689,7 +2788,7 @@ export async function runExportJob(opts) {
 
       // 与 playAll 的 globalLastEnd 一致：结束位置 = 分片起点 + 相对时长，
       // 否则起点靠后的分片会被静默截断丢弃。
-      const fragEndSec = ((fragment.startTime + fragment.duration) / state.project.bpm) * 60;
+      const fragEndSec = ((fragment.startTime + fragment.duration) / exportBpm) * 60;
       if (fragEndSec > maxDuration) maxDuration = fragEndSec;
 
       // 完成一个分片后更新总体进度（onSVSProgress 只在推理过程中触发，
@@ -2710,13 +2809,13 @@ export async function runExportJob(opts) {
 
   // 伴奏长度只在真的要混伴奏时才算：仅人声导出若多出一段静音尾巴，
   // 用户会以为"导出把结尾截多了"。
-  const accMaxSamples = wantAccompaniment ? getAccompanimentMaxEndSample(state.project.bpm) : 0;
+  const accMaxSamples = wantAccompaniment ? getAccompanimentMaxEndSample(exportBpm) : 0;
   const totalSamples = Math.max(Math.ceil(maxDuration * SAMPLE_RATE), accMaxSamples);
 
   const mixedAudio = new Float32Array(totalSamples);
 
   for (const result of audioResults) {
-    const startSample = Math.round((result.startTimeBeat / state.project.bpm * 60) * SAMPLE_RATE);
+    const startSample = Math.round((result.startTimeBeat / exportBpm * 60) * SAMPLE_RATE);
     const samplesToMix = result.audioData.length;
 
     for (let i = 0; i < samplesToMix; i++) {
@@ -2728,7 +2827,7 @@ export async function runExportJob(opts) {
   }
 
   // 第三参决定伴奏是否参与混音：仅人声时传 false，得到的是纯人声声道。
-  const mixedChannels = _buildPlaybackChannels(mixedAudio, state.project.bpm, wantAccompaniment);
+  const mixedChannels = _buildPlaybackChannels(mixedAudio, exportBpm, wantAccompaniment);
   const interleaved = new Float32Array(totalSamples * mixedChannels.length);
   for (let i = 0; i < totalSamples; i++) {
     for (let ch = 0; ch < mixedChannels.length; ch++) interleaved[i * mixedChannels.length + ch] = mixedChannels[ch][i];

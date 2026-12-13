@@ -99,6 +99,8 @@ typings/
 
 # Webpack
 .webpack/
+# 本地构建备份（人工改名移开 .webpack 时产生，动辄上百 MB）
+.webpack.bak.*/
 
 # Vite
 .vite/
@@ -311,3 +313,12 @@ core.*
 int8_w8a8_output/
 calibrate/data/
 .tmp-profile/
+
+# --- 本地 AI 助手 / 调试产物 ----------------------------------------------
+# .qwen/：AI 编码助手的本地配置（与 .trae/、.atomcode/ 同类）。
+.qwen/
+qwen-code-export-*.md
+# _tmp_ui_check/：UI 回归时用 CDP 抓的截图与布局快照，随用随删。
+_tmp_ui_check/
+# scripts/_probe_*.js：一次性验证契约的探针脚本，不属于长期工具链。
+scripts/_probe_*.js

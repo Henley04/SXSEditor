@@ -8,6 +8,8 @@ const { wsolaCrossfadeMel } = require('./wsola');
 const { resolveCfgAtStep, applyDynamicThreshold } = require('./cfgSchedule');
 const { resolveQDrift, buildQDriftCtx, readQDriftEnabled: _readQDriftEnabled } = require('./qdrift');
 const { summarizeXt, formatXtStats, findNonFiniteIndex } = require('./diffusionStats.js');
+// 崩溃安全日志：扩散步进是 GPU 长跑段，崩溃时只有写盘面包屑能留下进度。
+const crashLog = require('../workerCrashLog');
 
 // One fallback notice per loaded diffStep session, not once per streaming chunk.
 // WeakSet follows session lifetime without retaining disposed sessions.
@@ -943,6 +945,7 @@ class Diffusion {
                 // 事件循环能在 await 期间处理 cancel 消息，这里即可及时抛出。
                 throwIfCancelled(abortSignal);
                 currentStep = step;
+                crashLog.stepThrottled('diff.step', 'diff.step', { step, totalSteps, nfe: totalNFE, frames: xt.data.length }, 120);
                 const { nfe } = await sampler.step({
                     evalDiffStep, combine, step, totalSteps,
                     xtData: xt.data, buffers, qdrift: qdriftCtx,
@@ -1567,6 +1570,7 @@ class Diffusion {
                 throwIfCancelled(abortSignal);
                 const spec = specs[ci];
                 console.log(`[DiffusionChunk] chunk ${ci}/${totalChunks}: frames[${spec.chunkStart},${spec.chunkEnd})=${spec.currentChunkFrames}frames`);
+                crashLog.step('diff.chunk', { chunk: ci, totalChunks, frames: spec.currentChunkFrames, start: spec.chunkStart, end: spec.chunkEnd, steps: totalSteps });
 
                 const { newCommitted } = await this._runSingleDiffusionChunk(
                     ctx, spec, onProgress,

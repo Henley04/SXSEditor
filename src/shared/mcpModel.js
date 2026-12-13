@@ -6,6 +6,8 @@
  * mocha and reused by any front-end that needs to build project payloads.
  */
 
+const { parsePositiveBpm, parseTimeSignature } = require('./projectMeta');
+
 function validationError(field, message, hint) {
   const err = new Error(message);
   err.code = 'VALIDATION_ERROR';
@@ -75,12 +77,11 @@ function validateProjectDoc(doc) {
     return { valid: false, errors: [{ field: '(root)', message: 'project document must be an object' }] };
   }
   if (doc.project) {
-    if (doc.project.bpm !== undefined && !(Number(doc.project.bpm) > 0)) {
-      errors.push({ field: 'project.bpm', message: 'bpm must be > 0' });
+    if (doc.project.bpm !== undefined && parsePositiveBpm(doc.project.bpm) === null) {
+      errors.push({ field: 'project.bpm', message: 'bpm must be a positive finite number' });
     }
     if (doc.project.timeSignature !== undefined) {
-      const ts = doc.project.timeSignature;
-      if (!Array.isArray(ts) || ts.length !== 2 || !ts.every((v) => Number.isInteger(v) && v > 0)) {
+      if (parseTimeSignature(doc.project.timeSignature) === null) {
         errors.push({ field: 'project.timeSignature', message: 'timeSignature must be [numerator, denominator]' });
       }
     }

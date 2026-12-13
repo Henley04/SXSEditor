@@ -17,6 +17,8 @@ if (_ORT_DEBUG_ENABLED) {
 
 const path = require('node:path');
 const fs = require('node:fs');
+// 崩溃安全日志：worker 内已安装时写盘，主进程/测试里是 no-op。
+const crashLog = require('../workerCrashLog');
 // 惰性 ORT：native addon 的加载推迟到首次真正访问 ort.* 时（见 ortRuntime.js）。
 // 此前这里是顶层 require —— 它位于 SVS 管线的必经路径上，冷启动时只要 require 了
 // pipeline 就等于把 ORT 及其 DML/WinML 依赖 DLL 全部拉起。
@@ -617,16 +619,15 @@ const WINML_ELIGIBLE_KEYS = new Set([
   'preflow', 'condEmb', 'diffStep', 'vocoder', 'sifigan',
 ]);
 
-// TRT-RTX 例外名单：这些模型**仍留在上面那份 WinML 白名单里**（主模型身份、
-// EP 上报与回退策略都不变），但不为它们创建 NvTensorRTRTX 会话，固定交给
-// DML。preflow 的理由：输入长度等于歌词 token 数，几乎每次合成都落在引擎
-// 编译 profile 之外（日志里可见 setInputShape / enqueue 失败后回落），而模型
-// 只有 8MB，TRT 的 engine 编译与校验开销远大于它本身的推理耗时。
-// 注意：只排除 NvTensorRTRTX —— 用户手动指定的其它 WinML EP（OpenVINO/NPU）
-// 仍然生效，别把它写成"整条 WinML 分支跳过"。
-const TRT_RTX_EXCLUDED_KEYS = new Set([
-  'preflow',
-]);
+// 历史：preflow 因"engine 编译成本 > 推理收益"被排除出 TRT-RTX，实际落到 CPU EP。
+// 2026-12-13 实测：CPU preflow 与 TRT-RTX 会话同进程共存时，preflow.run 会在
+// onnxruntime.dll+0x119ebf3 稳定读野指针（5+ 份 dump），串行 encoder / GPU 排空
+// 都无效；把 preflow 也交给 TRT-RTX 后，同工程三分片 + 导出全程通过。
+// 实测代价：preflow 单例建会话 9.5s、每次 run 200~450ms（CPU 为 16~47ms），可接受。
+// SXS_PREFLOW_TRT=0 可回退到旧的排除/CPU 路径做对照。
+const TRT_RTX_EXCLUDED_KEYS = new Set(
+    process.env.SXS_PREFLOW_TRT === '0' ? ['preflow'] : []
+);
 
 /**
  * INT8：GPU 是否应当独占给 DiT(diffStep) / Vocos(vocoder) 走 TRT-RTX。
@@ -780,6 +781,8 @@ async function createSessionWithValidation(modelPath, sessionKey, gpuDeviceName,
     // isDiffStepOrVocoder 已在函数开头定义（INT8 GPU 独占判断也用它）
     // 白名单内但被排除在 TRT-RTX 之外的模型：照常走 WinML 分支（其它 EP 仍可
     // 生效），只是候选链里没有 NvTensorRTRTX；随后必须保留 DML 回退。
+    // 诊断开关 SXS_PREFLOW_TRT=1 是历史临时开关；现在默认就允许 preflow 走 TRT-RTX，
+    // SXS_PREFLOW_TRT=0 才恢复旧的排除行为（见 TRT_RTX_EXCLUDED_KEYS 注释）。
     const trtRtxExcluded = TRT_RTX_EXCLUDED_KEYS.has(sessionKey);
     if (winmlEligible) {
         try {
@@ -941,7 +944,9 @@ async function createSessionWithValidation(modelPath, sessionKey, gpuDeviceName,
     // 不再尝试 TRT，就必须保留 DML 回退 —— 否则会被上面这条"白名单模型直接
     // CPU"的规则顺手拖到 CPU 上，比 WinML 之前的行为还慢。
     let dmlSession = null;
-    if (!winmlEligible || isDiffStepOrVocoder || trtRtxExcluded) {
+    // preflow 保留 DML 回退：TRT 会话创建/校验失败时不能像其它小模型那样直接
+    // 落到 CPU —— 那正是 0xC0000005 的触发组合（CPU preflow + 其它 TRT 会话）。
+    if (!winmlEligible || isDiffStepOrVocoder || trtRtxExcluded || sessionKey === 'preflow') {
         try {
             const dmlOpts = typeof dmlDeviceId === 'number'
                 ? { name: 'dml', deviceId: dmlDeviceId }
@@ -1121,6 +1126,96 @@ class WebNNSessionProxy {
     }
 }
 
+/**
+ * 崩溃面包屑包装（不改变行为）。
+ *
+ * session 创建是原生崩溃的高发段：ORT 建图、EP 插件注册、TRT engine 反序列化
+ * 都在这里。worker 进程被 AV 杀掉时 JS 栈全丢，只有同步写盘的日志能留下
+ * "正在建哪个模型、用哪个 EP、走到哪一步"。主进程里 `_fd` 未打开，这里等价 no-op。
+ */
+// SXS_WORKER_LOG_RUN=0 时保留 detached 守卫但不写逐调用日志（减少时序扰动）。
+const _RUN_TRACE = process.env.SXS_WORKER_LOG_RUN !== '0';
+
+/**
+ * 输入 buffer 已被 postMessage 移交（detached）时，ORT 原生层会拿到失效的
+ * 数据指针并在内部读野指针（0xC0000005）——JS 侧先拦下来，把原生崩溃
+ * 变成带会话名/输入名的明确异常。
+ */
+function _assertFeedsAttached(feeds, sessionKey) {
+    if (!feeds || typeof feeds !== 'object') return;
+    for (const [name, value] of Object.entries(feeds)) {
+        if (!value) continue;
+        const view = ArrayBuffer.isView(value) ? value : value.data;
+        if (view && ArrayBuffer.isView(view) && view.buffer && view.buffer.byteLength === 0) {
+            crashLog.step('run.detached-input', { sessionKey, input: name });
+            throw new Error(`[crashGuard] session=${sessionKey} input=${name} 的底层 buffer 已 detached(byteLength=0)；继续进入 ORT 会触发 0xC0000005`);
+        }
+    }
+}
+
+/**
+ * 给 session.run 挂一条面包屑：崩溃前最后一条 `run.begin` 直接点名
+ * "哪个会话 + 什么输入形状"进入了 ORT 原生层。
+ *
+ * 只做只读观测：不改输入、不改返回值、异常原样抛回。
+ */
+function _traceSessionRun(session, sessionKey, modelName) {
+    if (!session || typeof session.run !== 'function' || session.__sxsRunTraced) return session;
+    const original = session.run.bind(session);
+    const describe = (feeds) => {
+        if (!feeds || typeof feeds !== 'object') return '';
+        const parts = [];
+        for (const [name, value] of Object.entries(feeds)) {
+            if (parts.length >= 3) { parts.push('…'); break; }
+            const dims = value && value.dims;
+            parts.push(dims ? `${name}[${[].concat(dims).join('x')}]` : name);
+        }
+        return parts.join(' ');
+    };
+    const traced = function tracedRun(feeds, options) {
+        _assertFeedsAttached(feeds, sessionKey);
+        if (_RUN_TRACE) crashLog.step('run.begin', { sessionKey, model: modelName, feeds: describe(feeds) });
+        let result;
+        try {
+            result = original(feeds, options);
+        } catch (err) {
+            if (_RUN_TRACE) crashLog.step('run.throw', { sessionKey, message: err && err.message });
+            throw err;
+        }
+        if (result && typeof result.then === 'function') {
+            return result.then(
+                (value) => { if (_RUN_TRACE) crashLog.step('run.done', { sessionKey }); return value; },
+                (err) => { if (_RUN_TRACE) crashLog.step('run.reject', { sessionKey, message: err && err.message }); throw err; },
+            );
+        }
+        if (_RUN_TRACE) crashLog.step('run.done', { sessionKey });
+        return result;
+    };
+    try {
+        session.run = traced;
+        session.__sxsRunTraced = true;
+    } catch (_) { /* 只读对象：跳过 */ }
+    return session;
+}
+
+async function createSessionWithValidationTraced(...args) {
+    const [modelPath, sessionKey, , dmlDeviceId, isFP16, useStaticShapes] = args;
+    const modelName = (() => {
+        try { return require('node:path').basename(modelPath); } catch (_) { return String(modelPath); }
+    })();
+    crashLog.step('session.begin', { model: modelName, sessionKey, fp16: !!isFP16, static: !!useStaticShapes, dmlDeviceId });
+    const started = Date.now();
+    try {
+        const result = await createSessionWithValidation(...args);
+        crashLog.step('session.done', { model: modelName, sessionKey, ep: result && result.ep, ms: Date.now() - started });
+        if (result && result.session) _traceSessionRun(result.session, sessionKey, modelName);
+        return result;
+    } catch (err) {
+        crashLog.step('session.error', { model: modelName, sessionKey, message: err && err.message, ms: Date.now() - started });
+        throw err;
+    }
+}
+
 module.exports = {
     getMainWindowWebContents,
     classifyDevice,
@@ -1132,7 +1227,7 @@ module.exports = {
     selectBestDevice,
     buildModelDeviceMapping,
     detectBestDevice,
-    createSessionWithValidation,
+    createSessionWithValidation: createSessionWithValidationTraced,
     ensureOrtEnv,
     WebNNSessionProxy,
     DUMMY_TEST_INPUTS_FP32,

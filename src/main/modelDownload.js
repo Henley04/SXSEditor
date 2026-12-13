@@ -7,7 +7,7 @@ const { ONLINE_DOCS_BASE_URL } = require('./docs');
 const { loadSettings, saveSettingsFile } = require('./settings');
 const { isPathAllowed, isSystemPath } = require('./security');
 const { getModelDir, setCustomModelDir } = require('./modelDir');
-const { checkMissingFiles, checkMissingFilesAsync, deleteModelFiles, downloadMissingFiles, DEFAULT_PRECISION, isPrecisionDownloadable, MODEL_IDS, getSifiganFileDownloadUrl, getFcpeFileDownloadUrl, getFcpeLocalFilePath, downloadFileWithRetry, downloadFileChunked, MIN_FILE_SIZE_FOR_CHUNKING, checkModelVersion, checkJpModelVersion, saveJpModelVersion, checkSifiganVersion, saveSifiganVersion, saveModelVersion, invalidateJpModelsCache, getModelTags, getJpModelTags, getSifiganTags, getFcpeRevision, getLatestTag, getRemoteFileSizeByUrl, saveFcpeVersion, checkFcpeVersion } = require('../modelManager');
+const { checkMissingFilesAsync, deleteModelFiles, downloadMissingFiles, DEFAULT_PRECISION, isPrecisionDownloadable, MODEL_IDS, getSifiganFileDownloadUrl, getFcpeFileDownloadUrl, getFcpeLocalFilePath, downloadFileWithRetry, downloadFileChunked, MIN_FILE_SIZE_FOR_CHUNKING, checkModelVersion, checkJpModelVersion, saveJpModelVersion, checkSifiganVersion, saveSifiganVersion, saveModelVersion, invalidateJpModelsCache, getModelTags, getJpModelTags, getSifiganTags, getFcpeRevision, getLatestTag, getRemoteFileSizeByUrl, saveFcpeVersion, checkFcpeVersion } = require('../modelManager');
 const { createModelDownloadWindow, getModelDownloadWindow, getMainWindow } = require('./windowManager');
 const { safeHandle } = require('./ipcSafe');
 const { IPC_CHANNELS } = require('../shared/ipcChannels');
@@ -511,7 +511,7 @@ function registerModelDownloadIpc() {
     const persisted = await persistDownloadPrecision(currentPrecision);
     if (!persisted.success) return persisted;
 
-    const { missing } = checkMissingFiles(modelDir, currentPrecision);
+    const { missing } = await checkMissingFilesAsync(modelDir, currentPrecision, currentRevision);
     if (missing.length === 0) {
       // All files present — just save version with revision
       saveModelVersion(modelDir, currentPrecision, currentRevision);
@@ -543,7 +543,7 @@ function registerModelDownloadIpc() {
   safeHandle(IPC_CHANNELS.MODEL_DOWNLOAD_CHECK, async (event, precision) => {
     const modelDir = getModelDir();
     const currentPrecision = precision || loadSettings().modelPrecision || DEFAULT_PRECISION;
-    const { missing, existing } = checkMissingFiles(modelDir, currentPrecision);
+    const { missing, existing } = await checkMissingFilesAsync(modelDir, currentPrecision);
     return { missing, existing };
   });
 
@@ -588,7 +588,7 @@ function registerModelDownloadIpc() {
       fs.mkdirSync(downloadDir, { recursive: true });
     } catch (_) {}
 
-    const { missing, existing } = checkMissingFiles(downloadDir, loadSettings().modelPrecision || DEFAULT_PRECISION);
+    const { missing, existing } = await checkMissingFilesAsync(downloadDir, loadSettings().modelPrecision || DEFAULT_PRECISION);
     return { canceled: false, modelDir: downloadDir, missing, existing };
   });
 
@@ -599,7 +599,7 @@ function registerModelDownloadIpc() {
   safeHandle(IPC_CHANNELS.MODEL_DOWNLOAD_OPEN, async (event, precision) => {
     const currentPrecision = precision || loadSettings().modelPrecision || DEFAULT_PRECISION;
     const modelDir = getModelDir();
-    const { missing } = checkMissingFiles(modelDir, currentPrecision);
+    const { missing } = await checkMissingFilesAsync(modelDir, currentPrecision);
     createModelDownloadWindow(missing, currentPrecision, DEFAULT_PRECISION);
     return { success: true, missingCount: missing.length };
   });
@@ -608,7 +608,7 @@ function registerModelDownloadIpc() {
     const currentPrecision = precision || loadSettings().modelPrecision || DEFAULT_PRECISION;
     const modelDir = getModelDir();
     deleteModelFiles(modelDir, currentPrecision);
-    const { missing } = checkMissingFiles(modelDir, currentPrecision);
+    const { missing } = await checkMissingFilesAsync(modelDir, currentPrecision);
     const win = getModelDownloadWindow();
     if (win && !win.isDestroyed()) {
       win.webContents.send(IPC_CHANNELS.MODEL_DOWNLOAD_MISSING_FILES, missing);
@@ -620,7 +620,7 @@ function registerModelDownloadIpc() {
   safeHandle(IPC_CHANNELS.MODEL_DOWNLOAD_RECHECK, async (event, precision) => {
     const currentPrecision = precision || loadSettings().modelPrecision || DEFAULT_PRECISION;
     const modelDir = getModelDir();
-    const { missing } = checkMissingFiles(modelDir, currentPrecision);
+    const { missing } = await checkMissingFilesAsync(modelDir, currentPrecision);
     const win = getModelDownloadWindow();
     if (win && !win.isDestroyed()) {
       win.webContents.send(IPC_CHANNELS.MODEL_DOWNLOAD_MISSING_FILES, missing);
@@ -1223,7 +1223,7 @@ function registerModelDownloadIpc() {
       fs.unlinkSync(getModelVersionPath(modelDir, currentPrecision));
     } catch (_) {}
 
-    const { missing } = checkMissingFiles(modelDir, currentPrecision);
+    const { missing } = await checkMissingFilesAsync(modelDir, currentPrecision, currentRevision);
     if (missing.length === 0) {
       // Edge case: all files somehow present. Save version and return.
       saveModelVersion(modelDir, currentPrecision, currentRevision);

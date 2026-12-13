@@ -2,11 +2,10 @@ import { state, dom, trackManager, history, setTimeDisplay } from './state.js';
 import {
   SINGER_ROW_HEIGHT,
   HEADER_HEIGHT,
-  SAMPLE_RATE,
 } from './constants.js';
 import { t } from '../i18n/index.js';
 import { updateProjectSettings, saveProject, saveProjectAs, loadProject, showSingerSelectDialog, markDirty, addAccompanimentFromFile } from './projectManager.js';
-import { playAll, pausePlayback, stopPlayback, resynthesizePlayback, exportAll, getCurrentPlaybackSeconds, startAudioPlayback, hasReusablePlaybackAudio } from './audioPlayback.js';
+import { playAll, pausePlayback, stopPlayback, resynthesizePlayback, exportAll, getCurrentPlaybackSeconds, getPlaybackContentEndSeconds, startAudioPlayback, hasReusablePlaybackAudio } from './audioPlayback.js';
 import { TRANSPORT, getTransportState } from './transport.js';
 import { formatTime } from './uiControls.js';
 import { getBeatWidth, renderFragmentTimeline, refreshAll, isExportAvailable, playbackTimeToX, xToPlaybackTime, PLAYHEAD_HIT_WIDTH, drawPausedPlayheadAt, markPlayheadFollowActivity, markPlayheadFollowViewportGesture, setPlayheadFollowPointerDown, clearPlayheadFollowPointerDown, markUserViewActivity, pauseFollow, resetFollowAnchor, getMaxFragmentScrollX } from './timelineRenderer.js';
@@ -17,6 +16,9 @@ import { exportProjectMidi } from './midiExport.js';
 import { showMcpSetupDialog } from './mcpSetupDialog.js';
 import { showEnvCheckDialog } from './envCheckDialog.js';
 import { appendPluginContextItems, pluginContextItems } from './plugins/contributionContextMenu.js';
+// 表头命中 / 平移换算 / 边缘滚屏的纯几何工具。放大镜（loupe）已整条删除：
+// 「分片内预览」改由底部常驻钢琴卷帘承担（见 renderer/pianoRoll/）。
+import { isTimelineHeaderAt, computeTimelinePanScroll, computeTimelineEdgeScroll } from './timelineGeometry.js';
 
 // Click-vs-drag tracking for fragment selection
 let _clickStartPos = null;
@@ -30,13 +32,17 @@ let _lastBoundsSyncAt = -Infinity;
 
 // Playhead drag state — 拖拽进度条时记录是否在拖拽 playhead
 let _isPlayheadDragging = false;
+let _suppressPanContextMenu = false;
 // 拖拽开始时是否正在播放。mouseup 时若为 true，则从新位置恢复播放。
 // 拖拽期间只更新视觉（不重启 source），避免每次 mousemove 重启播放导致卡顿。
 let _wasPlayingBeforeDrag = false;
-// Playhead tooltip 元素（懒创建）
-let _playheadTooltip = null;
+// 底部钢琴卷帘标尺 seek 专用：卷帘的"开始拖拽"信号是首个 final===false 的请求。
+// 不能像时间轴那样在 mousedown 时记状态 —— 卷帘的第一个事件到达时播放可能
+// 已被第一个 seek 请求自己暂停（pausePlayback 会把 isPlaying 置 false），
+// 松手时再读 state.isPlaying 就永远是 false，播放中拖标尺松手后不会恢复播放。
+let _prSeekWasPlaying = false;
 // 非拖拽悬停 mousemove 的 rAF 合并：只保留最新一次坐标，
-// 每帧最多更新一次 tooltip / cursor，避免高频事件里反复做命中测试与样式写。
+// 每帧最多更新一次光标，避免高频事件里反复做命中测试与样式写。
 let _hoverRaf = 0;
 let _hoverPending = null;
 
@@ -73,45 +79,13 @@ const EDGE_SCROLL_MAX_SPEED_PX_S = 1500;
 const EDGE_SCROLL_MAX_DT_S = 0.05;
 let _edgeScrollRaf = 0;
 let _edgeScrollLastTs = 0;
+let _panEdgeScrollRaf = 0;
+let _panEdgeScrollLastTs = 0;
 // P3: 滚到边界后循环会停；只有指针曾回到中间区再进入边缘才重启，避免边界处每帧空转。
 let _edgeScrollWasCentered = true;
-// 最近一次拖拽指针位置（clientX），供边缘滚屏每帧重算世界坐标。
+// 最近一次拖拽指针位置，供边缘滚屏与边缘自动滚屏共用。
 let _dragClientX = 0;
-
-function _ensurePlayheadTooltip() {
-  if (_playheadTooltip && document.body.contains(_playheadTooltip)) return _playheadTooltip;
-  _playheadTooltip = document.createElement('div');
-  _playheadTooltip.className = 'playhead-tooltip';
-  _playheadTooltip.style.cssText = `
-    position: fixed;
-    z-index: 9999;
-    padding: 4px 8px;
-    background: var(--bg-tooltip, #1a1a2e);
-    color: var(--fg-tooltip, #e0e0f0);
-    border: 1px solid var(--border-tooltip, #3a3a5a);
-    border-radius: 3px;
-    font-size: 11px;
-    font-family: sans-serif;
-    pointer-events: none;
-    white-space: nowrap;
-    box-shadow: 0 2px 6px rgba(0,0,0,0.4);
-    display: none;
-  `;
-  document.body.appendChild(_playheadTooltip);
-  return _playheadTooltip;
-}
-
-function _showPlayheadTooltip(clientX, clientY, seconds) {
-  const tip = _ensurePlayheadTooltip();
-  tip.textContent = formatTime(seconds) + ' · ' + t('main.dragToSeek');
-  tip.style.left = (clientX + 12) + 'px';
-  tip.style.top = (clientY + 12) + 'px';
-  tip.style.display = 'block';
-}
-
-function _hidePlayheadTooltip() {
-  if (_playheadTooltip) _playheadTooltip.style.display = 'none';
-}
+let _dragClientY = 0;
 
 /**
  * 计算当前播放头在 fragment canvas 内部坐标系下的 X。
@@ -122,8 +96,11 @@ function _getCurrentPlayheadX() {
 }
 
 /**
- * 非拖拽悬停的合并刷新：读取最新一次 mousemove 坐标，更新光标 / tooltip。
+ * 非拖拽悬停的合并刷新：读取最新一次 mousemove 坐标，更新光标。
  * 拖拽或 playhead 拖拽开始后直接丢弃，避免与拖拽路径抢状态。
+ *
+ * 放大镜（loupe）已整条删除：分片内容改由底部常驻的钢琴卷帘呈现，
+ * 悬停不再需要"偷看"浮层，这里只保留光标反馈。
  */
 function _processHoverMove() {
   _hoverRaf = 0;
@@ -132,19 +109,11 @@ function _processHoverMove() {
   if (!pending || _isPlayheadDragging || state.dragState) return;
 
   const x = _mouseToCanvasX(pending);
-  const y = _mouseToCanvasY(pending);
   const playheadX = _getCurrentPlayheadX();
   // 空工程 / 0 秒 / 未播放时播放头同样可见可拖（DAW 契约），不再用音频/位置前置条件。
   const onPlayhead = Math.abs(x - playheadX) <= PLAYHEAD_HIT_WIDTH / 2;
-  const onHeader = y <= HEADER_HEIGHT;
-  if (onPlayhead || onHeader) {
-    dom.fragmentCanvas.style.cursor = 'ew-resize';
-    const tipSeconds = _canvasXToClampedSeconds(x);
-    _showPlayheadTooltip(pending.clientX, pending.clientY, tipSeconds);
-  } else {
-    dom.fragmentCanvas.style.cursor = 'default';
-    _hidePlayheadTooltip();
-  }
+  const onHeader = isTimelineHeaderAt(_mouseToCanvasY(pending));
+  dom.fragmentCanvas.style.cursor = onPlayhead || onHeader ? 'ew-resize' : 'default';
 }
 
 /**
@@ -166,14 +135,14 @@ function _mouseToCanvasY(e) {
  * 把 canvas 内部 X 坐标转换为可播放的秒数，并截断到 [0, duration - 0.05]。
  * 余量 50ms 防止拖拽到接近末尾时 source.start(0, offset) 几乎立即结束触发 onended
  * 重置位置到 0，导致 playhead 从拖拽位置跳回开头。
+ * duration 取统一可播内容末尾（含长于人声的伴奏尾奏）。
  */
 function _canvasXToClampedSeconds(x) {
   const seconds = xToPlaybackTime(x);
-  const audioData = state.currentAudioData;
-  if (!audioData || audioData.length === 0) {
+  const duration = getPlaybackContentEndSeconds();
+  if (duration <= 0) {
     return Math.max(0, seconds);
   }
-  const duration = audioData.length / SAMPLE_RATE;
   // 短音频 fallback：若音频本身不足 100ms，余量缩减到 duration / 2
   const margin = duration > 0.1 ? 0.05 : duration * 0.5;
   return Math.max(0, Math.min(duration - margin, seconds));
@@ -207,7 +176,6 @@ function _endPlayheadDrag() {
   _isPlayheadDragging = false;
   _stopEdgeScroll();
   _detachPlayheadDragWindowListeners();
-  _hidePlayheadTooltip();
   if (_playheadDragRaf) {
     cancelAnimationFrame(_playheadDragRaf);
     _playheadDragRaf = 0;
@@ -217,45 +185,81 @@ function _endPlayheadDrag() {
   resetFollowAnchor();
   if (_wasPlayingBeforeDrag) {
     _wasPlayingBeforeDrag = false;
-    if (state.isSynthesizing) {
-      // 流式推理进行中拖拽播放头：此刻没有任何可复用的整段音频（chunk 是边合成
-      // 边播、播完即丢的），startAudioPlayback 会因 currentAudioData 为空而静默
-      // return —— 界面就卡在"暂停"：播放头停在新位置，按 Play 也没反应
-      // （playAll 的 isSynthesizing 重入保护把点击吞掉），只能等推理自己跑完。
-      // 这里直接放弃这一轮、从拖拽位置重来：主进程的分段缓存让已经推理过的
-      // 分段几乎瞬时命中，不会再从零算一遍。
-      // 注意不能看 getTransportState()：pausePlayback 已经把传输条改成 PAUSED，
-      // 这里只能靠 state.isSynthesizing 判断"还有一轮推理在跑"。
-      void playAll();
-    } else if (hasReusablePlaybackAudio()) {
-      // 与 btnPlay 同一套判定：输入已经变了的话，续播旧 buffer 就是播错声音，
-      // 此时走 playAll 重新合成（主进程分段缓存让已算过的部分几乎瞬时命中）。
-      startAudioPlayback(state.playbackPauseOffset);
-    } else {
-      void playAll();
-    }
+    _resumePlaybackAfterSeek();
   }
 }
+
+/**
+ * seek 之后的"继续播放"分支：拖播放头松手、卷帘标尺点击/S 拖动共用。
+ *
+ * 三种情况分开处理，原因见下：
+ *   · 流式推理仍在跑：此刻没有可复用的整段音频，startAudioPlayback 会静默
+ *     return，界面卡在"暂停"。直接放弃这一轮、从新位置重来（分段缓存让
+ *     已算过的部分几乎瞬时命中）。
+ *   · 输入未变、手上音频可续播：startAudioPlayback(偏移) 即可。
+ *   · 其余：走 playAll 重新合成。
+ */
+function _resumePlaybackAfterSeek() {
+  if (state.isSynthesizing) {
+    void playAll();
+  } else if (hasReusablePlaybackAudio()) {
+    startAudioPlayback(state.playbackPauseOffset);
+  } else {
+    void playAll();
+  }
+}
+
+/**
+ * 底部钢琴卷帘的 seek（点击/拖动标尺、拖卷帘内播放头）。
+ * 与拖时间轴播放头同一套落点语义：先暂停 → 改位置 → 画暂停态播放头 →
+ * （仅松手时才）恢复播放。detail.final === false 表示还在拖拽中。
+ *
+ * "松手是否恢复播放"由**首个事件**的 wasPlaying 决定：拖拽中的每个中间
+ * 事件都会把 isPlaying 置 false，松手时再读就永远是 false（见
+ * _prSeekWasPlaying 的声明处注释）。
+ */
+function _onPianoRollSeekRequest(event) {
+  const detail = event && event.detail ? event.detail : null;
+  if (!detail || !Number.isFinite(detail.seconds)) return;
+  const duration = getPlaybackContentEndSeconds();
+  const margin = duration > 0.1 ? 0.05 : 0;
+  const target = duration > 0
+    ? Math.max(0, Math.min(detail.seconds, duration - margin))
+    : Math.max(0, detail.seconds);
+
+  if (detail.final !== false && !_prSeekWasPlaying) {
+    // 单点标尺（没有拖拽阶段的 final 事件）：本次就是"按下即定位"。
+    // 与时间轴表头单击一致 —— 播放中点一下只暂停并定位，不自动续播。
+    if (state.isPlaying) pausePlayback();
+  } else {
+    // 拖拽的第一个事件（或单点）：记下"拖之前是否在播放"，供松手时恢复。
+    _prSeekWasPlaying = state.isPlaying;
+    if (state.isPlaying) pausePlayback();
+  }
+  state.playbackPauseOffset = target;
+  setTimeDisplay(formatTime(target));
+  markPlayheadFollowActivity();
+  resetFollowAnchor();
+  drawPausedPlayheadAt(target);
+  if (detail.final !== false) {
+    if (_prSeekWasPlaying) _resumePlaybackAfterSeek();
+    _prSeekWasPlaying = false;
+  }
+}
+
+window.addEventListener('sxs:piano-roll-seek', _onPianoRollSeekRequest);
 
 // 边缘自动滚屏：以 fragmentContainer 的视口为边界，指针距边缘越近滚动越快。
 // 与「分页跟随」互斥——拖拽开始已 pauseFollow()，tickPlayheadFollow 在拖拽态直接 return。
 function _applyEdgeScrollAtPointer() {
   const rect = _getFragmentContainerRect();
-  const left = rect.left;
-  const right = rect.right;
-  // 距离越深速度越大：边缘处为 0，Zone 边界处为 MAX（近边缘慢、越往里越快）
-  let dir = 0;
-  let speed = 0;
-  if (_dragClientX < left + EDGE_SCROLL_ZONE_PX) {
-    const depth = Math.max(0, Math.min(EDGE_SCROLL_ZONE_PX, (left + EDGE_SCROLL_ZONE_PX) - _dragClientX));
-    dir = -1;
-    speed = (depth / EDGE_SCROLL_ZONE_PX) * EDGE_SCROLL_MAX_SPEED_PX_S;
-  } else if (_dragClientX > right - EDGE_SCROLL_ZONE_PX) {
-    const depth = Math.max(0, Math.min(EDGE_SCROLL_ZONE_PX, _dragClientX - (right - EDGE_SCROLL_ZONE_PX)));
-    dir = 1;
-    speed = (depth / EDGE_SCROLL_ZONE_PX) * EDGE_SCROLL_MAX_SPEED_PX_S;
-  }
-  return { dir, speed };
+  return computeTimelineEdgeScroll(
+    _dragClientX,
+    rect.left,
+    rect.right,
+    EDGE_SCROLL_ZONE_PX,
+    EDGE_SCROLL_MAX_SPEED_PX_S,
+  );
 }
 
 function _edgeScrollTick(ts) {
@@ -277,10 +281,15 @@ function _edgeScrollTick(ts) {
       // _lastPlayheadSeconds（drawPausedPlayheadAt 内部会写），再重绘时间轴。
       // 若先 render 再更新，会用旧位置画一帧播放头，产生跳动。
       const x = _dragClientX - _getFragmentCanvasRect().left + state.fragmentScrollX;
-      _updatePlayheadVisual(_canvasXToClampedSeconds(x));
-      // 立即同步绘制一次，确保边缘滚屏时播放头始终跟手（不等下一次 rAF）。
-      state.playbackPauseOffset = _playheadDragPendingSeconds;
-      drawPausedPlayheadAt(state.playbackPauseOffset);
+      // 不走 _updatePlayheadVisual：它调度的暂停播放头 rAF 在这里是多余的
+      // （下面的 renderFragmentTimeline 末尾会同步重画暂停态播放头），
+      // 边缘滚动每 tick 会白白多画一次播放头画布。
+      state.playbackPauseOffset = _canvasXToClampedSeconds(x);
+      setTimeDisplay(formatTime(state.playbackPauseOffset));
+      // 上一轮 mousemove 可能还挂着一个待执行的播放头 rAF（rAF 按注册序执行，
+      // 本 tick 先跑）。不刷新 _playheadDragPendingSeconds 的话，那个 rAF 会在
+      // renderFragmentTimeline 之后画一个旧位置，播放头每帧向后闪一下。
+      _playheadDragPendingSeconds = state.playbackPauseOffset;
       renderFragmentTimeline();
     }
     // 到达滚动上限且无法继续：停止循环（方向被 clamp 掉）
@@ -306,6 +315,58 @@ function _stopEdgeScroll() {
   _edgeScrollLastTs = 0;
 }
 
+/**
+ * 右键拖拽平移时的边缘自动滚屏。
+ *
+ * 关键：滚屏把视口推走之后，必须同步累加 `drag.originalScrollX`。
+ * 平移的换算始终是「原始滚动位置 − 指针位移」，不同步的话下一次 mousemove
+ * 会按旧原点重算，把边缘滚屏的增量抹掉（表现为"滚到边上又弹回来"）。
+ */
+function _panEdgeScrollTick(ts) {
+  const drag = state.dragState;
+  if (!drag || drag.type !== 'pan' || !drag.panStarted) {
+    _panEdgeScrollRaf = 0;
+    return;
+  }
+  const dt = _panEdgeScrollLastTs
+    ? Math.min(EDGE_SCROLL_MAX_DT_S, Math.max(0, (ts - _panEdgeScrollLastTs) / 1000))
+    : 0;
+  _panEdgeScrollLastTs = ts;
+  const { dir, speed } = _applyEdgeScrollAtPointer();
+  if (dir !== 0 && speed > 0 && dt > 0) {
+    const prevScroll = state.fragmentScrollX;
+    const maxScroll = getMaxFragmentScrollX();
+    const nextScroll = Math.max(0, Math.min(maxScroll, prevScroll + dir * speed * dt));
+    if (nextScroll !== prevScroll) {
+      state.fragmentScrollX = nextScroll;
+      // 边缘滚动与鼠标位移是两个独立输入流：滚动增量直接累加到拖拽起点基准，
+      // 平移下一帧仍按「起点 scroll + 累计鼠标位移」一次算到位，不会重复叠加。
+      drag.originalScrollX = (drag.originalScrollX || 0) + (nextScroll - prevScroll);
+      markUserViewActivity();
+      renderFragmentTimeline();
+    }
+    if (nextScroll === prevScroll && (dir < 0 ? prevScroll <= 0 : prevScroll >= maxScroll)) {
+      _panEdgeScrollRaf = 0;
+      return;
+    }
+  }
+  _panEdgeScrollRaf = requestAnimationFrame(_panEdgeScrollTick);
+}
+
+function _startPanEdgeScroll() {
+  if (_panEdgeScrollRaf) return;
+  _panEdgeScrollLastTs = 0;
+  _panEdgeScrollRaf = requestAnimationFrame(_panEdgeScrollTick);
+}
+
+function _stopPanEdgeScroll() {
+  if (_panEdgeScrollRaf) {
+    cancelAnimationFrame(_panEdgeScrollRaf);
+    _panEdgeScrollRaf = 0;
+  }
+  _panEdgeScrollLastTs = 0;
+}
+
 // Window 级拖拽跟踪：playhead 拖拽期间把 mousemove/mouseup 挂到 window，
 // 指针越出 canvas（甚至窗口）边界后仍持续跟踪，位置由 _canvasXToClampedSeconds
 // clamp 到真实边界（0 或 duration - margin）。
@@ -315,6 +376,7 @@ function _stopEdgeScroll() {
 function _onWindowPlayheadDragMove(e) {
   if (!_isPlayheadDragging) return;
   _dragClientX = e.clientX;
+  _dragClientY = e.clientY;
   const x = _mouseToCanvasX(e);
   _updatePlayheadVisual(_canvasXToClampedSeconds(x));
   // P3: 滚到边界后循环已停（_edgeScrollRaf=0）。若指针回到中间区再进入边缘，
@@ -481,6 +543,27 @@ dom.fragmentCanvas.addEventListener('mousedown', (e) => {
   // Record click position for click-vs-drag detection
   _clickStartPos = { x: e.clientX, y: e.clientY };
 
+  if (e.button === 2) {
+    _clickStartPos = null;
+    _dragClientX = e.clientX;
+    _dragClientY = e.clientY;
+    _suppressPanContextMenu = false;
+    state.fragmentDragSnapshot = null;
+    // 右键拖拽 = 平移视口（放大镜删除后只剩这一种平移语义，Shift 不再需要）。
+    state.dragState = {
+      type: 'pan',
+      anchorX: e.clientX,
+      anchorY: e.clientY,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      originalScrollX: state.fragmentScrollX,
+      originalScrollY: state.fragmentScrollY,
+      panStarted: false,
+    };
+    dom.fragmentCanvas.style.cursor = 'grabbing';
+    return;
+  }
+
   // 左键点击播放头三角形手柄或 header 区域 → 开始拖拽设置/跳转播放位置
   // 优先级高于分片拖拽，避免 playhead 卡在分片边缘时无法拖动
   // 拖拽期间只更新视觉（不重启 source），mouseup 时若之前在播放则恢复播放。
@@ -488,7 +571,7 @@ dom.fragmentCanvas.addEventListener('mousedown', (e) => {
     const playheadX = _getCurrentPlayheadX();
     // 与悬停命中一致：0 秒 / 空工程也能点击 header 定位、拖动播放头。
     const onPlayhead = Math.abs(x - playheadX) <= PLAYHEAD_HIT_WIDTH / 2;
-    const onHeader = y <= HEADER_HEIGHT;
+    const onHeader = isTimelineHeaderAt(y);
     if (onPlayhead || onHeader) {
       const newSeconds = _canvasXToClampedSeconds(x);
       if (state.isPlaying) {
@@ -499,13 +582,13 @@ dom.fragmentCanvas.addEventListener('mousedown', (e) => {
       }
       _isPlayheadDragging = true;
       _dragClientX = e.clientX;
+      _dragClientY = e.clientY;
       // 拖拽期间暂停分页跟随，启动边缘自动滚屏；松手时 resetFollowAnchor() 重建锚点。
       pauseFollow();
       _edgeScrollWasCentered = true;
       _attachPlayheadDragWindowListeners();
       _startEdgeScroll();
       _updatePlayheadVisual(newSeconds);
-      _hidePlayheadTooltip();
       return;
     }
   }
@@ -559,7 +642,7 @@ dom.fragmentCanvas.addEventListener('mousedown', (e) => {
 
 dom.fragmentCanvas.addEventListener('mousemove', (e) => {
   // 拖拽 playhead 时的移动更新由 window 级监听 _onWindowPlayheadDragMove 统一处理
-  // （本事件会冒泡到 window），此处只负责非拖拽态的悬停光标/tooltip。
+  // （本事件会冒泡到 window），此处只负责非拖拽态的悬停光标。
   if (_isPlayheadDragging) return;
 
   if (!state.dragState) {
@@ -572,10 +655,30 @@ dom.fragmentCanvas.addEventListener('mousemove', (e) => {
   const x = _mouseToCanvasX(e);
   const y = _mouseToCanvasY(e);
   const beatWidth = getBeatWidth();
-  const dx = (x - state.dragState.startX) / beatWidth;
+  const dx = state.dragState.type === 'pan' ? 0 : (x - state.dragState.startX) / beatWidth;
 
   let pendingUpdate = null;
-  if (state.dragState.type === 'move-accompaniment') {
+  if (state.dragState.type === 'pan') {
+    _dragClientX = e.clientX;
+    _dragClientY = e.clientY;
+    const threshold = state.dragState.panStarted ? 0 : CLICK_THRESHOLD;
+    const pan = computeTimelinePanScroll(
+      state.dragState.originalScrollX,
+      state.dragState.originalScrollY,
+      state.dragState.startClientX,
+      state.dragState.startClientY,
+      e.clientX,
+      e.clientY,
+      threshold,
+    );
+    if (!pan) return;
+    state.fragmentScrollX = pan.x;
+    state.fragmentScrollY = pan.y;
+    markUserViewActivity();
+    state.dragState.panStarted = true;
+    _suppressPanContextMenu = true;
+    _startPanEdgeScroll();
+  } else if (state.dragState.type === 'move-accompaniment') {
     const newStart = Math.max(0, state.dragState.originalStart + dx);
     pendingUpdate = { accompanimentStartTime: Math.round(newStart * 4) / 4 };
   } else if (state.dragState.type === 'move') {
@@ -624,7 +727,7 @@ dom.fragmentCanvas.addEventListener('mousemove', (e) => {
       renderFragmentTimeline();
       // 跨进程同步降频：拖拽期间每 ~32ms 一次，mouseup 的 finishDrag
       // 仍会做最终精确同步（含换轨路由），编辑器跟随观感不受影响。
-      if (window.electronAPI?.updateFragmentBounds && state.dragState?.fragment) {
+      if (window.electronAPI?.updateFragmentBounds && state.dragState?.fragment && state.dragState.type !== 'pan') {
         const now = performance.now();
         if (now - _lastBoundsSyncAt >= BOUNDS_SYNC_INTERVAL_MS) {
           _lastBoundsSyncAt = now;
@@ -641,6 +744,14 @@ dom.fragmentCanvas.addEventListener('mousemove', (e) => {
 });
 
 dom.fragmentCanvas.addEventListener('mouseup', (e) => {
+  _stopPanEdgeScroll();
+  dom.fragmentCanvas.style.cursor = 'default';
+  if (e.button === 2 && state.dragState?.type === 'pan') {
+    _clickStartPos = null;
+    finishDrag();
+    renderFragmentTimeline();
+    return;
+  }
   // 结束 playhead 拖拽：若拖拽前正在播放，从新位置恢复播放
   if (_isPlayheadDragging) {
     _endPlayheadDrag();
@@ -685,12 +796,14 @@ dom.fragmentCanvas.addEventListener('mouseup', (e) => {
   finishDrag();
 });
 dom.fragmentCanvas.addEventListener('mouseleave', () => {
-  // 丢弃尚未执行的悬停刷新，避免鼠标已离开后又被 rAF 重新弹出 tooltip。
+  // 丢弃尚未执行的悬停刷新，避免鼠标已离开后又被 rAF 处理一次过期坐标。
   if (_hoverRaf) {
     cancelAnimationFrame(_hoverRaf);
     _hoverRaf = 0;
   }
   _hoverPending = null;
+  _stopPanEdgeScroll();
+  dom.fragmentCanvas.style.cursor = 'default';
   if (state.dragState?.type === 'move-accompaniment') {
     markDirty();
     state.dragState = null;
@@ -701,6 +814,32 @@ dom.fragmentCanvas.addEventListener('mouseleave', () => {
   // canvas 内侧采样定格为终值，造成归零残留（0.08~0.13s，取决于速度）。
   // 拖拽由 window 级 mouseup/blur（_onWindowPlayheadDragUp）收尾。
   finishDrag();
+});
+
+window.addEventListener('mouseup', (e) => {
+  _stopPanEdgeScroll();
+  if (e.button !== 2 || state.dragState?.type !== 'pan') return;
+  dom.fragmentCanvas.style.cursor = 'default';
+  _clickStartPos = null;
+  finishDrag();
+  renderFragmentTimeline();
+});
+
+function _cancelPanOnFocusLoss() {
+  _stopPanEdgeScroll();
+  if (state.dragState?.type !== 'pan') return;
+  dom.fragmentCanvas.style.cursor = 'default';
+  _clickStartPos = null;
+  finishDrag();
+  renderFragmentTimeline();
+}
+
+window.addEventListener('blur', _cancelPanOnFocusLoss);
+window.addEventListener('pointercancel', _cancelPanOnFocusLoss);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    _stopPanEdgeScroll();
+  }
 });
 
 dom.fragmentCanvas.addEventListener('dblclick', (e) => {
@@ -733,6 +872,10 @@ dom.fragmentCanvas.addEventListener('dblclick', (e) => {
 
 dom.fragmentCanvas.addEventListener('contextmenu', (e) => {
   e.preventDefault();
+  if (_suppressPanContextMenu || (state.dragState?.type === 'pan' && state.dragState.panStarted)) {
+    _suppressPanContextMenu = false;
+    return;
+  }
   // 虚拟坐标系（与 mousedown/绘制侧一致）
   const x = _mouseToCanvasX(e);
   const y = _mouseToCanvasY(e);
@@ -850,6 +993,19 @@ function _pushWheel(e, target) {
 dom.fragmentContainer.addEventListener('wheel', (e) => _pushWheel(e, dom.fragmentContainer), { passive: false });
 
 dom.singerListEl.addEventListener('wheel', (e) => _pushWheel(e, dom.singerListEl), { passive: false });
+
+// 左侧列表仍是原生滚动容器：overflow:hidden 也挡不住"聚焦元素滚入视野"
+// 与中键自动滚动把 scrollTop 改掉。两列现在同处 #workspace-row、由 flex
+// 拉到同一高度，视口与内容高度都相等，所以 state.fragmentScrollY 是唯一权威 ——
+// 任何绕过 wheel 的位移都在这里按 state 回写，否则列表动了、画布没动，
+// 又会退化成"左右不对应"。
+dom.singerListEl.addEventListener('scroll', () => {
+  const top = dom.singerListEl.scrollTop;
+  // 亚像素差会被 scroll 事件放大成自激循环（render 写 scrollTop → 事件 →
+  // 再回写）。0.5px 以内视为同一次滚动。
+  if (Math.abs(top - state.fragmentScrollY) < 0.5) return;
+  dom.singerListEl.scrollTop = state.fragmentScrollY;
+});
 
 // ==================== 播放头分页跟随的用户活动门控 ====================
 // 跟随的规则是"用户前 3s 内无操作才许动视口"，所以窗口侧必须能回答两个问题：

@@ -962,4 +962,55 @@ describe('inference/pipeline/textProcessing - G2P', () => {
       expect(result).to.be.null;
     });
   });
+
+  // 英文歌词归一化：官方 g2p.py 先剥 ? . ! , 再按 ^[A-Za-z]+(?:'[A-Za-z]+)*$ 判词。
+  // 旧实现用 /^[a-zA-Z]+$/ 且不剥标点，缩写/带标点/连字符/多词的歌词全部落 <UNK>。
+  describe('_englishTextToPhonemeWords（英文歌词归一化）', () => {
+    const names = (lyric) => tpEn.resolveLyricToPhonemes(lyric).map(p => p.name);
+
+    it('keeps contractions (apostrophe is part of the word)', () => {
+      expect(names("don't")).to.deep.equal(['en_D', 'en_OW1', 'en_N', 'en_T']);
+      expect(names("I'm")).to.include('en_AY1');
+      expect(names("it's")).to.include('en_IH1');
+    });
+
+    it('normalizes curly apostrophes', () => {
+      expect(names('don’t')).to.deep.equal(names("don't"));
+    });
+
+    it('strips trailing punctuation', () => {
+      expect(names('hello!')).to.deep.equal(names('hello'));
+      expect(names('hello,')).to.deep.equal(names('hello'));
+      expect(names('world.')).to.deep.equal(names('world'));
+    });
+
+    it('splits hyphenated repeats into words instead of dropping them', () => {
+      expect(names('la-la')).to.deep.equal(['en_L', 'en_AA1', 'en_L', 'en_AA1']);
+    });
+
+    it('splits on whitespace (multiple words on one note)', () => {
+      expect(names('tell me')).to.deep.equal(['en_T', 'en_EH1', 'en_L', 'en_M', 'en_IY1']);
+    });
+
+    it('returns per-word phoneme groups', () => {
+      const words = tpEn._englishTextToPhonemeWords('tell me');
+      expect(words).to.have.lengthOf(2);
+      expect(words[0][0]).to.equal('T');
+      expect(words[1][0]).to.equal('M');
+    });
+
+    it('does not treat <SP> / <AP> markup as the English word "sp"/"ap"', () => {
+      expect(names('<SP>')).to.deep.equal(['<SP>']);
+      expect(names('<AP>')).to.deep.equal(['<AP>']);
+    });
+
+    it('falls back to <SP> (not <UNK>) when nothing is转写able', () => {
+      expect(names('!!!')).to.deep.equal(['<SP>']);
+    });
+
+    it('attaches uniform weights so UI default boundaries match the renderer', () => {
+      const out = tpEn.resolveLyricToPhonemes('heart');
+      out.forEach(p => expect(p.weight).to.equal(1));
+    });
+  });
 });

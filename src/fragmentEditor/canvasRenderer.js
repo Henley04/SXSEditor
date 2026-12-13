@@ -515,7 +515,10 @@ function _drawKanjiGroups(ctx, c) {
   const beatToPixel = BEAT_WIDTH * zoomX;
 
   ctx.save();
-  const canvasW = canvas.width;
+  // 与 CSS 像素坐标（x1/x2 来自 beatToPixel/scrollX）同一单位：canvas.width
+  // 是设备像素，dpr>1 时会让剔除形同虚设（本文件其余剔除都用 w/h）。
+  // 走布局缓存而不是 canvas.clientWidth：后者是同步 layout 读取。
+  const canvasW = _getParentWidth();
   for (const group of groups) {
     // 复用 O(1) 的 id -> note 索引，避免每次绘制做 O(n) 线性查找
     const groupNotes = [];
@@ -714,10 +717,17 @@ export function buildPitchCurveF0Data(options = {}) {
   });
 }
 
+// 懒 memoize：钢琴键画布每帧对每个可见键调用一次，旧实现每键拼接两个字符串。
+const _noteNameCache = new Array(128);
 export function midiToNoteName(midi) {
-  const names = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
-  const octave = Math.floor(midi / 12) - 1;
-  return `${names[midi % 12]}${octave}`;
+  let name = _noteNameCache[midi];
+  if (name === undefined) {
+    const names = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+    const octave = Math.floor(midi / 12) - 1;
+    name = `${names[midi % 12]}${octave}`;
+    _noteNameCache[midi] = name;
+  }
+  return name;
 }
 
 export function isCJK(char) {
@@ -1855,11 +1865,11 @@ function _computePhonemeAdjustments(note) {
   // 由 handlePhonemeMouseDown 显式提交保存，自定义音素排列仍可正常生效。
   //
   // 默认 durationRatio 按 phoneme.weight 比例分配：
-  //   - 英文音素：由 main 进程 resolveLyricToPhonemes 用 en_phoneme_durations.json
-  //     统计表附带 weight
-  //   - 日语音素：由 _attachJapaneseWeights 用 JP_MORA_WEIGHTS 拍时序表附带 weight
-  //   - 其他（中文/未解析 fallback）：weight 缺失，回退到平均分布
-  // 使 UI 默认分布呈现"元音长、辅音短"，与推理时的 _allocateByStats 趋势一致。
+  //   - weight 恒为 1（main 进程 resolveLyricToPhonemes 统一附带）
+  //   - 推理侧 preprocessing._allocateEqual 也是音符内每音素等分，
+  //     两者一致；此前用 en_phoneme_durations.json 朗读统计表加权，
+  //     默认边界会画成"辅音比元音长"，与渲染结果不符。
+  // 其他（中文/未解析 fallback）：weight 缺失，回退到平均分布
   const weights = phonemes.map(ph => (typeof ph.weight === 'number' && ph.weight > 0) ? ph.weight : 0);
   const weightSum = weights.reduce((s, v) => s + v, 0);
   const hasWeights = weightSum > 0;
@@ -1958,6 +1968,8 @@ export function resizeCanvases() {
 
     pianoKeysCtx.setTransform(dprVal, 0, 0, dprVal, 0, 0);
     ctx.setTransform(dprVal, 0, 0, dprVal, 0, 0);
+    // 后备缓冲刚被重写：键层缓存的像素尺寸已失效，强制重画。
+    _pianoKeysCacheDirty = true;
   }
 
   // 容器尺寸已变化：失效 parent 高度缓存与 canvas rect 缓存，
@@ -2102,6 +2114,13 @@ function _drawExternalPhonemeBand(ctx, w, c, layout, visibleNotes) {
   ctx.stroke();
 
   let anyLabel = null;
+  // 8px 单元格标签的截断估算：每字符宽度用 'M' 测一次（等宽近似），
+  // 替代原实现在 while 循环里对每个候选后缀反复 measureText + 拼串。
+  // 略保守（偏早截断），宁可少画一两个字符也不压到邻居上。
+  ctx.font = '8px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  const charW = ctx.measureText('M').width || 5;
 
   for (const note of visibleNotes) {
     const ext = getExternalPhonemes(note);
@@ -2139,18 +2158,11 @@ function _drawExternalPhonemeBand(ctx, w, c, layout, visibleNotes) {
 
       if (cw > 14) {
         ctx.fillStyle = c.fgMuted;
-        ctx.font = '8px sans-serif';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
         // 单格放不下就截断加省略号 —— 小缩放时宁可看不全，也不要压到邻居上
         let label = ph.display || ph.name;
         const maxW = cw - 4;
-        if (ctx.measureText(label).width > maxW) {
-          while (label.length > 1 && ctx.measureText(`${label}…`).width > maxW) {
-            label = label.slice(0, -1);
-          }
-          label = `${label}…`;
-        }
+        const maxChars = Math.max(1, Math.floor((maxW - charW) / charW));
+        if (label.length > maxChars) label = `${label.slice(0, maxChars)}…`;
         ctx.fillText(label, x + cw / 2, top + h / 2);
       }
     }
@@ -2218,15 +2230,23 @@ function renderPhonemeEditor(ctx, w, h, areaTop, areaBottom, c) {
   const selectedPhonemeIndex = getSelectedPhonemeIndex();
   const inactiveNoteIds = getCachedInactiveNoteIds(notes);
 
-  const visibleNotes = notes.filter(note => {
+  // 视口内 note 收集到复用缓冲：避免每帧分配过滤数组；zoom/scroll 在循环外
+  // 取值一次（音高曲线主路径同款优化，此处此前漏做）。
+  const zoomX = getZoomX();
+  const notePixelW = BEAT_WIDTH * zoomX;
+  const scrollX = getScrollX();
+  const visible = _phonemeVisibleNotes;
+  visible.length = 0;
+  for (let i = 0; i < notes.length; i++) {
+    const note = notes[i];
     // 未激活的重叠 note 不显示音素
-    if (inactiveNoteIds.has(note.id)) return false;
-    const nx = timeToX(note.start);
-    const nw = note.duration * BEAT_WIDTH * getZoomX();
-    return nx + nw >= 0 && nx <= w;
-  });
+    if (inactiveNoteIds.has(note.id)) continue;
+    const nx = note.start * notePixelW - scrollX;
+    const nw = note.duration * notePixelW;
+    if (nx + nw >= 0 && nx <= w) visible.push(note);
+  }
 
-  for (const note of visibleNotes) {
+  for (const note of visible) {
     const adjustments = getPhonemeAdjustments(note);
     if (!adjustments || adjustments.length === 0) continue;
 
@@ -2348,45 +2368,117 @@ function renderPhonemeEditor(ctx, w, h, areaTop, areaBottom, c) {
 
   // 外部音素带画在宿主音素条之下：同一 x 轴对齐，用户能逐音对照，
   // 但视觉上是两条互不从属的东西（一条能改、一条只能看）。
-  if (layout.hasExt) _drawExternalPhonemeBand(ctx, w, c, layout, visibleNotes);
+  if (layout.hasExt) _drawExternalPhonemeBand(ctx, w, c, layout, visible);
 }
 
-function renderPianoKeys(c) {
-  // 用缓存高度，避免每帧额外一次同步 layout 读取
-  const h = _getParentHeight();
-  const w = PIANO_KEY_WIDTH;
-  pianoKeysCtx.clearRect(0, 0, w, h);
-  pianoKeysCtx.fillStyle = c.bgPanel;
-  pianoKeysCtx.fillRect(0, 0, w, h);
+// 钢琴键层的离屏缓存（与静态网格层同一套路）。
+//
+// 键层只依赖 (h, dpr, scrollY, 主题色)：播放/悬停/横向滚动每帧全量重绘它
+// 是纯浪费（~50 次 font 赋值 + ~150 次 draw call/帧）。键与 scrollY 是线性
+// 关系（pitchToY = HEADER + (127-p)*NOTE_HEIGHT - scrollY），所以缓存按
+// NOTE_HEIGHT 整数倍量化 scrollY：页内滚动直接命中，跨页时重画并以亚 NOTE_HEIGHT
+// 像素的偏移 blit，误差不可见。
+const PIANO_KEY_FONT = '600 11px -apple-system, "Segoe UI", sans-serif';
+let _pianoKeysCacheCanvas = null;
+let _pianoKeysCacheCtx = null;
+let _pianoKeysCacheKey = '';
+let _pianoKeysCacheDirty = true;
+// 位图对应的 scrollY 基准（已量化到整数个键高）。blit 的平移量必须从它起算，
+// 所以这里存的是量化值而不是原始 scrollY。
+let _pianoKeysCacheScrollY = 0;
+// 位图上下各多留的边距（CSS px）。blit 平移量最大半个键高，平移后露出的边缘
+// 条带必须已有内容，否则滚动时会闪出空白条；一个键高足够盖住。
+// 导出仅供测试断言使用（mock 上下文记录的是平移前的逻辑坐标）。
+export const PIANO_KEYS_CACHE_MARGIN = NOTE_HEIGHT;
 
-  const startPitch = yToPitch(h);
-  const endPitch = yToPitch(HEADER_HEIGHT);
+function _pianoKeysCacheKeyOf(h, dprVal, scrollY, c) {
+  return `${h}|${dprVal}|${Math.round(scrollY / NOTE_HEIGHT)}|${c.bgPanel}|${c.pianoBlackKey}|${c.pianoWhiteKey}|${c.pianoKeyBorder}`;
+}
 
-  for (let p = Math.max(0, startPitch); p <= Math.min(127, endPitch); p++) {
-    const y = pitchToY(p);
-    const keyH = NOTE_HEIGHT;
+function _renderPianoKeysToCache(c, h, dprVal) {
+  const cacheH = h + PIANO_KEYS_CACHE_MARGIN * 2;
+  const pxW = Math.max(1, Math.round(PIANO_KEY_WIDTH * dprVal));
+  const pxH = Math.max(1, Math.round(cacheH * dprVal));
+  if (!_pianoKeysCacheCanvas || _pianoKeysCacheCanvas.width !== pxW || _pianoKeysCacheCanvas.height !== pxH) {
+    _pianoKeysCacheCanvas = document.createElement('canvas');
+    _pianoKeysCacheCanvas.width = pxW;
+    _pianoKeysCacheCanvas.height = pxH;
+    _pianoKeysCacheCtx = _pianoKeysCacheCanvas.getContext('2d');
+  }
+  const kctx = _pianoKeysCacheCtx;
+  if (!kctx) return false;
+  kctx.setTransform(dprVal, 0, 0, dprVal, 0, 0);
+  kctx.clearRect(0, 0, PIANO_KEY_WIDTH, cacheH);
+  kctx.fillStyle = c.bgPanel;
+  kctx.fillRect(0, 0, PIANO_KEY_WIDTH, cacheH);
+
+  // 键位按量化基准计算（renderPianoKeys 在重建前已写入）；位图第 MARGIN 行
+  // 对应屏幕 y=0，所以画之前整体下移 MARGIN，把上下边距留出来。
+  const scrollY = _pianoKeysCacheScrollY;
+  // yToPitch 会把越界的 y 钳到 0/127，边距里的键问不出来：音域各扩一个键，
+  // 再由下面的 y 剔除决定哪些真的落在位图内。
+  const startP = Math.max(0, Math.floor(yToPitch(h)) - 1);
+  const endP = Math.min(127, Math.ceil(yToPitch(HEADER_HEIGHT)) + 1);
+  // 文本样式只在标签分支用到，提出循环赋值一次（原实现每键重置 3 项）。
+  kctx.textAlign = 'right';
+  kctx.textBaseline = 'middle';
+
+  kctx.save();
+  kctx.translate(0, PIANO_KEYS_CACHE_MARGIN);
+  for (let p = startP; p <= endP; p++) {
+    const y = HEADER_HEIGHT + (127 - p) * NOTE_HEIGHT - scrollY;
+    if (y + NOTE_HEIGHT < -PIANO_KEYS_CACHE_MARGIN || y > h + PIANO_KEYS_CACHE_MARGIN) continue;
     const isBlack = BLACK_KEYS.has(p % 12);
 
-    pianoKeysCtx.fillStyle = isBlack ? c.pianoBlackKey : c.pianoWhiteKey;
-    pianoKeysCtx.fillRect(0, y, w, keyH);
+    kctx.fillStyle = isBlack ? c.pianoBlackKey : c.pianoWhiteKey;
+    kctx.fillRect(0, y, PIANO_KEY_WIDTH, NOTE_HEIGHT);
 
-    pianoKeysCtx.strokeStyle = c.pianoKeyBorder;
-    pianoKeysCtx.lineWidth = 0.5;
-    pianoKeysCtx.strokeRect(0, y, w, keyH);
+    kctx.strokeStyle = c.pianoKeyBorder;
+    kctx.lineWidth = 0.5;
+    kctx.strokeRect(0, y, PIANO_KEY_WIDTH, NOTE_HEIGHT);
 
-    if (keyH >= 10) {
+    if (NOTE_HEIGHT >= 10) {
       // 走查里"顶部 F#9 出现两次"其实是读错了 10px 下的 "#"：
       // 黑键标签用 #cccccc 画在黑键上、白键标签用 #2a2a3d 画在白键上，
       // 缩放后 "#" 先糊掉，F#9 就退化成 F9，与下一行的 F9 看着一模一样。
       // 这里抬高对比度并把字号提到 11px（键高 16px 仍装得下），
       // 数据本身没有重复——midiToNoteName 是按 midi % 12 取名的。
-      pianoKeysCtx.fillStyle = isBlack ? '#f2f3f7' : '#1d1f2b';
-      pianoKeysCtx.font = '600 11px -apple-system, "Segoe UI", sans-serif';
-      pianoKeysCtx.textAlign = 'right';
-      pianoKeysCtx.textBaseline = 'middle';
-      pianoKeysCtx.fillText(midiToNoteName(p), w - 4, y + keyH / 2);
+      kctx.fillStyle = isBlack ? '#f2f3f7' : '#1d1f2b';
+      kctx.font = PIANO_KEY_FONT;
+      kctx.fillText(midiToNoteName(p), PIANO_KEY_WIDTH - 4, y + NOTE_HEIGHT / 2);
     }
   }
+  kctx.restore();
+  return true;
+}
+
+function renderPianoKeys(c) {
+  // 用缓存高度，避免每帧额外一次同步 layout 读取
+  const h = _getParentHeight();
+  const dprVal = dpr();
+  const scrollY = getScrollY();
+  const cacheKey = _pianoKeysCacheKeyOf(h, dprVal, scrollY, c);
+  if (_pianoKeysCacheDirty || _pianoKeysCacheKey !== cacheKey) {
+    // 必须存**量化后**的基准：位图是按它画的，blit 的平移量也要从它起算。
+    // 存原始 scrollY 会让位图内容与基准错开（最多半个键高）。
+    _pianoKeysCacheScrollY = Math.round(scrollY / NOTE_HEIGHT) * NOTE_HEIGHT;
+    if (!_renderPianoKeysToCache(c, h, dprVal)) return;
+    _pianoKeysCacheKey = cacheKey;
+    _pianoKeysCacheDirty = false;
+  }
+  // 命中缓存：键层随 scrollY 线性平移。位图第 MARGIN 行是「量化基准」下的
+  // 屏幕 y=0，所以整张位图贴到 y =（基准 − 实际 scrollY）− MARGIN。
+  // 源矩形不偏移：9 参 drawImage 的源/目标偏移相等时映射是恒等的，
+  // 内容并不会动 —— 必须靠目标位置本身来平移。
+  // 平移量对齐到整设备像素：半像素 blit 会被双线性重采样，标签和键缝会糊。
+  // 代价是与音符行最多差半个设备像素，远小于一个键高，肉眼不可辨。
+  const dy = Math.round((_pianoKeysCacheScrollY - scrollY) * dprVal) / dprVal
+    - PIANO_KEYS_CACHE_MARGIN;
+  pianoKeysCtx.clearRect(0, 0, PIANO_KEY_WIDTH, h);
+  pianoKeysCtx.drawImage(
+    _pianoKeysCacheCanvas, 0, 0, _pianoKeysCacheCanvas.width, _pianoKeysCacheCanvas.height,
+    0, dy, PIANO_KEY_WIDTH, h + PIANO_KEYS_CACHE_MARGIN * 2,
+  );
 }
 
 // 音高曲线采样时刻的跨帧缓存。
@@ -2464,9 +2556,19 @@ function renderPitchCurve(c) {
   const startBeat = xToTime(0);
   const endBeat = xToTime(w);
   const allNotes = getNotes();
-  // 未激活的重叠 note 不在音高曲线中绘制锚点
+  // 未激活的重叠 note 不在音高曲线中绘制锚点。收集到复用缓冲，避免每帧
+  // filter 分配新数组（音符多的分段下这是每帧一次的上千元素分配）。
   const inactiveNoteIds = getCachedInactiveNoteIds(allNotes);
-  const notes = inactiveNoteIds.size > 0 ? allNotes.filter(n => !inactiveNoteIds.has(n.id)) : allNotes;
+  const notes = _pitchCurveNotes;
+  notes.length = 0;
+  if (inactiveNoteIds.size > 0) {
+    for (let i = 0; i < allNotes.length; i++) {
+      const n = allNotes[i];
+      if (!inactiveNoteIds.has(n.id)) notes.push(n);
+    }
+  } else {
+    for (let i = 0; i < allNotes.length; i++) notes.push(allNotes[i]);
+  }
   const selectedAnchorIndices = getSelectedAnchorIndices();
   const pitchDragAnchorIdx = getPitchDragAnchorIdx();
   const currentBrushStroke = getCurrentBrushStroke();
@@ -2732,15 +2834,22 @@ function renderPitchCurve(c) {
     }
     ctx.stroke();
 
+    // 鼠标按住的锚点索引提出循环：每帧只需查询一次，不必对每个锚点都问一遍。
+    const activeAnchorIdx = getActiveAnchorIdx();
     for (let i = 0; i < pitchCurve.anchorPoints.length; i++) {
       const ap = pitchCurve.anchorPoints[i];
-      // 落在未激活 note 时段内的锚点不显示（O(log n) 二分，替代原先
-      // 对每个锚点遍历全部 notes 的 O(anchors × notes) 检查）。
-      if (inactiveIntervals && _isTimeInInactive(inactiveIntervals, ap.time)) continue;
       const px = timeToX(ap.time);
-      const py = pitchToY(ap.pitch);
+      // 视口剔除：F0 导入可产生数万锚点，缩小时若不做剔除，每帧要对离屏锚点
+      // 逐个执行 arc+fill+stroke。选中/按压中的锚点豁免（r=12 的光环与数值
+      // 标签要完整可见），其余离屏锚点直接跳过。
       const isSelected = selectedAnchorIndices.has(i) || i === pitchDragAnchorIdx;
-      const isActive = i === getActiveAnchorIdx(); // 鼠标按住此锚点
+      const isActive = i === activeAnchorIdx; // 鼠标按住此锚点
+      if (!isSelected && !isActive && (px < -14 || px > w + 14)) continue;
+      // 落在未激活 note 时段内的锚点不显示（O(log n) 二分，替代原先
+      // 对每个锚点遍历全部 notes 的 O(anchors × notes) 检查）。放在视口
+      // 剔除之后：离屏锚点连二分查找都省掉。
+      if (inactiveIntervals && _isTimeInInactive(inactiveIntervals, ap.time)) continue;
+      const py = pitchToY(ap.pitch);
       const strength = Math.max(0, Math.min(100, Math.round(ap.strength ?? 100)));
 
       // 强度 < 100：锚点不再"咬住"曲线，用虚线把锚点连到曲线实际经过的位置，
@@ -3219,11 +3328,26 @@ export function invalidateStaticCache() {
   _staticCacheDirty = true;
 }
 
+/** 仅供测试：强制重建钢琴键层缓存（绕过量化档命中）。 */
+export function invalidatePianoKeysCache() {
+  _pianoKeysCacheDirty = true;
+  _pianoKeysCacheKey = '';
+  // 重置基准：否则量化档命中时 _pianoKeysCacheScrollY 仍是旧值，
+  // 新 scrollY 的位图会用错误的基准画。
+  _pianoKeysCacheScrollY = 0;
+}
+
 // 音符绘制按样式分组的复用缓冲（8 种组合：警告 × 选中 × 音高模式）。
 // 每帧只做 length = 0 复用，避免长分段下每帧分配上千个临时对象。
 const _NOTE_STYLE_GROUPS = 8;
 const _noteGroups = [];
 for (let i = 0; i < _NOTE_STYLE_GROUPS; i++) _noteGroups.push([]);
+
+// 音素面板的视口内 note 复用缓冲（renderPhonemeEditor 每帧填充，
+// 避免 filter 每帧分配新数组；与 _noteGroups 同一套路）。
+const _phonemeVisibleNotes = [];
+// 音高曲线的"非未激活 note"复用缓冲（renderPitchCurve 每帧填充，同上）。
+const _pitchCurveNotes = [];
 // 拖拽期间会跳过 inactive 检测，复用同一个空 Set，避免每帧新建
 const EMPTY_NOTE_ID_SET = new Set();
 
@@ -3525,9 +3649,10 @@ function _doRenderImpl(w, h) {
       const tipH = 20;
       let tipX = hx;
       let tipY = hy + NOTE_HEIGHT + 4;
-      // 边界保护：超出画布右侧时左移
+      // 边界保护：超出画布右侧/底部时回移。w / h 是本函数的视口尺寸（CSS 像素）；
+      // canvas.width/height 是设备像素，dpr>1 时边界保护会失效。
       if (tipX + tipW > w) tipX = w - tipW;
-      if (tipY + tipH > canvas.height) tipY = hy - tipH - 4;
+      if (tipY + tipH > h) tipY = hy - tipH - 4;
       ctx.fillStyle = c.bgOverlay;
       ctx.fillRect(tipX, tipY, tipW, tipH);
       ctx.strokeStyle = c.borderDefault;
@@ -3623,7 +3748,13 @@ function _doRenderImpl(w, h) {
       if (envelope && envelope.keyframes && envelope.keyframes.length > 0) {
         const startBeat = xToTime(0);
         const endBeat = xToTime(w);
-        const maxTime = Math.max(endBeat, ...envelope.keyframes.map(k => k.time)) + 2;
+        // 采样右缘钳制到视口：视口右侧外的曲线不可见，而 _interpolateEnvelope
+        // 对视口外时间只会返回首/末关键帧值，钳制不改变可见段形状。旧实现按
+        // "最远关键帧 + 2" 定采样范围——一个远处关键帧就能把 steps 推到数万，
+        // 每帧对白画几十万个视口外的 lineTo。
+        const maxTime = endBeat;
+        // 关键帧圆点仍按全量画（数量少，逐个 arc+fill 很便宜）；曲线在视口外
+        // 被截断不影响圆点的可见性。
         const steps = Math.max(300, Math.floor((maxTime - startBeat) / 0.02));
 
         const lineColors = { VOL: c.paramVol, PAN: c.paramPan };
@@ -3827,13 +3958,21 @@ function updateInlineInputPosition() {
                   ny + nh >= HEADER_HEIGHT && ny <= _getParentHeight();
 
   if (visible) {
-    activeInlineInput.style.display = '';
-    activeInlineInput.style.left = (offsetX + nx + 2) + 'px';
-    activeInlineInput.style.top = (offsetY + ny) + 'px';
-    activeInlineInput.style.width = Math.max(40, nw - 4) + 'px';
-    activeInlineInput.style.height = nh + 'px';
+    // 内联编辑期间本函数每帧执行（播放/拖拽中尤其频繁）：值未变时跳过
+    // style 写入，避免每帧触发样式重算。display 单独追踪——从隐藏恢复时
+    // 即便几何未变也要重写一次。
+    const left = (offsetX + nx + 2) + 'px';
+    const top = (offsetY + ny) + 'px';
+    const width = Math.max(40, nw - 4) + 'px';
+    const height = nh + 'px';
+    const s = activeInlineInput.style;
+    if (s.display === 'none') s.display = '';
+    if (s.left !== left) s.left = left;
+    if (s.top !== top) s.top = top;
+    if (s.width !== width) s.width = width;
+    if (s.height !== height) s.height = height;
   } else {
-    activeInlineInput.style.display = 'none';
+    if (activeInlineInput.style.display !== 'none') activeInlineInput.style.display = 'none';
   }
 }
 
@@ -3842,6 +3981,7 @@ if (typeof window !== 'undefined') {
   window.addEventListener('theme:changed', () => {
     invalidateCanvasThemeCache();
     _staticCacheDirty = true;
+    _pianoKeysCacheDirty = true;
     render();
   });
 }

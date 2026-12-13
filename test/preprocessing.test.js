@@ -330,6 +330,108 @@ describe('inference/pipeline/preprocessing', () => {
     });
   });
 
+  // 音素帧分配：训练侧 data_processor.preprocess 是「音符内每音素等分」，
+  // mel2token 又是模型唯一的时长信号，所以推理必须给同一分布。
+  describe('frame allocation matches training distribution (equal per phoneme)', () => {
+    /** 按 BOW/EOW 切出每个音符的 [tokenId] 区间，返回每个 token 的帧数。 */
+    const framesByToken = (seq) => {
+      const counts = new Array(seq.tokenCount).fill(0);
+      for (let f = 0; f < seq.mel2token.length; f++) {
+        const t = seq.mel2token[f];
+        if (t >= 0 && t < seq.tokenCount) counts[t]++;
+      }
+      const notes = [];
+      let cur = null;
+      for (let t = 0; t < seq.tokenCount; t++) {
+        const name = idx2name(tp, seq.noteTextSeq[t]);
+        if (name === '<BOW>') { cur = []; continue; }
+        if (name === '<EOW>') { if (cur) notes.push(cur); cur = null; continue; }
+        if (cur) cur.push({ name, frames: counts[t] });
+      }
+      return notes;
+    };
+    const idx2name = (tpInst, id) => {
+      for (const [k, v] of Object.entries(tpInst.phone2idx)) if (v === id) return k;
+      return null;
+    };
+
+    it('gives every phoneme of a long English note the same frames (±1)', () => {
+      const seq = prep.notesToSequences(
+        [{ start: 0, duration: 4, pitch: 60, lyric: 'heart' }], 90, null, null,
+      );
+      const [note] = framesByToken(seq);
+      const real = note.filter(e => e.name !== '<SEP>');
+      const frames = real.map(e => e.frames);
+      // 旧实现（MFA/LJSpeech 朗读统计表）会给出 AA1:18 R:16 T:18 而元音只剩 1/4；
+      // 等分后任意两项差 <= 1 帧。
+      expect(Math.max(...frames) - Math.min(...frames)).to.be.at.most(1, JSON.stringify(real));
+      frames.forEach(n => expect(n).to.be.greaterThan(0));
+    });
+
+    it('never gives a vowel 0 frames on a short note', () => {
+      // 1.5 拍 @ 120bpm ≈ 37 帧，innerFrames 35 < "strength" 的 8 个 token? 不会；
+      // 用 0.15 拍 ≈ 3 帧 → innerFrames 1，走元音优先
+      const seq = prep.notesToSequences(
+        [{ start: 0, duration: 0.15, pitch: 60, lyric: 'strength' }], 120, null, null,
+      );
+      const [note] = framesByToken(seq);
+      const vowel = note.find(e => e.name === 'en_EH1');
+      expect(vowel, 'vowel token missing').to.not.equal(undefined);
+      expect(vowel.frames).to.be.greaterThan(0);
+    });
+
+    it('keeps Japanese notes free of <SEP> (a mora is not a word boundary)', () => {
+      const seq = prep.notesToSequences(
+        [{ start: 0, duration: 1, pitch: 60, lyric: 'か' }], 90, null, null,
+      );
+      const [note] = framesByToken(seq);
+      expect(note.map(e => e.name)).to.deep.equal(['en_K', 'en_AA1']);
+    });
+
+    it('sings a lone ー as a tie (noteType 3) instead of a silent <SP> rest', () => {
+      const seq = prep.notesToSequences([
+        { start: 0, duration: 1, pitch: 60, lyric: 'こ' },
+        { start: 1, duration: 1, pitch: 64, lyric: 'ー' },
+      ], 90, null, null);
+      const types = Array.from(seq.noteTypeSeq);
+      const spIdx = Array.from(seq.noteTextSeq).indexOf(tp.phone2idx['<SP>']);
+      expect(spIdx).to.be.greaterThan(-1);
+      // 延音：type 3 且 f0 有声（否则模型按休止处理，整拍静音）
+      expect(types[spIdx]).to.equal(3);
+      expect(Array.from(seq.f0Ids).every(v => v > 0)).to.equal(true);
+    });
+
+    it('reads kanji as Japanese when the fragment contains kana', () => {
+      // 走り出す：只有「り」是假名，但整段都是日语 —— 汉字不能走中文拼音
+      const seq = prep.notesToSequences([
+        { start: 0, duration: 1, pitch: 60, lyric: '走' },
+        { start: 1, duration: 1, pitch: 60, lyric: 'り' },
+      ], 90, null, null);
+      const names = Array.from(seq.noteTextSeq).map(id => idx2name(tp, id));
+      expect(names).to.include('en_HH');           // 走 → ha
+      expect(names.some(n => n && n.startsWith('zh_'))).to.equal(false);
+    });
+
+    it('honors the <jp> prefix in the inference path', () => {
+      const seq = prep.notesToSequences([
+        { start: 0, duration: 1, pitch: 60, lyric: '<jp>夢' },
+      ], 90, null, null);
+      const names = Array.from(seq.noteTextSeq).map(id => idx2name(tp, id));
+      expect(names).to.include('en_Y');            // 夢 → yu
+      expect(names.some(n => n && n.startsWith('zh_'))).to.equal(false);
+    });
+
+    it('voices a Japanese small kana standing on its own note', () => {
+      const seq = prep.notesToSequences([
+        { start: 0, duration: 1, pitch: 60, lyric: 'は' },
+        { start: 1, duration: 1, pitch: 60, lyric: 'ぁ' },
+      ], 90, null, null);
+      const names = Array.from(seq.noteTextSeq).map(id => idx2name(tp, id));
+      // ぁ → a（旧实现缺表项 → 空 → 整拍 <SP> 静音）
+      expect(names.filter(n => n === 'en_AA1').length).to.be.at.least(2);
+    });
+  });
+
   describe('_buildMel2token - invariants', () => {
     it('should produce mel2token length == totalFrames', () => {
       const notes = [

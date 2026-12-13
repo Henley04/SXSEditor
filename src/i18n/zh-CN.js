@@ -59,6 +59,19 @@ export default {
     embedAccompanimentAudio: '嵌入伴奏音频',
     embedAccompanimentAudioDesc: '将伴奏音频编码为 base64 嵌入项目文件（文件体积会增大）',
     fragmentTimeline: '分片时间轴',
+    // ---- 底部钢琴卷帘（主窗口）----
+    pianoRollNoFragment: '未选择分片',
+    pianoRollMeta: '第 {start}–{end} 小节 · {notes} 个音符',
+    pianoRollSnap: '吸附',
+    pianoRollQuantize: '量化选中音符（Q）',
+    pianoRollZoom: '横向缩放（Ctrl+滚轮缩放视角，Alt+滚轮调音高行高）',
+    pianoRollFit: '适配当前分片',
+    pianoRollEmptyTitle: '选择或新建一个分片',
+    pianoRollEmptyHint: '点击上方时间轴里的分片即可在这里编辑音符；双击分片块仍会打开独立编辑器。',
+    pianoRollA11yStatus: '钢琴卷帘：{name}，{notes} 个音符',
+    pianoRollCanvasAria: '钢琴卷帘：空白处左键新建音符，拖动改音高与位置，右边缘改长度，双击改歌词，中键框选',
+    pianoRollBarColumn: '小节',
+    splitterAria: '拖动调整分片时间轴与钢琴卷帘的高度',
     timeSignature: '拍号',
     autoShift: '自动移调',
     autoShiftHint: '根据参考音频自动调整音高偏移。只影响合成出的音频，不改 MIDI 音符。',
@@ -321,7 +334,7 @@ export default {
     projectFilterAll: '所有支持的格式',
     relocateSingerFile: '重新选定歌手文件',
     fragmentEditorNotImplemented: '分片编辑窗口功能待实现',
-    singerCreatorNotImplemented: '歌手创建页面待实现',
+    singerCreatorUnavailable: '歌手创建窗口不可用，请重启应用后重试',
     synthesizingShort: '合成中',
     audioToMidi: '音频转MIDI',
     audioToMidiTitle: '音频转MIDI',
@@ -1730,6 +1743,9 @@ export default {
     // 列表加载态：先出骨架卡，超过 timeout 再切错误态（见 singerMarket.js）
     listLoading: '正在加载歌手列表…',
     listTimeout: '加载超时，请检查网络后重试',
+    offlineHint: '市场连不上？你可以用「歌手创建器」基于参考音频自制歌手，或在主窗口中用「打开已有歌手文件」导入 .sxssinger。',
+    openSingerCreator: '打开歌手创建器',
+    creatorUnavailable: '歌手创建窗口不可用',
   },
   // 插件管理器窗口（src/pluginManager/）。菜单侧的文案在 src/main/locale.js，
   // 两套字典必须同时有对应键 —— 见 src/i18n/index.js 顶部的 B7 说明。

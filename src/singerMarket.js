@@ -59,6 +59,7 @@ const dom = {
   errorStateTitle: document.getElementById('error-state-title'),
   errorStateDetail: document.getElementById('error-state-detail'),
   btnRetry: document.getElementById('btn-retry'),
+  btnOpenCreator: document.getElementById('btn-open-creator'),
 
   // Pagination
   pagination: document.getElementById('pagination'),
@@ -599,6 +600,16 @@ dom.btnRetry.addEventListener('click', () => {
   if (!state.loading) loadSingers();
 });
 
+// 市场连不上时的离线出路（issue #43）：直接打开本地 Singer Creator。
+// 市场窗口和主窗口共用 preload，所以 openSingerCreator 在这里同样可用。
+dom.btnOpenCreator.addEventListener('click', () => {
+  if (window.electronAPI?.openSingerCreator) {
+    window.electronAPI.openSingerCreator();
+  } else {
+    showToast(tOr('singerMarket.creatorUnavailable', 'Singer Creator is unavailable'), 'error');
+  }
+});
+
 // ==================== Refresh ====================
 dom.btnRefresh.addEventListener('click', async () => {
   dom.btnRefresh.disabled = true;
@@ -886,7 +897,8 @@ dom.btnDetailDownload.addEventListener('click', async () => {
     const buf = dlResult.data.buffer;
     const saveResult = await window.electronAPI.saveFile(
       pick.filePath,
-      new Uint8Array(buf)
+      new Uint8Array(buf),
+      { backup: false } // 市场包可重新下载，不需要留一份 .bak
     );
     if (saveResult && saveResult.success !== false) {
       showToast(tOr('singerMarket.downloadSuccess', 'Downloaded to {path}', { path: pick.filePath }), 'success');

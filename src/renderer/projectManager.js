@@ -5,6 +5,9 @@ import { PROJECT_FORMAT_VERSION, PROJECT_MIN_READER, PROJECT_FEATURES, checkProj
 import { buildAutoCurve, resolvePitchRanges } from '../shared/autoPitchCurve.js';
 import { computeActiveClippedNotes, lastNoteEnd } from '../shared/activeNotes.js';
 import { buildRenderIntent } from '../shared/pluginRenderIntent.js';
+import projectMeta from '../shared/projectMeta.js';
+
+const { normalizeBpm, normalizeTimeSignature } = projectMeta;
 import { t } from '../i18n/index.js';
 import { showAlertDialog, showConfirmDialog } from '../alertDialog.js';
 import { createDialog, showSingerValidationReport } from './uiControls.js';
@@ -126,6 +129,136 @@ export async function applySingerDataToSinger(singer, singerData) {
   if (singerData.midiNotes) singer.midiNotes = singerData.midiNotes;
   if (singerData.f0Data) singer.f0Data = singerData.f0Data;
   if (singerData.singerData) singer.singerData = singerData.singerData;
+}
+
+/** 名字/颜色之外的运行时嗓音载荷 —— 只能从嵌入数据或 .sxssinger 文件恢复。 */
+export const SINGER_VOICE_FIELDS = ['wavBuffer', 'midiNotes', 'f0Data', 'singerData', 'wavDuration'];
+/** 伴奏轨的运行时音频载荷（同理：不进工程 JSON，也不该被白名单重建丢掉）。 */
+export const ACCOMPANIMENT_AUDIO_FIELDS = [
+  'audioChannels', 'analysisMono', 'audioBuffer', 'audioSampleRate', 'audioDuration', 'numberOfChannels',
+];
+
+/**
+ * 把工程条目里引用的"声音载荷"装到刚创建的轨道对象上。
+ *
+ * `createSinger()` 是显式白名单（这是为了不让运行时的 AudioBuffer 之类的
+ * 大对象混进工程文件），所以 `addSinger(entry)` 只恢复名字/颜色/路径；
+ * 真正决定音色的 wavBuffer / midiNotes / f0Data / singerData 必须由这里
+ * 按 `embeddedSingerData` 或 `singerFilePath` 再读一次。
+ *
+ * 以前只有界面上的 `loadProject()` 走这套恢复流程，MCP 的
+ * `project.loadFrom` / `project.replace` 直接 `addSinger()` 就收工：轨道名
+ * 与歌手名照常显示，但嗓音载荷是空的，推理时 prompt cond 退回零填充 ——
+ * 听感突然变成"不是这个歌手"，界面上却没有任何提示。把恢复收敛到本函数，
+ * 两条入口就不会再分叉。
+ *
+ * @param {object} singer 已由 trackManager.addSinger() 创建的轨道对象
+ * @param {object} entry 工程文档里的原始条目（含 embedded* / *FilePath）
+ * @returns {Promise<'ok'|'missing'|'invalid'|'none'>}
+ *   ok      载荷已装载
+ *   missing 引用的文件不存在（已置 singerFileMissing/audioFileMissing）
+ *   invalid 文件存在但解析/校验失败（同样置缺失标记，让 UI 显示警告）
+ *   none    条目本身没有携带任何载荷引用
+ */
+export async function hydrateSingerPayload(singer, entry) {
+  if (!singer || !entry || typeof entry !== 'object') return 'none';
+
+  if (singer.type === 'accompaniment') {
+    if (entry.embeddedAudioData) {
+      await applyAccompanimentDataToSinger(singer, entry.embeddedAudioData);
+      return Array.isArray(singer.audioChannels) && singer.audioChannels.length ? 'ok' : 'invalid';
+    }
+    if (entry.audioFilePath) {
+      await window.electronAPI.authorizePath(entry.audioFilePath);
+      const exists = await window.electronAPI.fileExists(entry.audioFilePath);
+      if (!exists) {
+        singer.audioFileMissing = true;
+        return 'missing';
+      }
+      try {
+        const buffer = await window.electronAPI.readFileBuffer(entry.audioFilePath);
+        const decoded = await decodeAudioPreserveChannels(buffer);
+        singer.audioChannels = decoded.audioChannels;
+        singer.analysisMono = null;
+        singer.audioBuffer = decoded.audioChannels[0];
+        singer.audioSampleRate = decoded.sampleRate;
+        singer.audioDuration = decoded.duration;
+        singer.numberOfChannels = decoded.numberOfChannels;
+        singer.audioFileMissing = false;
+        return 'ok';
+      } catch (err) {
+        console.warn('Unable to restore accompaniment audio:', err);
+        singer.audioFileMissing = true;
+        return 'invalid';
+      }
+    }
+    return 'none';
+  }
+
+  let status = 'none';
+  if (entry.embeddedSingerData) {
+    await applySingerDataToSinger(singer, entry.embeddedSingerData);
+    if (entry.embeddedSingerData.wavDuration) singer.wavDuration = entry.embeddedSingerData.wavDuration;
+    // 解出来什么都没有 = 载荷坏了；别把"名字正常但没声音"当成成功。
+    const hasVoice = singer.wavBuffer instanceof ArrayBuffer || !!singer.singerData;
+    status = hasVoice ? 'ok' : 'invalid';
+  }
+  if (entry.singerFilePath && !entry.embeddedSingerData) {
+    await window.electronAPI.authorizePath(entry.singerFilePath);
+    const exists = await window.electronAPI.fileExists(entry.singerFilePath);
+    if (!exists) {
+      singer.singerFileMissing = true;
+      return status === 'ok' ? 'ok' : 'missing';
+    }
+    try {
+      const buffer = await window.electronAPI.readFileBuffer(entry.singerFilePath);
+      const text = new TextDecoder().decode(buffer);
+      const singerData = JSON.parse(text);
+      const validation = validateSingerData(singerData);
+      // 与 loadProject 一致：warnings 只进 console，errors 才视为不可用。
+      if (validation.warnings.length > 0) {
+        console.warn('File load validation warnings:', validation.warnings);
+      }
+      if (validation.valid) {
+        await applySingerDataToSinger(singer, singerData);
+        if (singerData.wavDuration) singer.wavDuration = singerData.wavDuration;
+        singer.singerFileMissing = false;
+        status = 'ok';
+      } else {
+        // 文件在、但内容不可用：仍然要让界面显示"歌手文件不可用"，
+        // 否则又是一个"名字正常、声音是默认音色"的静默失败。
+        console.warn('Singer file validation failed:', validation.errors);
+        singer.singerFileMissing = true;
+        status = 'invalid';
+      }
+    } catch (err) {
+      console.warn('Unable to restore singer file:', err);
+      singer.singerFileMissing = true;
+      status = 'invalid';
+    }
+  }
+  return status;
+}
+
+/**
+ * 把旧工程里同名 id 的运行时载荷搬到新对象上。
+ *
+ * 只用于新文档**没有**提供任何载荷引用的情况：agent 常见的
+ * `project.get → 修改 → project.replace` 往返里，快照按设计不含 Buffer，
+ * 若因此把音色清空，用户看到的同样是"名字没变，声音变了"。同 id 视为
+ * 同一歌手，沿用内存里的载荷比静默退回默认音色安全。
+ */
+export function carryOverSingerPayload(target, source) {
+  if (!target || !source) return false;
+  const fields = target.type === 'accompaniment' ? ACCOMPANIMENT_AUDIO_FIELDS : SINGER_VOICE_FIELDS;
+  let carried = false;
+  for (const key of fields) {
+    if (source[key] !== undefined) {
+      target[key] = source[key];
+      carried = true;
+    }
+  }
+  return carried;
 }
 
 /**
@@ -464,7 +597,7 @@ export function showSingerSelectDialog(singerId, options = {}) {
           if (window.electronAPI?.openSingerCreator) {
             window.electronAPI.openSingerCreator();
           } else {
-            showAlertDialog(t('main.singerCreatorNotImplemented'));
+            showAlertDialog(t('main.singerCreatorUnavailable'));
           }
         },
       }]),
@@ -508,7 +641,7 @@ export function showSingerSelectDialog(singerId, options = {}) {
         onClick: async () => {
           closeSelf();
           if (!window.electronAPI?.openSingerEditor) {
-            showAlertDialog(t('main.singerCreatorNotImplemented'));
+            showAlertDialog(t('main.singerCreatorUnavailable'));
             return;
           }
           const res = await window.electronAPI.openSingerEditor();
@@ -1060,6 +1193,26 @@ function _checkSaveResult(res) {
 }
 
 /**
+ * 打开成功后清掉该工程文件的写盘残留（竞态产生的 .bak 副本 / .tmp-*）。
+ *
+ * 走主进程的 file:cleanupWriteArtifacts：渲染层没有文件系统能力，而且清理必须
+ * 与写盘在同一把按路径的锁里排队（见 main/atomicWrite.js），否则会删掉一笔
+ * 在途保存正要用的兜底文件。这里刻意不 await —— 主进程已经保证顺序，渲染层
+ * 等待只会把磁盘扫描的耗时加到"打开完成"上。
+ *
+ * @param {string} targetPath 刚刚成功装载的工程路径
+ */
+async function cleanupWriteArtifacts(targetPath) {
+  const api = window.electronAPI;
+  if (!targetPath || typeof api?.cleanupWriteArtifacts !== 'function') return;
+  try {
+    await api.cleanupWriteArtifacts(targetPath);
+  } catch (err) {
+    console.warn('[project] Failed to clean write artifacts:', err && err.message);
+  }
+}
+
+/**
  * 广播「一份工程刚刚被装进编辑器」。
  *
  * 监听方：欢迎页（收起）、最近工程（记一笔）。两者都不该被 projectManager 直接
@@ -1266,7 +1419,51 @@ export async function saveProjectAs() {
  */
 export const BUILTIN_PROJECT_EXTENSIONS = ['sxsproj', 'sxs'];
 
-export async function loadProject(filePath = null) {
+/**
+ * 在途工程加载记录（issue #48）。
+ *
+ * 欢迎页的“最近工程”行是普通 click 处理器：一次双击会派发两次打开请求。
+ * 旧实现没有重入保护，两个 loader 会同时清空/异步装填同一个 singers 数组，
+ * 交错后把同一条轨道追加多次，自动保存再把非法结构写回工程文件。
+ *
+ * 这里做两件事：
+ *   · 同一路径的重复请求合并到同一个 promise（双击 = 一次加载）；
+ *   · 不同路径的请求排队，绝不允许两个 loader 同时改写 trackManager。
+ */
+let _activeLoad = null;
+
+function _loadKey(filePath) {
+  if (typeof filePath !== 'string' || !filePath) return null;
+  return filePath.replace(/\\/g, '/');
+}
+
+export function loadProject(filePath = null) {
+  const requestedKey = _loadKey(filePath);
+  if (_activeLoad) {
+    // 双击同一行 / 重复触发同一路径：直接复用第一次的结果。
+    if (requestedKey !== null && _activeLoad.key === requestedKey) {
+      return _activeLoad.promise;
+    }
+    // 还没选出路径的“打开”对话框同样不应叠出第二个。
+    if (requestedKey === null && _activeLoad.key === null) {
+      return _activeLoad.promise;
+    }
+    // 不同工程：排队，等前一次加载彻底结束后再开始。
+    return _activeLoad.promise.then(
+      () => loadProject(filePath),
+      () => loadProject(filePath),
+    );
+  }
+
+  const entry = { key: requestedKey, promise: null };
+  entry.promise = _loadProjectInternal(filePath, entry).finally(() => {
+    if (_activeLoad === entry) _activeLoad = null;
+  });
+  _activeLoad = entry;
+  return entry.promise;
+}
+
+async function _loadProjectInternal(filePath = null, loadEntry = null) {
   // 立刻取消在途的自动保存。否则：
   //   · 用户确认"丢弃未保存改动"的对话框停留期间，400ms 定时器会把即将被丢弃的
   //     改动写回旧工程文件；
@@ -1296,6 +1493,8 @@ export async function loadProject(filePath = null) {
     }
     targetPath = result.filePaths[0];
   }
+  // 对话框选完路径后更新在途记录：此后对同一路径的重复请求会合并。
+  if (loadEntry) loadEntry.key = _loadKey(targetPath);
 
   try {
     // 投递进来的路径不在授权列表里，读之前显式授权，否则 readFile 会被拒
@@ -1490,87 +1689,58 @@ export function syncRenderIntent() {
 export async function applyProjectDocument(obj, targetPath, options = {}) {
   const fromPlugin = !!options.pluginId;
   if (obj.project) {
-    state.project.bpm = obj.project.bpm ?? 120;
-    state.project.timeSignature = obj.project.timeSignature ?? [4, 4];
+    state.project.bpm = normalizeBpm(obj.project.bpm, 120);
+    state.project.timeSignature = normalizeTimeSignature(obj.project.timeSignature, [4, 4]);
     syncProjectControls();
   }
+  // 加载一份工程 = 整体替换当前轨道状态。必须走 clearAll()：只把数组
+  // length 置 0 时 _singerIndex/_fragmentIndex 仍指向旧对象，随后按工程
+  // 里的重复 ID 写入索引会留下“可见但索引不到”的孤儿（issue #48）。
+  trackManager.clearAll();
   if (obj.singers) {
-    trackManager.singers.length = 0;
+    // 旧版本曾把重复轨道写进工程文件。加载时按 ID 去重（保留第一份），
+    // 而不是把重复项原样装回来、让下一次自动保存继续固化损坏结构。
+    const seenSingerIds = new Set();
     // 先清后端缺失标记：下面的校验会按当前插件清单重新判定
     for (const s of obj.singers) {
       if (s && typeof s === 'object') delete s.backendMissing;
     }
     for (const s of obj.singers) {
+      if (!s || typeof s !== 'object') continue;
+      if (s.id != null) {
+        if (seenSingerIds.has(s.id)) {
+          console.warn(`[project] Dropped duplicate singer id "${s.id}" while loading`);
+          continue;
+        }
+        seenSingerIds.add(s.id);
+      }
       const singer = trackManager.addSinger(s);
-      // Accompaniment track: load from embedded data or file path
-      if (singer.type === 'accompaniment') {
-        if (s.embeddedAudioData) {
-          await applyAccompanimentDataToSinger(singer, s.embeddedAudioData);
-        } else if (s.audioFilePath) {
-          await window.electronAPI.authorizePath(s.audioFilePath);
-          const exists = await window.electronAPI.fileExists(s.audioFilePath);
-          if (!exists) {
-            singer.audioFileMissing = true;
-          } else {
-            try {
-              const buffer = await window.electronAPI.readFileBuffer(s.audioFilePath);
-              const decoded = await decodeAudioPreserveChannels(buffer);
-              singer.audioChannels = decoded.audioChannels;
-              singer.analysisMono = null;
-              singer.audioBuffer = decoded.audioChannels[0];
-              singer.audioSampleRate = decoded.sampleRate;
-              singer.audioDuration = decoded.duration;
-              singer.audioFileMissing = false;
-            } catch (_err) {
-              singer.audioFileMissing = true;
-            }
-          }
-        }
-        continue;
-      }
-      // Singer track: existing load logic
-      if (s.embeddedSingerData) {
-        await applySingerDataToSinger(singer, s.embeddedSingerData);
-        if (s.embeddedSingerData.wavDuration) {
-          singer.wavDuration = s.embeddedSingerData.wavDuration;
-        }
-      }
-      if (s.singerFilePath && !s.embeddedSingerData) {
-        await window.electronAPI.authorizePath(s.singerFilePath);
-        const exists = await window.electronAPI.fileExists(s.singerFilePath);
-        if (!exists) {
-          singer.singerFileMissing = true;
-        } else {
-          try {
-            const buffer = await window.electronAPI.readFileBuffer(s.singerFilePath);
-            const text = new TextDecoder().decode(buffer);
-            const singerData = JSON.parse(text);
-            const validation = validateSingerData(singerData);
-            if (validation.warnings.length > 0) {
-               console.warn('File load validation warnings:', validation.warnings);
-            }
-            if (validation.valid) {
-              await applySingerDataToSinger(singer, singerData);
-              if (singerData.wavDuration) {
-                singer.wavDuration = singerData.wavDuration;
-              }
-              singer.singerFileMissing = false;
-            }
-          } catch (err) {
-            console.warn('Unable to restore singer file:', err);
-            singer.singerFileMissing = true;
-          }
-        }
-      }
+      // 声音载荷（嵌入的 .sxssinger / 伴奏音频，或引用的文件）统一由
+      // hydrateSingerPayload 恢复 —— 界面打开与 MCP 打开不能有两套语义。
+      // 伴奏轨不再需要后续处理，歌手轨继续走下面的片段装载。
+      await hydrateSingerPayload(singer, s);
+      if (singer.type === 'accompaniment') continue;
     }
   }
   // 插件后端存在性校验：插件被删掉时只标记，不阻断工程加载
   await validatePluginBackends();
   if (obj.fragments) {
-    trackManager.fragments.length = 0;
+    // 分片同样按 ID 去重：_fragmentIndex 以 id 为键，重复项会让索引与数组
+    // 不一致，后续按 id 查找可能命中另一份副本。
+    const seenFragmentIds = new Set();
     // 使用 addFragment 规范化每个分片（补齐 envelopes/pitchCurve 等字段），
     // 避免 raw JSON push 导致后续访问 fragment.envelopes 等字段时为 undefined
-    for (const f of obj.fragments) trackManager.addFragment(f);
+    for (const f of obj.fragments) {
+      if (!f || typeof f !== 'object') continue;
+      if (f.id != null) {
+        if (seenFragmentIds.has(f.id)) {
+          console.warn(`[project] Dropped duplicate fragment id "${f.id}" while loading`);
+          continue;
+        }
+        seenFragmentIds.add(f.id);
+      }
+      trackManager.addFragment(f);
+    }
   }
   // 插件格式也认作"原生路径"。M4 第 1 段只实现了 read，那时把它置空是对的：
   // 回写会把 sxsproj 的 JSON 塞进 .demo。现在 codec.write 落地了，覆盖原文件
@@ -1595,6 +1765,11 @@ export async function applyProjectDocument(obj, targetPath, options = {}) {
   markClean();
   // refreshAll will be called by the caller
   _notifyProjectApplied(targetPath);
+  // 工程装载成功 = 主文件被完整读出并解析通过，竞态产生的重复 .bak 与闪退
+  // 卡在两次 rename 之间留下的 .tmp-* 从这一刻起可以清掉。内容与主文件不同的
+  // .bak 是真正的上一版，主进程会保留（见 main/atomicWrite.js）。清理只是收尾：
+  // 不 await、不抛错，顺序由主进程的按路径锁保证，失败绝不能把工程报成打开失败。
+  cleanupWriteArtifacts(targetPath);
   console.log('Project loaded', targetPath, fromPlugin ? `(via ${options.pluginId})` : '');
 }
 

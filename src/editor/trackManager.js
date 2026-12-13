@@ -190,10 +190,18 @@ class TrackManager {
   }
 
   addSinger(data = {}) {
+    // ID 唯一性不变量（issue #48）：工程文件或外部调用可能带来重复 ID，
+    // 直接 append 会让索引指向后一份，而数组里仍留着多份同 ID 轨道。
+    // 遇到冲突时重新生成 ID，保证 singers[] 与 _singerIndex 始终一一对应。
+    let singerData = data;
+    if (data.id != null && this._singerIndex.has(data.id)) {
+      console.warn(`[TrackManager] Duplicate singer id "${data.id}" ignored; assigning a new id`);
+      singerData = { ...data, id: undefined };
+    }
     const colorIdx = this._getNextColorIndex();
     const singer = createSinger({
-      ...data,
-      color: data.color ?? TRACK_COLORS[colorIdx],
+      ...singerData,
+      color: singerData.color ?? TRACK_COLORS[colorIdx],
     });
     this.singers.push(singer);
     this._singerIndex.set(singer.id, singer);
@@ -203,10 +211,20 @@ class TrackManager {
 
   removeSinger(singerId) {
     if (this.singers.length <= 1) return false;
-    const idx = this.singers.findIndex(s => s.id === singerId);
-    if (idx === -1) return false;
-    this.singers.splice(idx, 1);
-    this._singerIndex.delete(singerId);
+    let removed = 0;
+    // 删除所有同 ID 的数组项，而不是只删第一条。历史上重复加载可能在
+    // singers[] 里留下多份同 ID 副本；只删第一条并 delete 索引会留下
+    // "可见但无法通过索引访问"的孤儿轨道（issue #48）。
+    for (let i = this.singers.length - 1; i >= 0; i--) {
+      if (this.singers[i].id === singerId) {
+        this.singers.splice(i, 1);
+        removed++;
+      }
+    }
+    if (removed === 0) return false;
+    // 从数组重建索引，保证索引与数组完全一致（而不是只删除单个 key）。
+    this._singerIndex.clear();
+    this.singers.forEach(s => this._singerIndex.set(s.id, s));
     this.usedColorIndices.clear();
     this.singers.forEach(s => {
       const ci = TRACK_COLORS.indexOf(s.color);
@@ -283,6 +301,31 @@ class TrackManager {
     this._fragmentIndex.clear();
     this.usedColorIndices.clear();
     this.activeFragmentId = null;
+  }
+
+  /**
+   * 从当前数组重建 id 索引与配色占用表。
+   *
+   * 正常增删都走 addSinger/removeSinger/addFragment/removeFragment/clearAll，
+   * 索引自然同步；只有"外部直接 splice 数组"的场景（MCP 原子回滚）需要显式
+   * 调用。少了这一步，数组里明明有旧轨道，`getSinger()` 却因为索引被 clear
+   * 过而返回 null —— 界面照常显示歌手，播放/推理却找不到人，听感退回默认音色。
+   */
+  rebuildIndexes() {
+    this._singerIndex.clear();
+    this.usedColorIndices.clear();
+    for (const singer of this.singers) {
+      this._singerIndex.set(singer.id, singer);
+      const ci = TRACK_COLORS.indexOf(singer.color);
+      if (ci !== -1) this.usedColorIndices.add(ci);
+    }
+    this._fragmentIndex.clear();
+    for (const fragment of this.fragments) {
+      this._fragmentIndex.set(fragment.id, fragment);
+    }
+    if (this.activeFragmentId && !this._fragmentIndex.has(this.activeFragmentId)) {
+      this.activeFragmentId = this.fragments[0]?.id ?? null;
+    }
   }
 
   getColors() {

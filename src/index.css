@@ -55,14 +55,33 @@
 /* ==================== 主内容区 ==================== */
 #main-content {
   display: flex;
+  /* 纵向：#workspace-row（歌手栏 + 时间轴）在上，分隔条与卷帘在下。
+     改成纵向是为了让卷帘横跨整行 —— 它只占右列时会把右侧视口压矮，
+     左侧列表与 canvas 的最大滚动量就不再相等。 */
+  flex-direction: column;
   flex: 1;
+  min-height: 0;
+  min-width: 0;
   overflow: hidden;
+}
+
+/* 上排：歌手栏与分片时间轴。两列由 flex 拉伸成同一高度，这是"左右强对应"
+   的结构保证 —— 只要视口等高、内容高度同为 n × 行高 + 24，同一个 scrollTop
+   就必然指向同一行。高度由分隔条通过 JS 写成 px（初始 52%）。 */
+#workspace-row {
+  display: flex;
+  flex: 0 0 auto;
+  height: 52%;
+  min-height: 132px;
+  min-width: 0;
 }
 
 /* ==================== 歌手面板 ==================== */
 #singer-panel {
   width: 240px;
   min-width: 200px;
+  flex: 0 0 auto;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   background: var(--bg-elevated);
@@ -466,12 +485,63 @@
 }
 
 /* ==================== 分片时间轴 ==================== */
-#fragment-timeline {
+/* ==================== 工作区（分片时间轴 + 钢琴卷帘） ==================== */
+/* 右侧纵向容器：上排（#workspace-row）/ 分隔条 / 卷帘。
+   歌手面板与分片时间轴同处上排，两列视口因此永远等高 —— 这是
+   "左侧行与右侧行强对应"的结构前提，不靠滚动事件去追。 */
+#workspace {
   flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+#fragment-timeline {
+  flex: 1 1 auto;
+  min-width: 0;
+  /* 高度跟随 #workspace-row（不再自己定 52%）：两列同高由父级保证。 */
+  height: 100%;
   display: flex;
   flex-direction: column;
   background: var(--bg-app);
   overflow: hidden;
+}
+
+/* 分隔条：6px，悬停/聚焦高亮；拖动由 renderer/pianoRoll 处理并持久化高度。 */
+#timeline-splitter {
+  flex: 0 0 6px;
+  height: 6px;
+  cursor: row-resize;
+  background: var(--border-subtle);
+  position: relative;
+  touch-action: none;
+  transition: background var(--motion-fast) var(--ease);
+}
+
+#timeline-splitter:hover,
+#timeline-splitter:focus-visible,
+#timeline-splitter.is-dragging {
+  background: var(--accent);
+  outline: none;
+}
+
+#timeline-splitter::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: 38px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--border-strong);
+}
+
+#timeline-splitter:hover::after,
+#timeline-splitter:focus-visible::after,
+#timeline-splitter.is-dragging::after {
+  background: var(--fg-on-accent);
 }
 
 #fragment-header {
@@ -533,17 +603,281 @@
   pointer-events: none;
 }
 
-#piano-roll-container {
-  flex: 1;
+/* ==================== 钢琴卷帘面板 ==================== */
+#piano-roll-panel {
+  /* 横跨整行：宽度含左侧 240px 歌手栏的位置，卷帘的钢琴键从窗口左边开始。 */
+  flex: 1 1 auto;
+  min-height: 150px;
+  min-width: 0;
   display: flex;
+  flex-direction: column;
   background: var(--bg-app);
   overflow: hidden;
 }
 
+#piano-roll-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  height: 36px;
+  min-height: 36px;
+  padding: 0 var(--space-4);
+  background: var(--bg-header-start);
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: var(--font-sm);
+  color: var(--fg-muted);
+}
+
+#pr-crumb {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+#pr-frag-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 3px;
+  background: var(--accent);
+  flex: 0 0 auto;
+}
+
+#pr-frag-name {
+  color: var(--fg-primary);
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 220px;
+}
+
+#pr-frag-meta {
+  font-size: var(--font-xs);
+  color: var(--fg-muted);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+#pr-tools {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex: 0 0 auto;
+}
+
+#pr-snap-wrap {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--font-xs);
+  color: var(--fg-muted);
+  /* flex 挤压时 CJK 标签会退到 min-content（每行一个字）变成竖排：
+     nowrap 让"吸附"两个字不可拆行，空间不足时优先压别处。 */
+  white-space: nowrap;
+}
+
+#pr-snap-wrap > span {
+  flex: none;
+}
+
+.pr-tiny-select {
+  /* components.css 的全局 select 规则给了 width:100% / min-height:32px /
+     大 padding（为整行表单设计）。这里是 36px header 里的小控件：
+     高度对齐旁边 22px 的图标按钮，宽度由内容决定。 */
+  width: auto;
+  min-height: 0;
+  height: 22px;
+  box-sizing: border-box;
+  padding: 0 6px;
+  font-size: var(--font-xs);
+  line-height: 1.2;
+  border-radius: var(--radius-sm);
+  background: var(--bg-input);
+  color: var(--fg-primary);
+  border: 1px solid var(--border-subtle);
+  cursor: pointer;
+  flex: none;
+}
+
+.pr-icon-btn {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 22px;
+  /* 全局 button 规则带 padding:8px 20px（为"图标+文字"按钮设计），
+     纯图标按钮必须清零，否则 width:24 被 padding 撑开、SVG 不再居中。 */
+  padding: 0;
+  border-radius: var(--radius-sm);
+  color: var(--fg-muted);
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  transition: background var(--motion-fast) var(--ease), color var(--motion-fast) var(--ease);
+  /* flex 行内不被挤压：被压缩就会变成图标溢出的歪按钮 */
+  flex: none;
+}
+
+.pr-icon-btn:hover {
+  background: var(--bg-button-hover, rgba(255, 255, 255, 0.08));
+  color: var(--fg-primary);
+}
+
+/* 图标按钮无文本节点，SVG 靠按钮的 grid 居中；但 icons.css 的 `button > .icon`
+   为"图标+文字"按钮设了 margin-right:6px / margin-left:-2px（对齐文字基线），
+   纯图标按钮里这个 margin 会把图标推离中心。取消偏移与 margin，真正居中。 */
+.pr-icon-btn > .icon {
+  position: static;
+  top: auto;
+  place-self: center;
+  margin: 0;
+}
+
+.pr-icon-btn:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 1px;
+}
+
+#pr-zoom-wrap {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* 缩放图标置灰没问题，但滑杆/按钮继承 --fg-disabled 会像"禁用控件"：
+   置灰只落在图标上，交互元素各自保留自己的颜色。 */
+#pr-zoom-wrap > .icon {
+  color: var(--fg-disabled);
+}
+
+#pr-zoom {
+  width: 84px;
+  flex: none;
+  /* 默认 range 的轨道/滑块高度不匹配，在 flex 容器里会垂直歪。
+     显式设置轨道高度 + 滑块尺寸，让两者在垂直方向真正居中。 */
+  height: 16px;
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+#pr-zoom::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--border-strong);
+}
+
+#pr-zoom::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--accent);
+  border: 2px solid var(--bg-panel);
+  margin-top: -4px; /* (track 4px - thumb 12px) / 2 = -4px，让滑块垂直居中于轨道 */
+  cursor: pointer;
+  transition: transform var(--motion-fast);
+}
+
+#pr-zoom::-webkit-slider-thumb:hover {
+  transform: scale(1.15);
+}
+
+#pr-zoom::-moz-range-track {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--border-strong);
+}
+
+#pr-zoom::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--accent);
+  border: 2px solid var(--bg-panel);
+  cursor: pointer;
+}
+
+#piano-roll-container {
+  flex: 1;
+  position: relative;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--bg-app);
+}
+
 #piano-roll {
-  width: 100%;
-  height: 100%;
+  position: absolute;
+  inset: 0;
   display: block;
+  outline: none;
+}
+
+#piano-roll:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+#piano-roll-overlay {
+  position: absolute;
+  inset: 0;
+  display: block;
+  pointer-events: none;
+}
+
+.piano-roll-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 16px;
+  color: var(--fg-muted);
+  text-align: center;
+  pointer-events: none;
+}
+
+/* 必须有这条：上面的 display:flex 是作者样式，优先级高于浏览器默认的
+   `[hidden]{display:none}` —— 缺了它，JS 把 hidden 置 true 也不会有任何效果，
+   选中分片后提示语会一直盖在卷帘上（实测踩到）。 */
+.piano-roll-empty[hidden] {
+  display: none;
+}
+
+.piano-roll-empty .icon {
+  color: var(--accent-fg);
+  opacity: 0.85;
+}
+
+.piano-roll-empty b {
+  color: var(--fg-secondary);
+  font-size: var(--font-base);
+  font-weight: 600;
+}
+
+.piano-roll-empty small {
+  font-size: var(--font-sm);
+  max-width: 420px;
+  line-height: 1.6;
+}
+
+/* 歌词就地输入框：浮在音符上，回车/Tab 提交，Esc 取消。 */
+.pr-inline-input {
+  position: absolute;
+  z-index: 20;
+  background: var(--bg-input);
+  border: 1px solid var(--accent);
+  border-radius: 3px;
+  color: var(--fg-primary);
+  font-size: 12px;
+  padding: 0 3px;
+  outline: none;
+  box-sizing: border-box;
 }
 
 .version-badge {

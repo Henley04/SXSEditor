@@ -44,7 +44,7 @@ export async function exportProjectMidi() {
       name: stem,
       ppq: MIDI_PPQ,
     });
-    const saved = await window.electronAPI.saveFile(result.filePath, data);
+    const saved = await window.electronAPI.saveFile(result.filePath, data, { backup: false });
     if (saved && saved.success === false) throw new Error(saved.error || '');
   } catch (error) {
     console.error('[Project MIDI Export]', error);

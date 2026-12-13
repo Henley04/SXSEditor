@@ -71,12 +71,59 @@
         </div>
       </div>
 
+      <h2 id="v3-0-1">
+        <span data-lang="en">v3.0.1</span>
+        <span data-lang="zh">v3.0.1</span>
+      </h2>
+      <p class="muted" data-lang="en">Released 2026-12-13. Baseline: v3.0.0 (2026-11-26) → v3.0.1. A patch release focused on editor, playback and project-file stability. There are no breaking changes.</p>
+      <p class="muted" data-lang="zh">发布于 2026-12-13。基线：v3.0.0（2026-11-26）→ v3.0.1。以编辑器、播放与工程文件稳定性为主的修订版本，无破坏性变更。</p>
+
+      <h3>
+        <span data-lang="en">New Features</span>
+        <span data-lang="zh">新功能</span>
+      </h3>
+      <ul>
+        <li><span data-lang="en"><strong>Embedded piano roll in the main window</strong> — a persistent piano roll now sits below the fragment timeline, replacing the old hover loupe. A draggable, keyboard-adjustable splitter sets the timeline / roll split. It supports creating, moving, resizing and deleting notes, inline lyric editing, quantize, snap grid and marquee selection. BPM and time signature are normalized through shared helpers across playback, export, CLI, MCP and project load, and MCP <code>set_project</code> now validates them; window resize and drag no longer trigger a relayout on every frame.</span><span data-lang="zh"><strong>主窗口内嵌钢琴卷帘</strong>——时间轴下方新增常驻钢琴卷帘，取代原来的悬停放大镜（loupe）。可拖拽、键盘调节的分隔条分配时间轴与卷帘高度；支持音符创建 / 移动 / 缩放 / 删除、双击内联编辑歌词、量化、吸附网格与框选。播放、导出、CLI、MCP 与工程加载统一经共享 helper 规范化 BPM 与拍号，MCP <code>set_project</code> 现在也会校验它们；窗口缩放与拖动不再每帧触发重排。</span></li>
+        <li><span data-lang="en"><strong>English phoneme timing now matches the model's training distribution</strong> — phonemes inside a note are timed as equal per-phoneme frames instead of MFA-aligned duration statistics; the bundled duration-stat asset was removed. Japanese lyrics gain fragment-level detection, an explicit <code>&lt;jp&gt;</code> per-note prefix for kanji-only lines, and correct handling of a standalone long-vowel mark (<code>ー</code>) as a held note.</span><span data-lang="zh"><strong>英文音素时长改为与模型训练分布一致</strong>——音符内音素改为等分帧，不再使用 MFA 对齐的时长统计；随包的时长统计资源已移除。日语歌词新增片段级判定、仅汉字行可用的 <code>&lt;jp&gt;</code> 逐音符前缀，以及把独立长音符 <code>ー</code> 正确当作延音处理。</span></li>
+      </ul>
+
+      <h3>
+        <span data-lang="en">Performance</span>
+        <span data-lang="zh">性能优化</span>
+      </h3>
+      <ul>
+        <li><span data-lang="en"><strong>Canvas hot paths and playback timers</strong> — pitch-curve anchor dots are culled to the viewport and envelope sampling is clamped to its right edge, avoiding tens of thousands of off-screen draw calls when an F0 import has many anchors. Note-name conversion is memoized, device/CSS pixel mixes are fixed in kanji culling and hover bounds, sprite and atlas caches evict LRU instead of clearing wholesale, and playback watchdog timers are torn down on stop / pause instead of spinning forever.</span><span data-lang="zh"><strong>画布热路径与播放计时器</strong>——音高曲线锚点按视口裁剪、包络采样限制在视口右边界，避免 F0 导入产生大量锚点时每帧数万次屏外绘制。音符名转换加入记忆化，修正汉字裁剪与悬停边界中设备 / CSS 像素混用，音符精灵与图集缓存改为 LRU 淘汰而非整体清空，播放看门狗计时器在停止 / 暂停时一并清理，不再空转。</span></li>
+      </ul>
+
+      <h3>
+        <span data-lang="en">Bug Fixes</span>
+        <span data-lang="zh">缺陷修复</span>
+      </h3>
+      <ul>
+        <li><span data-lang="en"><strong>Playback end and streaming teardown</strong> — Play All now ends at the longest track duration across output paths. Streamed playback settles through the proper finish path, clearing the gain table, sources, frontier and scheduler; Stop / pause / seek reset the streaming state even before the first chunk is scheduled. BPM is normalized on the playback timeline so a crafted <code>bpm=0</code> can no longer produce Infinity / NaN offsets.</span><span data-lang="zh"><strong>播放结束与流式清理</strong>——Play All 现在按各输出路径中最长的轨道时长结束。流式播放统一走正常的结束流程，清理增益表、音源、前沿与调度器；停止 / 暂停 / 跳转即便在首个 chunk 排程前也会重置流式状态。播放时间轴规范化 BPM，构造出的 <code>bpm=0</code> 不再产生 Infinity / NaN 偏移。</span></li>
+        <li><span data-lang="en"><strong>Project loading, IDs and model downloads (issues #48/#44/#45/#43, #49)</strong> — project loads are single-flight with deduplicated track, fragment and singer IDs; fp32 / int8 no longer require a phantom <code>vocoder_dml.onnx.data</code>; missing-file checks are driven by the live ModelScope listing instead of a static manifest; chunk merging uses one pipeline without listener leaks; nightly updates read the installer's <code>updated_at</code>; startup logs the real precision; and the offline Singer Creator path is surfaced again.</span><span data-lang="zh"><strong>工程加载、ID 与模型下载（issue #48/#44/#45/#43、#49）</strong>——工程加载改为单飞并去重轨道 / 分片 / 歌手 ID；fp32 / int8 不再要求不存在的 <code>vocoder_dml.onnx.data</code>；缺文件检查改为按 ModelScope 实时列表而非静态清单；分块合并改为单条管线，消除监听泄漏；nightly 更新改用安装包 <code>updated_at</code>；启动日志打印真实精度；离线歌手创建入口重新可见。</span></li>
+        <li><span data-lang="en"><strong>Atomic writes and stale artifacts</strong> — writes to the same path are serialized so concurrent saves can no longer interleave, and opening a project removes leftover <code>.bak</code> / <code>.tmp</code> files while never deleting the only surviving copy. Configuration files use independent temp files, the time display recovers through a guarded setter, and Windows <code>file://</code> plugin sources resolve correctly.</span><span data-lang="zh"><strong>原子写入与残留产物</strong>——同一路径的写入改为串行，并发保存不再交错；打开工程时清理残留的 <code>.bak</code> / <code>.tmp</code>，但绝不删除唯一的存活副本。配置文件改用独立临时文件，时间显示经受保护的赋值路径恢复，Windows 上的 <code>file://</code> 插件源可正确解析。</span></li>
+        <li><span data-lang="en"><strong>Note overlap tolerance for float32 beats</strong> — a shared <code>NOTE_TIME_EPS</code> (1e-3 beat) replaces exact equality in overlap, inactive-note and drag-block checks. Notes no longer appear falsely overlapping or get clipped to zero-length slivers because of float32 beat rounding, while sub-millisecond notes keep real collision detection.</span><span data-lang="zh"><strong>音符重叠的 float32 拍点容差</strong>——重叠、非活动音符与拖拽阻挡判定统一改用共享容差 <code>NOTE_TIME_EPS</code>（1e-3 拍）。不再因 float32 拍点取整而误判重叠或把音符裁成零长碎片，同时亚毫秒音符仍保留真实碰撞检测。</span></li>
+        <li><span data-lang="en"><strong>MCP project replace / loadFrom keeps singer voices</strong> — replacing or loading a project no longer drops singer voice payloads, and track rows stay aligned with the timeline after the piano-roll split.</span><span data-lang="zh"><strong>MCP 工程替换 / loadFrom 保留歌手音色</strong>——替换或加载工程不再丢失歌手音色载荷；钢琴卷帘拆分后轨道行与时间轴保持对齐。</span></li>
+        <li><span data-lang="en"><strong>Nightly versioning, audio worker and plugin IPC</strong> — the nightly channel keeps a semantic version in <code>package.json</code> and injects the numeric build version only into Windows PE metadata; the audio worker uses <code>utilityProcess.fork</code> so it runs in packaged builds where <code>runAsNode</code> is disabled; plugin-host IPC goes through <code>invokeHeavy</code> to remove the cold-start "No handler registered" race.</span><span data-lang="zh"><strong>nightly 版本号、音频 worker 与插件 IPC</strong>——nightly 渠道在 <code>package.json</code> 保留语义版本，仅把数字构建版本写入 Windows PE 元数据；音频 worker 改用 <code>utilityProcess.fork</code>，可在禁用 <code>runAsNode</code> 的打包版中运行；插件宿主 IPC 改走 <code>invokeHeavy</code>，消除冷启动时的「No handler registered」竞态。</span></li>
+        <li><span data-lang="en"><strong>Piano-key cache alignment</strong> — the cached piano-key strip now blits with the correct quantized scroll offset and a margin that prevents edge gaps; a regression test pins the behavior.</span><span data-lang="zh"><strong>钢琴键缓存对齐</strong>——缓存的钢琴键条带现按正确的量化滚动偏移绘制，并留出边距防止边缘缝隙；新增回归测试锁定该行为。</span></li>
+      </ul>
+
+      <h3>
+        <span data-lang="en">Developer &amp; Documentation</span>
+        <span data-lang="zh">开发者与文档</span>
+      </h3>
+      <ul>
+        <li><span data-lang="en">Test infrastructure fixes: manual rAF pumping now restores the original frame API, and piano-key assertions read the latest <code>fillText</code> record. Regression suites were added for piano-roll operations, timeline geometry, project metadata, atomic writes, active-note tolerance and streaming teardown.</span><span data-lang="zh">测试基础设施修复：手动 rAF pump 现在会恢复原始 frame API，钢琴键断言读取最新的 <code>fillText</code> 记录。并为钢琴卷帘操作、时间轴几何、工程元数据、原子写入、非活动音符容差与流式清理新增回归测试。</span></li>
+        <li><span data-lang="en">Regenerable training / calibration binaries are no longer tracked, and local build backups and scratch artifacts are ignored by Git. The full suite reports 3675 passing tests.</span><span data-lang="zh">不再跟踪可再生的训练 / 校准二进制文件，本地构建备份与临时产物已加入 Git 忽略。完整测试套件 3675 项通过。</span></li>
+      </ul>
+
       <h2 id="v3-0-0">
         <span data-lang="en">v3.0.0</span>
         <span data-lang="zh">v3.0.0</span>
       </h2>
-      <p class="muted" data-lang="en">Release baseline: v2.0.3 (2026-10-18) → v3.0.0 (changes through 2026-11-26). The former v2.0.4 draft is merged here; <strong>v2.0.4 will not be released</strong>.</p>
-      <p class="muted" data-lang="zh">版本基线：v2.0.3（2026-10-18）→ v3.0.0（变更核对至 2026-11-26）。原 v2.0.4 草稿已全部并入本版本，<strong>不再单独发布 v2.0.4</strong>。</p>
+      <p class="muted" data-lang="en">Released 2026-11-26. Baseline: v2.0.3 (2026-10-18) → v3.0.0. The former v2.0.4 draft is merged here; <strong>v2.0.4 will not be released</strong>.</p>
+      <p class="muted" data-lang="zh">发布于 2026-11-26。基线：v2.0.3（2026-10-18）→ v3.0.0。原 v2.0.4 草稿已全部并入本版本，<strong>不再单独发布 v2.0.4</strong>。</p>
 
       <div class="callout note">
         <div class="callout-icon">ℹ️</div>

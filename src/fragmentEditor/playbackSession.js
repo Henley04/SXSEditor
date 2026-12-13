@@ -421,6 +421,8 @@ class Session {
     if (this.scheduler) this.scheduler.deactivate();
     setFragmentIsPlaying(false);
     _cancelLoop();
+    // 本会话不再播放：拆看门狗（输入变化后若继续播放，_ensureWatchdog 会重建）。
+    _teardownWatchdog();
   }
 
   /** 本会话是否真的排过/正在排 source（兜底播放不再看全局 isPlaying）。 */
@@ -1307,6 +1309,9 @@ export function createSession(kind) {
 
 /** 用户主动停止 / 暂停。 */
 export function stopPlayback() {
+  // 停止即拆看门狗：只在播放期有意义，停止后不必每周期空转。
+  // 下次起播时 _ensureWatchdog 会重建。
+  _teardownWatchdog();
   const sess = _current;
   if (sess) {
     console.log('[FragPlay] stopPlayback ' + JSON.stringify({

@@ -19,7 +19,6 @@ const ROOT = path.resolve(__dirname, '..');
 const REQUIRED_MAIN_ASSETS = [
   'src/inference/phone_set.json',
   'src/inference/en_g2p_dict.json',
-  'src/inference/en_phoneme_durations.json',
   'src/inference/pipeline/jpKanjiDict.json',
   'src/audio/audioWorker.js',
   'src/audio/audioFormatUtils.js',

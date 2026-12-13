@@ -50,6 +50,11 @@ export const ICON_REGISTRY = {
     trash: () => '<path d="M4 7h16"/><path d="M9 7V4h6v3"/><path d="M6 7l1 13h10l1-13"/><path d="M10 11v6"/><path d="M14 11v6"/>',
     pencil: () => '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M14 6l4 4"/>',
     keyboard: () => '<rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h0"/><path d="M10 10h0"/><path d="M14 10h0"/><path d="M18 10h0"/><path d="M7 14h10"/>',
+    // 主窗口钢琴卷帘：面板标识、量化网格、缩放、适配视图。
+    piano: () => '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M8 4v10"/><path d="M12 4v10"/><path d="M16 4v10"/><path d="M3 14h18"/>',
+    grid: () => '<path d="M3 3h18v18H3z"/><path d="M3 9h18"/><path d="M3 15h18"/><path d="M9 3v18"/><path d="M15 3v18"/>',
+    zoom: () => '<circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L21 21"/><path d="M7.5 10.5h6"/><path d="M10.5 7.5v6"/>',
+    fit: () => '<path d="M4 9V5a1 1 0 0 1 1-1h4"/><path d="M20 9V5a1 1 0 0 0-1-1h-4"/><path d="M4 15v4a1 1 0 0 0 1 1h4"/><path d="M20 15v4a1 1 0 0 1-1 1h-4"/>',
 
     // ===== Arrows =====
     'arrow-up': () => '<path d="M12 19V5"/><path d="M6 11l6-6 6 6"/>',

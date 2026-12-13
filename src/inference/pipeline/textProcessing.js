@@ -1,8 +1,16 @@
 const path = require('node:path');
 const fs = require('node:fs');
 const { pinyin } = require('pinyin-pro');
-const durationStats = require('./durationStats');
 const { repairMojibake } = require('../../utils/textEncoding');
+
+// 英文歌词切分：与官方 preprocess/tools/g2p.py:47 一致 —— 先剥标点，再逐个词转写。
+// 官方正则 `^[A-Za-z]+(?:'[A-Za-z]+)*$` 允许词内撇号（don't / I'm / it's），
+// 且只删 ? . ! ,；这里额外把空白与连字符也当词边界（"tell me" / "la-la"）。
+// 旧实现用 /^[a-zA-Z]+$/ 判词，上面两类歌词会整串落到 <UNK>：整词一个未知
+// embedding，辅音元音都唱不出来 —— 这是"英语咬字不清"的硬性来源之一。
+const EN_WORD_RE = /^[A-Za-z]+(?:'[A-Za-z]+)*$/;
+const EN_PUNCT_RE = /[?.,;:!¡¿"“”‘’«»()\[\]{}<>/\\|+=*#@~^`$%&_]/g;
+const EN_WORD_SPLIT_RE = /[\s\-–—]+/;
 
 // 2.2: 假名→音素映射收敛到单一真源 src/shared/jpPhonemeMap.js，
 // 此前与 src/fragmentEditor/kanjiGroupUtils.js 各存一份靠人工同步。
@@ -89,9 +97,9 @@ const JP_KANJI_DICT = _loadJpKanjiDict();
  * Japanese phoneme → English ARPAbet phoneme mapping table.
  *
  * Design rationale:
- * - Vowels use stress=1 (primary stress) to ensure proper duration allocation
- *   via durationStats. Japanese is mora-timed, so every syllable should get
- *   similar vowel weight — stress=1 achieves this.
+ * - Vowels use stress=1 (primary stress). Japanese is mora-timed: every mora
+ *   should get the same vowel weight, and stress=1 is the full (unreduced)
+ *   form — en_XX0 is the reduced schwa-like variant.
  * - jp_a → AA1 (open back unrounded, closest to Japanese /a/ [ä])
  * - jp_i → IY1 (close front unrounded, matches Japanese /i/ [i])
  * - jp_u → UW1 (close back, closest available — Japanese /u/ is [ɯ] unrounded,
@@ -120,8 +128,7 @@ const JP_KANJI_DICT = _loadJpKanjiDict();
  *
  * っ (cl): maps to T as an approximation of the gemination/stop effect.
  *   In Japanese, っ lengthens the following consonant; since we can't easily
- *   merge across notes, T provides a brief stop consonant. The durationStats
- *   will give it a short duration.
+ *   merge across notes, T provides a brief stop consonant.
  *
  * ん (n): syllable-final nasal, place-assimilated by `_applyMoraContext()`
  *   (→ M before p/b/m, → NG before k/g, otherwise N). A flat N before every
@@ -300,9 +307,13 @@ for (const [hira, yue] of Object.entries(JpKanaToYueSyllableMap)) {
  *   - pau (unknown kanji fallback): 0.5 — neutral.
  *
  * When a Japanese phoneme maps to multiple English phonemes (e.g., ts→T+S,
- * ky→K+Y), the weight is split equally among the components. The resulting
- * component weights are then used by getPhonemeAdjustments() to compute
- * durationRatio, and by _allocateByStats (when extended) for inference.
+ * ky→K+Y), the weight is split equally among the components.
+ *
+ * 注意：这张表**不再参与帧分配**。帧分配已统一为「音符内每音素等分」
+ * （preprocessing._allocateEqual），与训练侧 DataProcessor.preprocess 一致；
+ * UI 的默认音素边界也用等权重（_attachUniformWeights）。保留本表只作日语
+ * 拍时序的参考数据，若要改回"元音优先"，必须同时在训练侧 data_processor
+ * 里做同样的改动，否则只是把一种 OOD 换成另一种。
  *
  * Tuning rationale: weights are derived from Japanese phonetics literature
  * (Han 1962, Sato 1993) showing typical consonant/vowel duration ratios of
@@ -490,6 +501,41 @@ class TextProcessing {
             }
         }
         return phonemes.length > 0 ? phonemes.join(' ') : null;
+    }
+
+    /**
+     * 英文歌词 → 逐词音素序列。
+     *
+     * 与官方 preprocess/tools/g2p.py 的 g2p_transform 对齐：
+     *   1. 先剥标点（官方只删 ? . ! ,；这里同样删掉引号/括号/斜杠等），
+     *      弯引号先归一成 ASCII 撇号，don't / I'm 才能命中 CMUdict；
+     *   2. 按空白与连字符切成"词"（官方一个 token 一个词；多词歌词在官方那里
+     *      会整段变 <SP>，这里逐词转写并用 SEP 连接，宁可唱出来也不静音）；
+     *   3. 每个词走 CMUdict，未登录词走字母级兜底（hahaha 这类拟声词）。
+     *
+     * @param {string} text 歌词原文
+     * @returns {string[][]|null} 每个词的音素名数组（不含 en_ 前缀）；无字母返回 null
+     */
+    _englishTextToPhonemeWords(text) {
+        const raw = String(text || '');
+        if (!/[A-Za-z]/.test(raw)) return null;
+        const cleaned = raw
+            .replace(/[’‘`´]/g, "'")
+            .replace(EN_PUNCT_RE, ' ');
+        const words = [];
+        for (const seg of cleaned.split(EN_WORD_SPLIT_RE)) {
+            // 去掉词首尾多余的撇号（'hello' / rock'）
+            let w = seg.replace(/^'+|'+$/g, '');
+            if (!w) continue;
+            // 词内还混着数字/符号时只取字母段（官方这一步在判词前就剥掉了标点）
+            if (!EN_WORD_RE.test(w)) w = w.replace(/[^A-Za-z']/g, '');
+            if (!w) continue;
+            const phStr = this._englishG2p(w);
+            if (!phStr) continue;
+            const parts = phStr.split(' ').filter(Boolean);
+            if (parts.length) words.push(parts);
+        }
+        return words.length ? words : null;
     }
 
     _lookupPhonemeId(lyric) {
@@ -756,19 +802,33 @@ class TextProcessing {
                 const name = 'en_' + s.trim();
                 return { name, display: s.trim() };
             });
-            return this._attachEnglishWeights(phonemes);
+            return this._attachUniformWeights(phonemes);
         }
 
-        if (/^[a-zA-Z]+$/.test(trimmed) && !trimmed.startsWith('en_') && !trimmed.startsWith('zh_') && !trimmed.startsWith('yue_') && !trimmed.startsWith('jp_')) {
-            const g2pResult = this._englishG2p(trimmed);
-            if (g2pResult) {
-                const phonemes = g2pResult.split(' ').map(ph => {
-                    const name = 'en_' + ph.trim();
-                    return { name, display: ph.trim() };
-                });
-                return this._attachEnglishWeights(phonemes);
+        // 英文（含缩写 / 标点 / 多词 / 连字符）—— 与推理侧 preprocessing 同源。
+        // <SP> / <AP> / <UNK> 这类尖括号标记不是单词，必须排除，否则 <SP>
+        // 会被当成单词 "sp" 读成 en_S en_P（休止符唱出辅音）。
+        // 含汉字的歌词也不走这里（"我love你" 应留给中文路径按首字读）。
+        if (/[A-Za-z]/.test(trimmed)
+            && !/[\u4e00-\u9fff\u3400-\u4dbf]/.test(trimmed)
+            && !/^(en_|zh_|yue_|jp_)/.test(trimmed)
+            && !/^<[A-Za-z]+>$/.test(trimmed)) {
+            const words = this._englishTextToPhonemeWords(trimmed);
+            if (words) {
+                const phonemes = [];
+                for (const w of words) {
+                    for (const ph of w) phonemes.push({ name: 'en_' + ph, display: ph });
+                }
+                return this._attachUniformWeights(phonemes);
             }
-            return [{ name: trimmed, display: trimmed }];
+            // 转写不出音素：静音（官方 g2p_transform 对不成词的 token 同样落 <SP>）
+            return [{ name: '<SP>', display: 'SP' }];
+        }
+
+        // 纯标点 / 符号歌词：与 _lookupPhonemeId 一致按静音处理（不造 <UNK>，
+        // 也不把原文当音素名回传 —— 渲染侧同样落 <SP>）
+        if (/^[\p{P}\p{S}\s]+$/u.test(trimmed)) {
+            return [{ name: '<SP>', display: 'SP' }];
         }
 
         const zhPhoneme = this._charToZhPhoneme(trimmed);
@@ -796,7 +856,7 @@ class TextProcessing {
     /**
      * 将日文（假名/汉字）转换为英语音素对象数组（en_ 前缀）。
      * 内部先调用 _japaneseG2p 得到日语音素序列（如 'k a'），再逐个查表映射为 ARPAbet。
-     * 映射后的音素附带 duration weight（通过 _attachEnglishWeights），用于 UI 时长分配。
+     * 映射后的音素 weight 统一为 1（UI 默认音素边界，与推理侧等分一致）。
      *
      * hybrid 模式：
      *   1) 优先尝试假名→粤语音节级映射（_japaneseKanaToYuePhonemes）。当整段歌词
@@ -825,30 +885,24 @@ class TextProcessing {
         // （い段 palatal 去 Y、ん 部位同化），而不是映射结果。
         const jpParts = this._applyMoraContext(jpPhonemeStr.split(' ').filter(s => s), nextKana);
         const enPhonemes = [];
-        // Track the JP source phoneme for each EN phoneme, so we can attach
-        // mora-based weights (e.g., 'ts' → [T, S] each gets half of ts weight).
-        const jpSources = [];
         for (const jpPart of jpParts) {
             if (jpPart === 'pau') {
                 // Unknown kanji → silence
                 enPhonemes.push({ name: '<SP>', display: 'SP' });
-                jpSources.push('pau');
                 continue;
             }
             const mapped = map[jpPart];
             if (mapped) {
                 for (const enPh of mapped) {
                     enPhonemes.push({ name: 'en_' + enPh, display: enPh });
-                    jpSources.push(jpPart);
                 }
             } else {
                 // Fallback: if no mapping exists, try to use as-is (shouldn't happen normally)
                 console.warn(`[TextProcessing] No JP→EN mapping for "${jpPart}", using <UNK>`);
                 enPhonemes.push({ name: '<UNK>', display: jpPart });
-                jpSources.push(jpPart);
             }
         }
-        return this._attachJapaneseWeights(enPhonemes, jpSources, false);
+        return this._attachUniformWeights(enPhonemes);
     }
 
     /**
@@ -953,7 +1007,7 @@ class TextProcessing {
             }
             const lastJp = jpPhones[jpPhones.length - 1];
             if (lastJp === 'n') {
-                lastExtension = { name: 'en_N', display: 'ー', weight: JP_MORA_WEIGHTS.n };
+                lastExtension = { name: 'en_N', display: 'ー', weight: 1 };
             } else if (['a', 'i', 'u', 'e', 'o'].includes(lastJp)) {
                 const vowel = this._japanesePhoneToEnglishPhonemes(lastJp).slice(-1)[0];
                 lastExtension = vowel ? { ...vowel, display: 'ー' } : null;
@@ -1024,109 +1078,27 @@ class TextProcessing {
         const mapped = map[jpPhone];
         if (!mapped || mapped.length === 0) {
             console.warn(`[TextProcessing] No JP→EN mapping for jp_${jpPhone}, using <UNK>`);
-            return [{ name: '<UNK>', display: jpPhone, weight: JP_MORA_DEFAULT_WEIGHT }];
+            return [{ name: '<UNK>', display: jpPhone, weight: 1 }];
         }
-        const enPhonemes = mapped.map(enPh => ({ name: 'en_' + enPh, display: enPh }));
-        // Attach mora-based weights using the JP source phoneme identity.
-        const jpSources = new Array(mapped.length).fill(jpPhone);
-        return this._attachJapaneseWeights(enPhonemes, jpSources, false);
+        return this._attachUniformWeights(mapped.map(enPh => ({ name: 'en_' + enPh, display: enPh })));
     }
 
     /**
-     * 给英文音素对象数组附带 duration weight（用于 UI 默认音素时长分配）。
-     * weight 是该音素相对时长的无量纲权重，UI 端按 weight 比例分配 durationRatio。
-     * 注意：此处是逐 lyric 独立解析，无跨 note 上下文，position 一律按 medial。
-     * 这与推理时的 _allocateByStats（使用跨 note trigram 上下文）有精度差异，
-     * 但足以让 UI 默认分布呈现"元音长、辅音短"的趋势，避免完全平均分布。
-     * @param {Array<{name:string, display:string}>} phonemes
+     * 给音素对象补齐 weight 字段（渲染端按 weight 比例算默认音素边界）。
+     *
+     * 恒为 1：推理侧 preprocessing._allocateEqual 用的是「音符内每音素等分」，
+     * 这是训练侧 DataProcessor.preprocess 的分布。此前这里查
+     * en_phoneme_durations.json（MFA/LJSpeech 朗读统计，S 124ms / L 93ms >
+     * 元音 IH1 75ms），UI 默认边界会画成"辅音比元音长"，既与渲染不一致，
+     * 也会在用户顺手确认默认值时把这个错误分布写进 phonemeAdjustments。
+     *
+     * @param {Array<{name:string, display:string, weight?:number}>} phonemes
      * @returns {Array} 同一数组，每个对象附带 weight 字段
      */
-    _attachEnglishWeights(phonemes) {
-        if (!phonemes || phonemes.length === 0) return phonemes;
-        const stats = durationStats.loadDurationStatsSync();
-        if (!stats || !stats.unigram) return phonemes;
-        const SPECIAL = new Set(['<SEP>', '<BOW>', '<EOW>', '<PAD>', '<SP>', '<AP>']);
-        for (let i = 0; i < phonemes.length; i++) {
-            const name = phonemes[i].name || '';
-            if (!name.startsWith('en_') || SPECIAL.has(name)) {
-                phonemes[i].weight = 1.0;
-                continue;
-            }
-            const curr = durationStats.barePhone(name);
-            const prev = i > 0 ? durationStats.barePhone(phonemes[i - 1].name || '') : '<S>';
-            const next = i < phonemes.length - 1 ? durationStats.barePhone(phonemes[i + 1].name || '') : '<E>';
-            phonemes[i].weight = durationStats.lookupWeight(stats, curr, prev, next, 'medial');
-        }
-        return phonemes;
-    }
-
-    /**
-     * 给日语音素对象数组附带 mora-timing duration weight。
-     *
-     * 与 _attachEnglishWeights 不同，这里使用 JP_MORA_WEIGHTS 表（基于日语
-     * 拍时序 phonetics），而非英文统计表（基于重音时序）。原因：
-     *   - 日语每个拍 (mora) 时长基本相等，元音不应因"重音"差异而时长悬殊
-     *   - 英文 AA1 vs AA0 时长差可达 3x，对日语 /a/ 毫无意义
-     *   - 辅音应明显短于元音（C:V ≈ 0.35），符合日语语音学测量
-     *
-     * 当 jpSources 为 null（yue 路径）时，每个 yue_ 音节视为一个完整拍，
-     * weight = 1.0（拍等长原则）。yue_ 音节本身已包含辅音+元音，无需拆分。
-     *
-     * 当 jpSources 提供时（ARPAbet 路径），按 JP 源音素查 JP_MORA_WEIGHTS，
-     * 若一个 JP 音素映射到多个 EN 音素（如 ts→T+S），权重均分到各分量。
-     *
-     * @param {Array<{name:string, display:string}>} phonemes 音素对象数组
-     * @param {string[]|null} jpSources 每个音素对应的 JP 源音素基名，或 null（yue 路径）
-     * @param {boolean} isYue 是否为 yue 音节路径
-     * @returns {Array} 同一数组，每个对象附带 weight 字段
-     */
-    _attachJapaneseWeights(phonemes, jpSources, isYue) {
-        if (!phonemes || phonemes.length === 0) return phonemes;
-        const SPECIAL = new Set(['<SEP>', '<BOW>', '<EOW>', '<PAD>', '<SP>', '<AP>']);
-
-        if (isYue || !jpSources) {
-            // yue_ syllable path: each syllable = 1 mora, equal weight.
-            // Special tokens (rare in this path) get reduced weight.
-            for (let i = 0; i < phonemes.length; i++) {
-                const name = phonemes[i].name || '';
-                phonemes[i].weight = SPECIAL.has(name) ? 0.3 : 1.0;
-            }
-            return phonemes;
-        }
-
-        // ARPAbet path: group consecutive phonemes by their JP source, then
-        // split the source's mora weight equally among the components.
-        // E.g., jpParts = ['k', 'a', 'ts', 'a'] → EN = [K, AA1, T, S, AA1]
-        //   jpSources = ['k', 'a', 'ts', 'ts', 'a']
-        //   weights   = [0.35, 1.0, 0.275, 0.275, 1.0]  (ts weight 0.55 / 2)
-        for (let i = 0; i < phonemes.length; i++) {
-            const name = phonemes[i].name || '';
-            if (SPECIAL.has(name)) {
-                phonemes[i].weight = 0.3;
-                continue;
-            }
-            const jpSrc = jpSources[i] || '';
-            const baseWeight = JP_MORA_WEIGHTS[jpSrc] !== undefined
-                ? JP_MORA_WEIGHTS[jpSrc]
-                : JP_MORA_DEFAULT_WEIGHT;
-            // Locate the whole contiguous group sharing this JP source: look
-            // backwards to the group start and forwards to the group end.
-            // Counting forward only would give the last component the full
-            // mora weight (e.g. ts→T+S produced [.., 0.55, 1.0]).
-            let groupStart = i;
-            while (groupStart > 0
-                && jpSources[groupStart - 1] === jpSrc
-                && !SPECIAL.has(phonemes[groupStart - 1].name || '')) {
-                groupStart--;
-            }
-            let groupEnd = i;
-            while (groupEnd + 1 < phonemes.length
-                && jpSources[groupEnd + 1] === jpSrc
-                && !SPECIAL.has(phonemes[groupEnd + 1].name || '')) {
-                groupEnd++;
-            }
-            const componentCount = groupEnd - groupStart + 1;
-            phonemes[i].weight = baseWeight / componentCount;
+    _attachUniformWeights(phonemes) {
+        if (!phonemes) return phonemes;
+        for (const ph of phonemes) {
+            if (typeof ph.weight !== 'number') ph.weight = 1;
         }
         return phonemes;
     }

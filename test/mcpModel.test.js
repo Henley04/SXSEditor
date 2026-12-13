@@ -42,6 +42,26 @@ describe('MCP project model helpers', function () {
     expect(r.valid, JSON.stringify(r.errors)).to.equal(true);
   });
 
+  it('validateProjectDoc accepts numeric-string bpm/timeSignature and rejects invalid values', function () {
+    const ok = validateProjectDoc({
+      project: { bpm: '88', timeSignature: ['4', '4'] },
+      singers: [],
+      fragments: [],
+    });
+    expect(ok.valid, JSON.stringify(ok.errors)).to.equal(true);
+
+    for (const badBpm of [0, -10, NaN, Infinity, '', 'abc', true, null]) {
+      const r = validateProjectDoc({ project: { bpm: badBpm }, singers: [], fragments: [] });
+      expect(r.valid, `bpm=${String(badBpm)}`).to.equal(false);
+      expect(r.errors.some((e) => e.field === 'project.bpm')).to.equal(true);
+    }
+    for (const badTs of [[0, 4], [4, 0], ['x', '4'], '4/4', [4]]) {
+      const r = validateProjectDoc({ project: { timeSignature: badTs }, singers: [], fragments: [] });
+      expect(r.valid, `ts=${JSON.stringify(badTs)}`).to.equal(false);
+      expect(r.errors.some((e) => e.field === 'project.timeSignature')).to.equal(true);
+    }
+  });
+
   it('validateProjectDoc reports unknown singer references', function () {
     const r = validateProjectDoc({
       singers: [{ id: 's1', trackName: 'Lead' }],

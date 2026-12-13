@@ -1,5 +1,7 @@
 const { IPC_CHANNELS } = require('../../shared/ipcChannels');
 const { ownsWholeBuffer } = require('../../shared/pcmTransfer');
+// 崩溃安全日志：分段/会话级面包屑，worker 内生效，主进程/测试内为 no-op。
+const crashLog = require('../workerCrashLog');
 const path = require('node:path');
 const fs = require('node:fs');
 
@@ -3108,6 +3110,7 @@ class OnnxSVSPipeline {
         }
 
         console.log(`[OnnxSVSPipeline] Segmented synthesis: frames=${totalFrames}, tokens=${tokenCount}, steps=${totalSteps}`);
+        crashLog.stage('segment', 'begin', { frames: totalFrames, tokens: tokenCount, steps: totalSteps, segStartBeat });
 
         // 频谱后处理时间对齐：本次 mel 第 0 帧对应 segmentNotes[0].start（segment
         // 相对坐标），绝对拍 = segStartBeat + 该值；载荷锚在分片首音符（startBeat），

@@ -17,6 +17,8 @@ function detectJapaneseNotes(notes) {
     const lyric = note.lyric || '';
     if (!lyric) continue;
     if (lyric.startsWith('jp_') || lyric.includes('jp_')) return true;
+    // <jp> 前缀是显式标注（纯汉字歌词无法与中文区分），推理侧同样认它
+    if (/^<jp>/i.test(lyric.trim())) return true;
     if (/[ぁ-ゟァ-ヿ]/.test(lyric)) return true;
   }
   return false;
@@ -37,6 +39,8 @@ function detectEnglishNotes(notes) {
     if (!lyric) continue;
     // 跳过 jp_ 前缀（日语音素）和日文假名
     if (lyric.startsWith('jp_') || lyric.includes('jp_')) continue;
+    // <jp> 是"按日语读"的显式标注（<jp>夢 里的 jp 不是英文单词）
+    if (/^<jp>/i.test(lyric.trim())) continue;
     if (/[ぁ-ゟァ-ヿ]/.test(lyric)) continue;
     // 跳过静音/呼吸标记（SP=<SP>, AP=<AP>），它们不是英文歌词
     const norm = lyric.replace(/[<>]/g, '').toUpperCase();

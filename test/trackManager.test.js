@@ -107,6 +107,15 @@ describe('TrackManager', () => {
 
       expect(s1.color).to.not.equal(s2.color);
     });
+
+    it('should keep IDs unique when an explicit duplicate ID is supplied (issue #48)', () => {
+      const first = manager.addSinger({ id: 'dup', singerName: 'First' });
+      const second = manager.addSinger({ id: 'dup', singerName: 'Second' });
+
+      expect(second.id).to.not.equal(first.id);
+      expect(new Set(manager.getSingers().map(s => s.id)).size).to.equal(2);
+      expect(manager.getSinger('dup')).to.equal(first);
+    });
   });
 
   describe('removeSinger', () => {
@@ -135,6 +144,22 @@ describe('TrackManager', () => {
 
       expect(result).to.be.false;
       expect(manager.getSingers()).to.have.length(1);
+    });
+
+    it('should remove every duplicate entry and rebuild the index (issue #48)', () => {
+      manager.clearAll();
+      const duplicate = manager.addSinger({ id: 'dup', singerName: 'Duplicate' });
+      const other = manager.addSinger({ id: 'other', singerName: 'Other' });
+      // Simulate a project file that already contains the same track twice.
+      manager.singers.push({ ...duplicate });
+      manager._singerIndex.set('dup', manager.singers[manager.singers.length - 1]);
+
+      expect(manager.getSingers()).to.have.length(3);
+      expect(manager.removeSinger('dup')).to.be.true;
+
+      expect(manager.getSingers().map(s => s.id)).to.deep.equal(['other']);
+      expect(manager.getSinger('dup')).to.be.null;
+      expect(manager.getSinger('other')).to.equal(other);
     });
   });
 

@@ -97,7 +97,7 @@ export async function exportFragmentMidi() {
     if (result.canceled || !result.filePath) return;
     // 传入曲线采样器：把音高曲线导出为 pitch bend（F12）
     const data = encodeFragmentMidi(notes, bpm, name, project?.timeSignature, (beat) => getPitchAtTime(beat));
-    const saved = await window.electronAPI.saveFile(result.filePath, data);
+    const saved = await window.electronAPI.saveFile(result.filePath, data, { backup: false });
     if (saved && saved.success === false) throw new Error(saved.error || t('fragment.midiSaveFailed'));
   } catch (error) {
     console.error('[Fragment MIDI Export]', error);

@@ -84,6 +84,24 @@ const VRAM_SAFETY_FACTOR = 0.7;
 
 const DEFAULT_RESIDENT_PRECISION = 'fp16'; // 启动时精度未知，用 fp16 保守估算
 
+/**
+ * 启动预热用的实际精度（issue #45）。
+ *
+ * 旧实现直接调用 getCachedVocoderChunkFrames()，缺省参数是 fp16，于是 FP32
+ * 运行的日志也会打印 "precision=fp16"，把排障者引向错误的模型集。启动时
+ * settings 已经可读，用真实精度预热并打印；读不到才退回保守的 fp16。
+ */
+function getStartupPrecision() {
+  try {
+    const { loadSettings } = require('./settings');
+    const settings = loadSettings();
+    if (settings && typeof settings.modelPrecision === 'string' && settings.modelPrecision) {
+      return settings.modelPrecision;
+    }
+  } catch (_) { /* 设置不可用时用保守默认值 */ }
+  return DEFAULT_RESIDENT_PRECISION;
+}
+
 // 音频采样率与帧hop，用于估算分片时长（与 constants.js 保持一致，此处独立定义避免循环依赖）
 const AUDIO_SAMPLE_RATE = 24000;
 const AUDIO_HOP_SIZE = 480;
@@ -295,7 +313,7 @@ function startGPUPreload() {
           _gpuPhase = 'full';
           console.log(`[Main] GPU full detection complete (systeminformation): ${msg.data.length}  device(s)`);
           // 依据显存预计算 vocoder 分片帧数（一次性，运行时复用）
-          try { getCachedVocoderChunkFrames(); } catch (_) {}
+          try { getCachedVocoderChunkFrames(getStartupPrecision()); } catch (_) {}
           if (!settled) { settled = true; terminateWorker(); resolve(); }
         } else if (msg.phase === 'error') {
           console.warn('[Main] GPU detection failed:', msg.error);
@@ -370,7 +388,7 @@ async function ensureGPUInfo(waitComplete = false) {
     });
     _gpuPhase = 'full';
     // 依据显存预计算 vocoder 分片帧数（一次性，运行时复用）
-    try { getCachedVocoderChunkFrames(); } catch (_) {}
+    try { getCachedVocoderChunkFrames(getStartupPrecision()); } catch (_) {}
   } catch (_e) {
     _gpuInfoCache = [];
   }

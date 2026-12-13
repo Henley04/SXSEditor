@@ -1,8 +1,14 @@
 // B2: wavEncoder.js is now CommonJS — use require instead of ESM import.
 const { encodeWav, applyEnvelopesToAudio } = require('../audio/wavEncoder.js');
 import safeCallModule from '../shared/safeCall.js';
+import projectMeta from '../shared/projectMeta.js';
 
 const { safeCleanup: _safeCleanup } = safeCallModule;
+const { normalizeBpm } = projectMeta;
+
+function currentProjectBpm() {
+  return normalizeBpm(getCurrentProject()?.bpm, 120);
+}
 import { showAlertDialog } from '../alertDialog.js';
 import { t } from '../i18n/index.js';
 import { setLabel } from '../icons/iconHelper.js';
@@ -170,7 +176,7 @@ export async function seekFragmentPlayback(newStartTime) {
 function padAudioToFragmentDuration(audioData) {
   const fragment = getCurrentFragment();
   if (!fragment || !fragment.duration || !audioData || audioData.length === 0) return audioData;
-  const bpm = getCurrentProject() ? getCurrentProject().bpm : 120;
+  const bpm = currentProjectBpm();
   const expectedSamples = Math.ceil((fragment.duration / bpm) * 60 * getSampleRate());
   // synthesizeFragmentSVS 返回的 audioData[0] 对应 filledNotes[0].start（首音符起点
   // 相对 fragment），而非 fragment 起点。前置 firstNoteOffsetSample 个零样本使
@@ -211,7 +217,7 @@ function currentPitchControl() {
  */
 export function computeFragmentAudioSignature() {
   const notes = getClippedNotes();
-  const bpm = getCurrentProject() ? getCurrentProject().bpm : 120;
+  const bpm = currentProjectBpm();
   const previewOpts = getFragmentPreviewInferenceOptions();
   // 签名只需要"输入变了"的哈希：F0 后处理链的结果已由下方 ppHash 单独覆盖，
   // 这里跳过整条滤波（400ms 自动推理轮询会反复调用本函数）。
@@ -308,7 +314,7 @@ function buildPreviewOptions(previewOpts, extra) {
     dynamicThresholdPercentile: previewOpts.dynamicThresholdPercentile,
     melPostprocess: buildMelPostprocessPayload(
       getClippedNotes(),
-      getCurrentProject() ? getCurrentProject().bpm : 120,
+      currentProjectBpm(),
       getSampleRate(),
       480,
     ),
@@ -380,7 +386,7 @@ export async function playFragment() {
     const previewOpts = getFragmentPreviewInferenceOptions();
     const audioData = await window.electronAPI.synthesizeFragmentSVS({
       notes: getClippedNotes(),
-      bpm: getCurrentProject() ? getCurrentProject().bpm : 120,
+      bpm: currentProjectBpm(),
       options: buildPreviewOptions(previewOpts, { streamId: sess.streamId }),
     });
     // 会话已被取消/取代（用户点了停止 / 又开了新一轮）：结果作废。
@@ -508,7 +514,7 @@ export async function synthesizeFragmentInBackground(opts = {}) {
     const previewOpts = getFragmentPreviewInferenceOptions();
     const audioData = await window.electronAPI.synthesizeFragmentSVS({
       notes,
-      bpm: getCurrentProject() ? getCurrentProject().bpm : 120,
+      bpm: currentProjectBpm(),
       options: buildPreviewOptions(previewOpts, {
         // 后台推理：主进程不下发流式 chunk，避免无意义的分片间 IPC 拷贝。
         background: true,
@@ -557,9 +563,10 @@ export async function exportFragment() {
     await loadFragmentAudioSettings();
 
     const exportOpts = getFragmentExportInferenceOptions();
+    const bpm = currentProjectBpm();
     const audioData = await window.electronAPI.synthesizeFragmentSVS({
       notes: getClippedNotes(),
-      bpm: getCurrentProject() ? getCurrentProject().bpm : 120,
+      bpm,
       options: attachPluginBackend({
         f0Envelope: null,
         pitchCurveF0: buildPitchCurveF0Data() || null,
@@ -578,14 +585,13 @@ export async function exportFragment() {
         modelPrecision: exportOpts.modelPrecision,
         melPostprocess: buildMelPostprocessPayload(
           getClippedNotes(),
-          getCurrentProject() ? getCurrentProject().bpm : 120,
+          bpm,
           getSampleRate(),
           480,
         ),
       }),
     });
     const paddedAudio = padAudioToFragmentDuration(audioData);
-    const bpm = getCurrentProject() ? getCurrentProject().bpm : 120;
     const envelopes = getEnvelopes();
     const noteFades = _buildNoteFadesForExport();
     const stereoData = applyEnvelopesToAudio(paddedAudio, getSampleRate(), bpm, envelopes.volume, envelopes.pan, noteFades);
@@ -594,7 +600,7 @@ export async function exportFragment() {
       filters: [{ name: 'WAV Audio', extensions: ['wav'] }],
     });
     if (!result.canceled && result.filePath) {
-      await window.electronAPI.saveFile(result.filePath, wavData);
+      await window.electronAPI.saveFile(result.filePath, wavData, { backup: false });
     }
   } catch (error) {
     console.error(t('fragment.exportFailed') + ':', error);

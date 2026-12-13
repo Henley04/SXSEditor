@@ -464,4 +464,98 @@ describe('fragmentEditor/notesIndex', () => {
       expect(idx.notes.map((n) => n.id)).to.deep.equal([2, 1]);
     });
   });
+
+  // ---------------------------------------------------------------------
+  // 浮点落盘容差：工程里的 start/duration 是 float32 精度，读回后
+  // start + duration 会比相邻音符的 start 多出 1e-5 拍级。这类"假重叠"
+  // 不得被判定为重叠，否则音符放不下（同音高被 clamp 卡住）或被静音
+  // （跨音高被判未激活）。
+  describe('float32 时间精度（假重叠）', () => {
+    // 模拟"写入 float32 再读回"：64 拍附近 float32 的 ulp ≈ 7.6e-6 拍，
+    // 与线上观测到的 4e-6 ~ 3e-5 量级一致。
+    const f32 = (v) => Math.fround(v);
+    const A_START = f32(64);
+    const A_DUR = f32(0.2);
+    const A_END = A_START + A_DUR; // 64.2000030547…
+    const B_START = f32(64.2);     // 64.1999999999…
+    const FAKE_GAP = A_END - B_START;
+
+    it('前置条件：确实构造出 float32 假重叠', () => {
+      expect(FAKE_GAP).to.be.greaterThan(0);
+      expect(FAKE_GAP).to.be.lessThan(1e-4);
+    });
+
+    it('hasOverlapAtPitch 不把假重叠判成重叠', () => {
+      const notes = [makeNote(1, A_START, A_DUR, 60), makeNote(2, B_START, 0.16, 60)];
+      const idx = createNotesIndex(notes);
+      expect(hasOverlapAtPitch(idx, new Set([2]), 60, B_START, B_START + 0.16)).to.be.false;
+    });
+
+    it('clampPosition 不因假重叠移动音符', () => {
+      const idx = createNotesIndex([makeNote(1, A_START, A_DUR, 60)]);
+      expect(clampPosition(idx, 2, 60, B_START, 0.16)).to.equal(B_START);
+    });
+
+    it('computeInactiveNoteIds 不把假重叠的后一个音符判为未激活', () => {
+      const notes = [makeNote(1, A_START, A_DUR, 60), makeNote(2, B_START, 0.16, 62)];
+      const idx = createNotesIndex(notes);
+      expect(computeInactiveNoteIds(idx).size).to.equal(0);
+    });
+
+    it('真实重叠（≥1 MIDI tick = 1/480 拍）仍然判定为重叠', () => {
+      const overlapStart = f32(64.2 - 1 / 480);
+      const idx = createNotesIndex([makeNote(1, A_START, A_DUR, 60)]);
+      expect(hasOverlapAtPitch(idx, null, 60, overlapStart, overlapStart + 0.1)).to.be.true;
+    });
+
+    it('容差内一小步推进仍要继续多轮，不能被当成"没变化"提前退出', () => {
+      // A 长音 [0,2)，B 是长音内部的短音 [1.4995,1.5)。cur 落在 B 内时，
+      // 第一轮只会把 cur 推到 1.5（位移 4e-4 < 旧的 1e-3 收敛阈值）——
+      // 若此时判"无变化"退出，返回的 cur 与 A 真实重叠 0.5 拍。
+      const notes = [makeNote(1, 0, 2, 60), makeNote(2, 1.4995, 0.0005, 60)];
+      const idx = createNotesIndex(notes);
+      expect(clampPosition(idx, 3, 60, 1.4996, 0.1)).to.equal(2);
+    });
+
+    it('窄于容差的查询窗口仍能检出完全覆盖它的音符', () => {
+      // C 覆盖 [10.0002, 10.5)；查询窗口 [10, 10.0005) 只有 5e-4 拍宽。
+      // 固定 1e-3 容差会把它整体判成无重叠，让新音符塞进 C。
+      const idx = createNotesIndex([makeNote(1, 10.0002, 0.4998, 60)]);
+      expect(hasOverlapAtPitch(idx, null, 60, 10, 10.0005)).to.be.true;
+    });
+
+    it('亚毫秒音符之间仍然互相判定重叠', () => {
+      // 两个 4e-4 拍的音符，重叠 3e-4 拍：容差收缩到 2e-4 后必须检出。
+      const idx = createNotesIndex([makeNote(1, 5, 0.0004, 60)]);
+      expect(hasOverlapAtPitch(idx, null, 60, 5.0001, 5.0005)).to.be.true;
+    });
+
+    it('长音在前、短音在后时仍能检出长音的重叠（前缀最大 end）', () => {
+      // A 是 10 拍长音，B 是 A 内部的短音。反向扫描若只看"当前音符已结束"
+      // 就会在 B 处提前停止，漏掉更早的 A。
+      const notes = [makeNote(1, 0, 10, 60), makeNote(2, 2, 0.5, 60)];
+      const idx = createNotesIndex(notes);
+      expect(hasOverlapAtPitch(idx, new Set([2]), 60, 5, 5.4)).to.be.true;
+    });
+
+    it('绕过 markDirty 就地改大 duration 后，缓存不会留下漏检', () => {
+      const notes = [makeNote(1, 0, 1, 60), makeNote(2, 2, 0.5, 60)];
+      const idx = createNotesIndex(notes);
+      // 先读一次，让 pitchMaxEnd 建立起来
+      expect(hasOverlapAtPitch(idx, null, 60, 5, 5.4)).to.be.false;
+      notes[1].duration = 10; // 顺序不变，未调用 markDirty
+      expect(hasOverlapAtPitch(idx, null, 60, 5, 5.4)).to.be.true;
+    });
+
+    it('多选拖动对亚毫秒障碍也用收缩容差判定阻挡', () => {
+      const notes = [makeNote(1, 0, 1, 60), makeNote(2, 3.0001, 0.0004, 60)];
+      const idx = createNotesIndex(notes);
+      const r = computeMultiDragResult(
+        idx,
+        new Set([1]),
+        new Map([[1, { start: 3, pitch: 60, duration: 1e-3 }]]),
+      );
+      expect(r.blocked).to.be.true;
+    });
+  });
 });

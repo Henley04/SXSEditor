@@ -9,6 +9,7 @@ const {
   isDiffStepModelFile,
   isVocoderModelFile,
   isSvsModelFile,
+  getManifestForPrecision,
 } = require('../src/modelManager');
 
 /**
@@ -226,6 +227,27 @@ describe('SVS Model Classification (base vs diffusion)', () => {
           expect(isBaseSvsModelFile(dataFile), `${dataFile} should be classified as base`).to.be.true;
         }
       }
+    });
+  });
+
+  describe('Precision-aware manifest (issue #44)', () => {
+    const pathsFor = (precision) => getManifestForPrecision(precision)
+      .map(f => f.filePath)
+      .filter(p => p.endsWith('.onnx.data'));
+
+    it('fp16 v4 requires the external vocoder data file', () => {
+      expect(pathsFor('fp16')).to.include('vocoder_dml.onnx.data');
+    });
+
+    it('fp32 / int8 do not require a phantom vocoder .onnx.data', () => {
+      // Remote repos ship a self-contained vocoder_dml.onnx for both, so the
+      // local startup check must not report the missing .data forever.
+      expect(pathsFor('fp32')).to.not.include('vocoder_dml.onnx.data');
+      expect(pathsFor('int8')).to.not.include('vocoder_dml.onnx.data');
+    });
+
+    it('int8-npu still strips every external data file', () => {
+      expect(pathsFor('int8-npu')).to.deep.equal([]);
     });
   });
 
