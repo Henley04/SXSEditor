@@ -303,6 +303,31 @@ class TrackManager {
     this.activeFragmentId = null;
   }
 
+  /**
+   * 从当前数组重建 id 索引与配色占用表。
+   *
+   * 正常增删都走 addSinger/removeSinger/addFragment/removeFragment/clearAll，
+   * 索引自然同步；只有"外部直接 splice 数组"的场景（MCP 原子回滚）需要显式
+   * 调用。少了这一步，数组里明明有旧轨道，`getSinger()` 却因为索引被 clear
+   * 过而返回 null —— 界面照常显示歌手，播放/推理却找不到人，听感退回默认音色。
+   */
+  rebuildIndexes() {
+    this._singerIndex.clear();
+    this.usedColorIndices.clear();
+    for (const singer of this.singers) {
+      this._singerIndex.set(singer.id, singer);
+      const ci = TRACK_COLORS.indexOf(singer.color);
+      if (ci !== -1) this.usedColorIndices.add(ci);
+    }
+    this._fragmentIndex.clear();
+    for (const fragment of this.fragments) {
+      this._fragmentIndex.set(fragment.id, fragment);
+    }
+    if (this.activeFragmentId && !this._fragmentIndex.has(this.activeFragmentId)) {
+      this.activeFragmentId = this.fragments[0]?.id ?? null;
+    }
+  }
+
   getColors() {
     return TRACK_COLORS;
   }

@@ -1,6 +1,6 @@
 import { state, trackManager, history } from './state.js';
-import { SAMPLE_RATE, SVS_HOP_SIZE } from './constants.js';
-import { markDirty, markClean, loadAccompanimentFile, addSingerFromFile, serializeProject, saveProject, saveProjectAs, loadProject, syncProjectControls, buildProjectObject, BUILTIN_PROJECT_EXTENSIONS, syncRenderIntent } from './projectManager.js';
+import { SAMPLE_RATE, SVS_HOP_SIZE, PROJECT_APPLIED_EVENT } from './constants.js';
+import { markDirty, markClean, loadAccompanimentFile, addSingerFromFile, serializeProject, saveProject, saveProjectAs, loadProject, syncProjectControls, buildProjectObject, BUILTIN_PROJECT_EXTENSIONS, syncRenderIntent, hydrateSingerPayload, carryOverSingerPayload } from './projectManager.js';
 import { refreshAll } from './timelineRenderer.js';
 import { openFragmentEditor } from './fragmentOperations.js';
 import { buildFragmentPitchCurveF0 } from './f0Utils.js';
@@ -115,6 +115,7 @@ function captureState() {
     fragments: clone(trackManager.getFragments()),
     selectedSingerId: state.selectedSingerId,
     selectedFragmentId: state.selectedFragmentId,
+    projectExt: state.projectExt,
   };
 }
 
@@ -132,6 +133,15 @@ function restoreState(snap) {
   state.project = clone(snap.project);
   state.selectedSingerId = snap.selectedSingerId;
   state.selectedFragmentId = snap.selectedFragmentId;
+  // 扩展域也可能已被替换到一半：回滚要连 schema/root 一起还原，
+  // 否则下一次保存会把新工程的插件数据写进旧工程。
+  if (snap.projectExt !== undefined) {
+    state.projectExt = snap.projectExt;
+    syncRenderIntent();
+  }
+  // 数组是直接 splice 回去的，索引必须跟着重建：否则 getSinger()/getFragment()
+  // 仍返回 null，界面显示着旧歌手、播放却找不到音色（静默退回默认音色）。
+  trackManager.rebuildIndexes();
 }
 
 // ------------------------------------------------------------------ operations
@@ -301,6 +311,14 @@ function apply(ops, { dryRun = false, atomic = true } = {}) {
   const before = atomic ? captureState() : null;
   try {
     const results = applyInternal(ops);
+    // 删轨/清空后选择态可能指向已不存在的 id：不清理的话，界面仍按旧 id
+    // 解析歌手（或干脆保留上一次的高亮），看起来就像"还是先前的歌手"。
+    if (state.selectedSingerId !== null && !trackManager.getSinger(state.selectedSingerId)) {
+      state.selectedSingerId = null;
+    }
+    if (state.selectedFragmentId !== null && !trackManager.getFragment(state.selectedFragmentId)) {
+      state.selectedFragmentId = null;
+    }
     markDirty();
     refreshAll();
     emit('project.changed', { reason: 'apply', operations: ops.length });
@@ -323,7 +341,7 @@ function apply(ops, { dryRun = false, atomic = true } = {}) {
   }
 }
 
-function replace(doc, { dryRun = false } = {}) {
+async function replace(doc, { dryRun = false } = {}) {
   const check = validateProjectDoc(doc);
   if (!check.valid) {
     throw mcpError('VALIDATION_ERROR', check.errors[0].message, {
@@ -346,10 +364,43 @@ function replace(doc, { dryRun = false } = {}) {
     return { dryRun: true, singers: normalized.singers.length, fragments: normalized.fragments.length };
   }
   const before = captureState();
+  // 同 id 的旧轨道：用于在没有新载荷时沿用内存里的音色（见 carryOverSingerPayload）。
+  const previousSingers = new Map(trackManager.getSingers().map((s) => [s.id, s]));
+  const warnings = [];
   try {
+    // 换工程 = 旧分片 id 全部失效。打开的编辑器还握着旧 id，它的防抖保存
+    // 会把旧内容写进新工程；与 loadProject 一样先关掉。
+    if (window.electronAPI?.closeAllFragmentEditors) {
+      await window.electronAPI.closeAllFragmentEditors();
+    }
     trackManager.clearAll();
     state.project = normalized.project;
-    normalized.singers.forEach((s) => trackManager.addSinger(s));
+    // 按文档顺序逐个建轨并恢复嗓音载荷。addSinger() 是字段白名单，
+    // 不同步恢复的话，轨道名/歌手名正常但 prompt cond 会退回零填充 ——
+    // 听感变成默认音色，界面上却看不出任何异常。
+    for (const entry of normalized.singers) {
+      const singer = trackManager.addSinger(entry);
+      let status = await hydrateSingerPayload(singer, entry);
+      if (status === 'none') {
+        const previous = previousSingers.get(singer.id);
+        if (carryOverSingerPayload(singer, previous)) status = 'carried';
+      }
+      if (status === 'missing' || status === 'invalid' || status === 'none') {
+        const isAccompaniment = singer.type === 'accompaniment';
+        warnings.push({
+          code: status === 'none'
+            ? (isAccompaniment ? 'ACCOMPANIMENT_AUDIO_MISSING' : 'SINGER_VOICE_MISSING')
+            : `${isAccompaniment ? 'ACCOMPANIMENT_AUDIO' : 'SINGER'}_${status.toUpperCase()}`,
+          singerId: singer.id,
+          singerName: singer.singerName,
+          message: status === 'none'
+            ? (isAccompaniment
+              ? 'No audio payload (embeddedAudioData / audioFilePath); the accompaniment will be silent'
+              : 'No voice payload (embeddedSingerData / singerFilePath); synthesis will use the default timbre')
+            : `Payload could not be loaded from ${entry.singerFilePath || entry.audioFilePath || 'the project file'}`,
+        });
+      }
+    }
     normalized.fragments.forEach((f) => trackManager.addFragment(f));
     // 扩展域跟着文档走：`replace` 换掉的是整份工程内容，`extSchema` / `ext`
     // 也属于内容。不带上它们，agent 载入一份 .sxsproj 再保存就会丢掉
@@ -360,11 +411,19 @@ function replace(doc, { dryRun = false } = {}) {
     };
     syncRenderIntent();
     history.clear();
+    // 选择态不能指向已经不在新工程里的 id：否则界面仍高亮/显示上一个工程的
+    // 歌手，用户以为新工程载入失败（而实际上只是选择残留）。
+    if (state.selectedSingerId !== null && !trackManager.getSinger(state.selectedSingerId)) {
+      state.selectedSingerId = null;
+    }
+    state.selectedFragmentId = null;
     markDirty();
     syncProjectControls();
     refreshAll();
-    emit('project.changed', { reason: 'replace', singers: normalized.singers.length, fragments: normalized.fragments.length });
-    return snapshot();
+    emit('project.changed', { reason: 'replace', singers: normalized.singers.length, fragments: normalized.fragments.length, warnings: warnings.length });
+    const result = snapshot();
+    if (warnings.length) result.warnings = warnings;
+    return result;
   } catch (err) {
     restoreState(before);
     refreshAll();
@@ -568,7 +627,7 @@ async function execute(m, p = {}) {
     case 'project.apply':
       return apply(p.operations, { dryRun: !!p.dryRun, atomic: p.atomic !== false });
     case 'project.replace':
-      return replace(p.project, { dryRun: !!p.dryRun });
+      return await replace(p.project, { dryRun: !!p.dryRun });
     case 'midi.importParsed':
       return importMidi(p);
     case 'audio.extractMidi':
@@ -767,9 +826,18 @@ async function execute(m, p = {}) {
     case 'project.loadFrom': {
       await authorize(p.path);
       const raw = JSON.parse(await window.electronAPI.readFile(p.path));
-      const r = replace(raw);
+      const r = await replace(raw);
       state.currentProjectFilePath = p.path;
+      // 从磁盘换了一份工程：上一份文件的来源标记（插件导入）与保存警告不再适用。
+      state.projectImportSource = null;
+      state.projectSaveWarnings = [];
       markClean();
+      // 与界面打开走同一个事件：复位播放（丢掉上一份工程的缓存/流式状态）、
+      // 收起欢迎页、记录最近工程。少了它，MCP 切换工程后播放头与音频缓存
+      // 仍属于上一份工程，听感上就像"还是先前的歌手在唱"。
+      try {
+        document.dispatchEvent(new CustomEvent(PROJECT_APPLIED_EVENT, { detail: { filePath: p.path } }));
+      } catch (_) { /* 非 DOM 环境忽略 */ }
       // replace 里已经同步过渲染意图；这里不再调，避免同一份声明推两遍
       return r;
     }

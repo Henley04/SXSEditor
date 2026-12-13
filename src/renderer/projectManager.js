@@ -131,6 +131,136 @@ export async function applySingerDataToSinger(singer, singerData) {
   if (singerData.singerData) singer.singerData = singerData.singerData;
 }
 
+/** 名字/颜色之外的运行时嗓音载荷 —— 只能从嵌入数据或 .sxssinger 文件恢复。 */
+export const SINGER_VOICE_FIELDS = ['wavBuffer', 'midiNotes', 'f0Data', 'singerData', 'wavDuration'];
+/** 伴奏轨的运行时音频载荷（同理：不进工程 JSON，也不该被白名单重建丢掉）。 */
+export const ACCOMPANIMENT_AUDIO_FIELDS = [
+  'audioChannels', 'analysisMono', 'audioBuffer', 'audioSampleRate', 'audioDuration', 'numberOfChannels',
+];
+
+/**
+ * 把工程条目里引用的"声音载荷"装到刚创建的轨道对象上。
+ *
+ * `createSinger()` 是显式白名单（这是为了不让运行时的 AudioBuffer 之类的
+ * 大对象混进工程文件），所以 `addSinger(entry)` 只恢复名字/颜色/路径；
+ * 真正决定音色的 wavBuffer / midiNotes / f0Data / singerData 必须由这里
+ * 按 `embeddedSingerData` 或 `singerFilePath` 再读一次。
+ *
+ * 以前只有界面上的 `loadProject()` 走这套恢复流程，MCP 的
+ * `project.loadFrom` / `project.replace` 直接 `addSinger()` 就收工：轨道名
+ * 与歌手名照常显示，但嗓音载荷是空的，推理时 prompt cond 退回零填充 ——
+ * 听感突然变成"不是这个歌手"，界面上却没有任何提示。把恢复收敛到本函数，
+ * 两条入口就不会再分叉。
+ *
+ * @param {object} singer 已由 trackManager.addSinger() 创建的轨道对象
+ * @param {object} entry 工程文档里的原始条目（含 embedded* / *FilePath）
+ * @returns {Promise<'ok'|'missing'|'invalid'|'none'>}
+ *   ok      载荷已装载
+ *   missing 引用的文件不存在（已置 singerFileMissing/audioFileMissing）
+ *   invalid 文件存在但解析/校验失败（同样置缺失标记，让 UI 显示警告）
+ *   none    条目本身没有携带任何载荷引用
+ */
+export async function hydrateSingerPayload(singer, entry) {
+  if (!singer || !entry || typeof entry !== 'object') return 'none';
+
+  if (singer.type === 'accompaniment') {
+    if (entry.embeddedAudioData) {
+      await applyAccompanimentDataToSinger(singer, entry.embeddedAudioData);
+      return Array.isArray(singer.audioChannels) && singer.audioChannels.length ? 'ok' : 'invalid';
+    }
+    if (entry.audioFilePath) {
+      await window.electronAPI.authorizePath(entry.audioFilePath);
+      const exists = await window.electronAPI.fileExists(entry.audioFilePath);
+      if (!exists) {
+        singer.audioFileMissing = true;
+        return 'missing';
+      }
+      try {
+        const buffer = await window.electronAPI.readFileBuffer(entry.audioFilePath);
+        const decoded = await decodeAudioPreserveChannels(buffer);
+        singer.audioChannels = decoded.audioChannels;
+        singer.analysisMono = null;
+        singer.audioBuffer = decoded.audioChannels[0];
+        singer.audioSampleRate = decoded.sampleRate;
+        singer.audioDuration = decoded.duration;
+        singer.numberOfChannels = decoded.numberOfChannels;
+        singer.audioFileMissing = false;
+        return 'ok';
+      } catch (err) {
+        console.warn('Unable to restore accompaniment audio:', err);
+        singer.audioFileMissing = true;
+        return 'invalid';
+      }
+    }
+    return 'none';
+  }
+
+  let status = 'none';
+  if (entry.embeddedSingerData) {
+    await applySingerDataToSinger(singer, entry.embeddedSingerData);
+    if (entry.embeddedSingerData.wavDuration) singer.wavDuration = entry.embeddedSingerData.wavDuration;
+    // 解出来什么都没有 = 载荷坏了；别把"名字正常但没声音"当成成功。
+    const hasVoice = singer.wavBuffer instanceof ArrayBuffer || !!singer.singerData;
+    status = hasVoice ? 'ok' : 'invalid';
+  }
+  if (entry.singerFilePath && !entry.embeddedSingerData) {
+    await window.electronAPI.authorizePath(entry.singerFilePath);
+    const exists = await window.electronAPI.fileExists(entry.singerFilePath);
+    if (!exists) {
+      singer.singerFileMissing = true;
+      return status === 'ok' ? 'ok' : 'missing';
+    }
+    try {
+      const buffer = await window.electronAPI.readFileBuffer(entry.singerFilePath);
+      const text = new TextDecoder().decode(buffer);
+      const singerData = JSON.parse(text);
+      const validation = validateSingerData(singerData);
+      // 与 loadProject 一致：warnings 只进 console，errors 才视为不可用。
+      if (validation.warnings.length > 0) {
+        console.warn('File load validation warnings:', validation.warnings);
+      }
+      if (validation.valid) {
+        await applySingerDataToSinger(singer, singerData);
+        if (singerData.wavDuration) singer.wavDuration = singerData.wavDuration;
+        singer.singerFileMissing = false;
+        status = 'ok';
+      } else {
+        // 文件在、但内容不可用：仍然要让界面显示"歌手文件不可用"，
+        // 否则又是一个"名字正常、声音是默认音色"的静默失败。
+        console.warn('Singer file validation failed:', validation.errors);
+        singer.singerFileMissing = true;
+        status = 'invalid';
+      }
+    } catch (err) {
+      console.warn('Unable to restore singer file:', err);
+      singer.singerFileMissing = true;
+      status = 'invalid';
+    }
+  }
+  return status;
+}
+
+/**
+ * 把旧工程里同名 id 的运行时载荷搬到新对象上。
+ *
+ * 只用于新文档**没有**提供任何载荷引用的情况：agent 常见的
+ * `project.get → 修改 → project.replace` 往返里，快照按设计不含 Buffer，
+ * 若因此把音色清空，用户看到的同样是"名字没变，声音变了"。同 id 视为
+ * 同一歌手，沿用内存里的载荷比静默退回默认音色安全。
+ */
+export function carryOverSingerPayload(target, source) {
+  if (!target || !source) return false;
+  const fields = target.type === 'accompaniment' ? ACCOMPANIMENT_AUDIO_FIELDS : SINGER_VOICE_FIELDS;
+  let carried = false;
+  for (const key of fields) {
+    if (source[key] !== undefined) {
+      target[key] = source[key];
+      carried = true;
+    }
+  }
+  return carried;
+}
+
 /**
  * 把一份 .sxssinger 载入到已有轨道（换音色）。
  *
@@ -1585,66 +1715,11 @@ export async function applyProjectDocument(obj, targetPath, options = {}) {
         seenSingerIds.add(s.id);
       }
       const singer = trackManager.addSinger(s);
-      // Accompaniment track: load from embedded data or file path
-      if (singer.type === 'accompaniment') {
-        if (s.embeddedAudioData) {
-          await applyAccompanimentDataToSinger(singer, s.embeddedAudioData);
-        } else if (s.audioFilePath) {
-          await window.electronAPI.authorizePath(s.audioFilePath);
-          const exists = await window.electronAPI.fileExists(s.audioFilePath);
-          if (!exists) {
-            singer.audioFileMissing = true;
-          } else {
-            try {
-              const buffer = await window.electronAPI.readFileBuffer(s.audioFilePath);
-              const decoded = await decodeAudioPreserveChannels(buffer);
-              singer.audioChannels = decoded.audioChannels;
-              singer.analysisMono = null;
-              singer.audioBuffer = decoded.audioChannels[0];
-              singer.audioSampleRate = decoded.sampleRate;
-              singer.audioDuration = decoded.duration;
-              singer.audioFileMissing = false;
-            } catch (_err) {
-              singer.audioFileMissing = true;
-            }
-          }
-        }
-        continue;
-      }
-      // Singer track: existing load logic
-      if (s.embeddedSingerData) {
-        await applySingerDataToSinger(singer, s.embeddedSingerData);
-        if (s.embeddedSingerData.wavDuration) {
-          singer.wavDuration = s.embeddedSingerData.wavDuration;
-        }
-      }
-      if (s.singerFilePath && !s.embeddedSingerData) {
-        await window.electronAPI.authorizePath(s.singerFilePath);
-        const exists = await window.electronAPI.fileExists(s.singerFilePath);
-        if (!exists) {
-          singer.singerFileMissing = true;
-        } else {
-          try {
-            const buffer = await window.electronAPI.readFileBuffer(s.singerFilePath);
-            const text = new TextDecoder().decode(buffer);
-            const singerData = JSON.parse(text);
-            const validation = validateSingerData(singerData);
-            if (validation.warnings.length > 0) {
-               console.warn('File load validation warnings:', validation.warnings);
-            }
-            if (validation.valid) {
-              await applySingerDataToSinger(singer, singerData);
-              if (singerData.wavDuration) {
-                singer.wavDuration = singerData.wavDuration;
-              }
-              singer.singerFileMissing = false;
-            }
-          } catch (err) {
-            console.warn('Unable to restore singer file:', err);
-            singer.singerFileMissing = true;
-          }
-        }
-      }
+      // 声音载荷（嵌入的 .sxssinger / 伴奏音频，或引用的文件）统一由
+      // hydrateSingerPayload 恢复 —— 界面打开与 MCP 打开不能有两套语义。
+      // 伴奏轨不再需要后续处理，歌手轨继续走下面的片段装载。
+      await hydrateSingerPayload(singer, s);
+      if (singer.type === 'accompaniment') continue;
     }
   }
   // 插件后端存在性校验：插件被删掉时只标记，不阻断工程加载
