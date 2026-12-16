@@ -275,7 +275,7 @@ describe('流式播放自然结束的收尾与 bpm 兜底', () => {
 
     // 播到伴奏 outro 之后、但仍在旧代码 0.5s 容差窗口之内（内容末尾 6s，人声只
     // 到 2s）：这正是修复前后行为分岔的那一帧。
-    ctx.currentTime = 6.1;
+    ctx.currentTime = 6 + ap.STREAM_START_LEAD_SEC + 0.05;
     queue[queue.length - 1]();
 
     expect(state.isPlaying, '越过内容末尾应停止播放').to.be.false;
@@ -288,7 +288,7 @@ describe('流式播放自然结束的收尾与 bpm 兜底', () => {
 
   it('P1: 收尾后不再把上一轮的流式前沿算进内容末尾', async () => {
     await startStreamingSession();
-    ctx.currentTime = 6.1;
+    ctx.currentTime = 6 + ap.STREAM_START_LEAD_SEC + 0.05;
     queue[queue.length - 1]();
 
     const afterEnd = ap.getPlaybackContentEndSeconds();
@@ -305,6 +305,54 @@ describe('流式播放自然结束的收尾与 bpm 兜底', () => {
     state.currentAudioData = new Float32Array(SR * 2);
     expect(ap.getPlaybackContentEndSeconds(), '伴奏改短后边界必须跟着缩短')
       .to.be.closeTo(3, 0.01);
+  });
+
+  it('首块迟到：整体平移共享时间基准（不裁头、不与后续块重叠）', async () => {
+    const ctx = installFakeAudioContext();
+    // 记录所有 source.start(when, offset)
+    const starts = [];
+    const origCreate = ctx.createBufferSource.bind(ctx);
+    ctx.createBufferSource = () => {
+      const src = origCreate();
+      const origStart = src.start.bind(src);
+      src.start = (when, offset) => {
+        starts.push({ when, offset: offset || 0, dur: src.buffer ? src.buffer.duration : 0 });
+        origStart(when, offset);
+      };
+      return src;
+    };
+
+    addVocalAndLongAccompaniment();
+    const api = installDeferredStreamingApi(SR * 2);
+
+    // 在"基准已设定、首块尚未调度"的窗口里把墙钟推进 300ms，模拟主线程长任务。
+    // 基准=now+0.12，推进 0.30 → 首块计划时刻已过 0.18s。
+    const origAddSource = StreamingScheduler.prototype.addSource;
+    let advanced = false;
+    const stub = sinon.stub(StreamingScheduler.prototype, 'addSource').callsFake(function () {
+      if (!advanced) {
+        advanced = true;
+        ctx.currentTime += 0.30;
+      }
+      return origAddSource.call(this);
+    });
+
+    const playPromise = ap.playAll();
+    await api.handlerReady();
+    await api.emit(SR);            // 首块：0–1s
+    await api.emit(SR, true);      // 次块：1–2s
+    await api.resolve();
+    await playPromise;
+    stub.restore();
+
+    // 只取人声 chunk（1s），伴奏是 6s
+    const vocals = starts.filter((x) => Math.abs(x.dur - 1) < 1e-6);
+    expect(vocals.length, '应有两块人声').to.be.at.least(2);
+    // 首块必须从 offset 0 起播（不裁掉起振）
+    expect(vocals[0].offset).to.be.closeTo(0, 1e-9);
+    // 关键不变量：两块之间的间隔 = 一个 chunk 的时长（1s）。
+    // 若只把 lateSec 置 0 而不平移基准，次块仍按旧基准 → 间隔会短 δ（重叠 δ）。
+    expect(vocals[1].when - vocals[0].when).to.be.closeTo(1.0, 0.02);
   });
 
   it('P1: 推理未完成时，"已交付前沿"不是播放末尾——只有越过计划末端才收尾', async () => {
@@ -411,7 +459,7 @@ describe('流式播放自然结束的收尾与 bpm 兜底', () => {
     expect(Number.isFinite(end), '非法 bpm 不得把内容末尾变成 Infinity').to.be.true;
     expect(end, 'bpm 兜底为 120 → 4 拍人声 = 2s，伴奏 outro 6s').to.be.closeTo(6, 0.01);
 
-    ctx.currentTime = 6.1;
+    ctx.currentTime = 6 + ap.STREAM_START_LEAD_SEC + 0.05;
     queue[queue.length - 1]();
     expect(state.isPlaying, 'bpm=0 时播放头也必须能收尾').to.be.false;
   });

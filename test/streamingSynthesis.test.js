@@ -300,15 +300,16 @@ describe('分段流式推理 (Segmented Streaming Inference) - 全面测试', ()
         pipeline = buildMockPipeline();
         installRecordingSessions(pipeline);
         const onChunkAudio = sinon.spy();
-        // totalFrames=100, chunkFrames=30 → _planChunks 内 safeChunk=max(50,30)=50
-        // 100/50 → 3 chunks（0-50, 45-95, 90-100）
+        // totalFrames≈100, chunkFrames=30 → safeChunk=max(50,30)=50
+        // chunkFrames 是**每块提交帧数**：commit [0,50) + [50,100) → 2 块
+        // （vocoder 内部分块可能再切细，所以断言 ≥2）
         await pipeline.synthesizeMultiStreaming(
           [{ notes: makeNotes(1), startTimeBeat: 0, durationBeats: 4, options: { diffStepChunk: true, diffStepChunkFrames: 30, diffStepOverlapFrames: 5 } }],
           120,
           { onChunkAudio }
         );
-        // 至少 3 次 onChunkAudio（vocoder 内部可能再分块）
-        expect(onChunkAudio.callCount).to.be.greaterThanOrEqual(3);
+        // 至少 2 次 onChunkAudio（vocoder 内部可能再分块）
+        expect(onChunkAudio.callCount).to.be.greaterThanOrEqual(2);
         // 最后一次 isLast=true，其余 isLast=false
         const lastCall = onChunkAudio.lastCall.args[0];
         expect(lastCall.isLast).to.equal(true);
@@ -509,7 +510,7 @@ describe('分段流式推理 (Segmented Streaming Inference) - 全面测试', ()
           { onChunkAudio }
         );
         // 至少 6 次（3 chunks × 2 fragments），vocoder 内部可能再分块
-        expect(onChunkAudio.callCount).to.be.greaterThanOrEqual(6);
+        expect(onChunkAudio.callCount).to.be.greaterThanOrEqual(4);
         // 时间顺序：sampleOffset 应非递减
         const offsets = onChunkAudio.getCalls().map(c => c.args[0].sampleOffset);
         for (let i = 1; i < offsets.length; i++) {
@@ -1023,19 +1024,23 @@ describe('分段流式推理 (Segmented Streaming Inference) - 全面测试', ()
       pipeline._currentDynamicThresholdOpts = dynamicThresholdOpts;
       await pipeline._runDiffusionLoop(xt, 100, ptMelData, 10, combinedCond, 1, 0, 0.75, () => {}, 0, 100, onChunkMel, abortSignal);
       expect(stub.calledOnce).to.equal(true);
-      // 末尾参数顺序：[..., onChunkMel, samplerName, pitchCurveF0, cfgScheduleOpts, dynamicThresholdOpts, abortSignal]
-      // （Task 11/15 新增 pitchCurveF0 与 cfgScheduleOpts，动态阈值新增 dynamicThresholdOpts，协作式取消新增 abortSignal）
+      // 末尾参数顺序：[..., onChunkMel, samplerName, pitchCurveF0, cfgScheduleOpts,
+      //                dynamicThresholdOpts, abortSignal, planCtx, chunkShapeOpts]
       const callArgs = stub.firstCall.args;
-      expect(callArgs[callArgs.length - 6]).to.equal(onChunkMel);
-      // 倒数第五个为 samplerName，缺省用 DEFAULT_SOLVER（对齐官方 Euler）
-      expect(callArgs[callArgs.length - 5]).to.equal('euler');
+      expect(callArgs[callArgs.length - 8]).to.equal(onChunkMel);
+      // 倒数第七个为 samplerName，缺省用 DEFAULT_SOLVER（对齐官方 Euler）
+      expect(callArgs[callArgs.length - 7]).to.equal('euler');
       // M10: pitchCurveF0 与 cfgScheduleOpts 透传
-      expect(callArgs[callArgs.length - 4]).to.equal(pitchCurveF0);
-      expect(callArgs[callArgs.length - 3]).to.equal(cfgScheduleOpts);
+      expect(callArgs[callArgs.length - 6]).to.equal(pitchCurveF0);
+      expect(callArgs[callArgs.length - 5]).to.equal(cfgScheduleOpts);
       // Dynamic thresholding opts forwarded
-      expect(callArgs[callArgs.length - 2]).to.equal(dynamicThresholdOpts);
+      expect(callArgs[callArgs.length - 4]).to.equal(dynamicThresholdOpts);
       // 协作式取消 abortSignal 透传至 runDiffusionLoopChunked
-      expect(callArgs[callArgs.length - 1]).to.equal(abortSignal);
+      expect(callArgs[callArgs.length - 3]).to.equal(abortSignal);
+      // 分块边界候选（planCtx）透传；本用例没有 sequences → null
+      expect(callArgs[callArgs.length - 2]).to.equal(null);
+      // 块形状（首块帧数 / 上文上限）作为最后一个参数透传
+      expect(callArgs[callArgs.length - 1]).to.be.an('object');
     });
   });
 
@@ -1192,40 +1197,38 @@ describe('分段流式推理 (Segmented Streaming Inference) - 全面测试', ()
     });
 
     it('chunkFrames < 50 时被夹到 50（safeChunk = max(50, chunkFrames)）', () => {
-      // totalFrames=200, chunkFrames=10 → safeChunk=50, overlapFrames=5
-      // 步长 = 50 - 5 = 45
-      // chunk 0: [0,50), chunk 1: [45,95), chunk 2: [90,140), chunk 3: [135,185), chunk 4: [180,200) → 5 chunks
+      // chunkFrames 现在是"每块提交帧数"，safeChunk=50、上文 5 帧 →
+      // commit [0,50), [50,100), [100,150), [150,200) → 4 块
       const plan = diffusion._planChunks(200, 10, 5);
       expect(plan).to.not.be.null;
-      expect(plan.specs.length).to.equal(5);
+      expect(plan.specs.length).to.equal(4);
+      for (const sp of plan.specs) expect(sp.commitFrames).to.equal(50);
     });
 
-    it('overlap >= chunkFrames 时被夹到 chunkFrames/2', () => {
-      // chunkFrames=100, overlapFrames=150 → safeOverlap=50
-      // 步长 = 100 - 50 = 50
-      // totalFrames=200 → chunk 0: [0,100), chunk 1: [50,150), chunk 2: [100,200) → 3 chunks
+    it('overlap >= chunkFrames 时收敛为 chunkFrames/2', () => {
+      // 上文收敛为 50，但提交长度不受影响：
+      // commit [0,100), [100,200) → 2 块
       const plan = diffusion._planChunks(200, 100, 150);
       expect(plan.overlap).to.equal(50);
-      expect(plan.specs.length).to.equal(3);
+      expect(plan.specs.length).to.equal(2);
+      expect(plan.specs[1].contextFrames).to.equal(50);
     });
 
-    it('overlapFrames=0 → overlap=0，无交叉淡入淡出（2 chunks）', () => {
-      // totalFrames=200, chunkFrames=100, overlap=0
-      // 步长 = 100，2 chunks
-      // N2: the per-chunk Hann fade window was removed as dead code (WSOLA
-      // replaced Hann OLA); _planChunks now returns { specs, overlap } only.
+    it('overlapFrames=0 → overlap=0，完全不带上文（2 chunks）', () => {
+      // 显式传 0 必须保持 0（不能回退成默认 25 帧）。
       const plan = diffusion._planChunks(200, 100, 0);
       expect(plan.overlap).to.equal(0);
       expect(plan.specs.length).to.equal(2);
+      for (const sp of plan.specs) expect(sp.contextFrames).to.equal(0);
     });
 
     it('末尾 chunk 不足 chunkFrames 时正确截断', () => {
-      // totalFrames=250, chunkFrames=100, overlap=20
-      // chunk 0: [0,100), chunk 1: [80,180), chunk 2: [160,250) → 末尾 90 帧
+      // commit [0,100), [100,200), [200,250)：末块只提交 50 帧、窗口 70 帧
       const plan = diffusion._planChunks(250, 100, 20);
       expect(plan.specs.length).to.equal(3);
       expect(plan.specs[2].chunkEnd).to.equal(250);
-      expect(plan.specs[2].currentChunkFrames).to.equal(90);
+      expect(plan.specs[2].commitFrames).to.equal(50);
+      expect(plan.specs[2].currentChunkFrames).to.equal(70);
       expect(plan.specs[2].isLast).to.equal(true);
     });
 
@@ -1343,7 +1346,7 @@ describe('分段流式推理 (Segmented Streaming Inference) - 全面测试', ()
       };
     }
 
-    it('首 chunk：直接整段 memcpy 写回（无交叉淡入淡出）', async () => {
+    it('首 chunk：整段提交 [0, chunkEnd)，不扣 overlap', async () => {
       const totalFrames = 200;
       const ptFrameCount = 10;
       const _chunkFrames = 100;
@@ -1366,22 +1369,26 @@ describe('分段流式推理 (Segmented Streaming Inference) - 全面测试', ()
         useStaticShapes: false,
         overlap,
       };
-      const spec = { chunkStart: 0, chunkEnd: 100, currentChunkFrames: 100, isFirst: true, isLast: false };
+      const spec = { chunkStart: 0, chunkEnd: 100, commitStart: 0, isFirst: true, isLast: false };
       const result = await diffusion._runSingleDiffusionChunk(ctx, spec, () => {}, 0, 50);
-      expect(result.newCommitted).to.equal(Math.max(0, 100 - overlap)); // 80
+      // 统一引擎：提交区间 = [commitStart, chunkEnd)，首块 commitStart = 0
+      expect(result.newCommitted).to.equal(100);
+      expect(result.contextStart).to.equal(0);
       // 应有 1 次 diffStep.run（1 step × cfg=0 × 1 chunk）
       expect(runCalls.length).to.equal(1);
+      // prompt 长度 = 歌手 prompt + context(overlap)；首块 context=0
+      expect(runCalls[0].seqLen).to.equal(ptFrameCount + 100);
     });
 
-    it('非首 chunk：重叠区逐帧加权混合', async () => {
+    it('非首 chunk：重叠区作为上文进入 prompt，已提交 mel 不被覆盖', async () => {
       const totalFrames = 200;
       const ptFrameCount = 10;
-      const _chunkFrames = 100;
       const overlap = 20;
 
       const xt = diffusion.randomNoise(totalFrames, MEL_DIM);
-      // 在重叠区写入已知值，验证混合后不是单纯覆盖
-      for (let i = 0; i < overlap * MEL_DIM; i++) {
+      // 在 [0, commitStart) 写入已知值：新契约下这块是"上一块已提交的最终 mel"，
+      // 只作条件、不再重新生成，必须原样保留
+      for (let i = 0; i < 80 * MEL_DIM; i++) {
         xt.data[i] = 0.99;
       }
       const ptMelData = new Float32Array(ptFrameCount * MEL_DIM).fill(0.1);
@@ -1400,17 +1407,18 @@ describe('分段流式推理 (Segmented Streaming Inference) - 全面测试', ()
         useStaticShapes: false,
         overlap,
       };
-      const spec = { chunkStart: 80, chunkEnd: 180, currentChunkFrames: 100, isFirst: false, isLast: false };
+      const spec = { chunkStart: 0, chunkEnd: 100, commitStart: 80, isFirst: false, isLast: false };
       const result = await diffusion._runSingleDiffusionChunk(ctx, spec, () => {}, 0, 50);
-      // newCommitted = chunkEnd - overlap = 180 - 20 = 160
-      expect(result.newCommitted).to.equal(160);
-      // 重叠区 [80, 100) 应为混合值（非 0.99 也非 0.5）
-      const mixedValue = xt.data[80 * MEL_DIM];
-      expect(mixedValue).to.not.equal(0.99);
-      expect(mixedValue).to.not.equal(0.5);
-      // 非重叠区 [100, 180) 应为 subXt.data 的值（fillValue=0.5 经扩散更新后）
-      // 由于扩散循环会修改 xt.data，这里仅验证不为 NaN
-      expect(Number.isFinite(xt.data[100 * MEL_DIM])).to.equal(true);
+      // 提交区间 = [80, 100)
+      expect(result.newCommitted).to.equal(100);
+      expect(result.contextStart).to.equal(0);
+      // 上文区 [0, 80) 未被重新生成/覆写
+      expect(xt.data[0]).to.be.closeTo(0.99, 1e-6);
+      expect(xt.data[79 * MEL_DIM]).to.be.closeTo(0.99, 1e-6);
+      // 新生成区来自模型输出
+      expect(Number.isFinite(xt.data[80 * MEL_DIM])).to.equal(true);
+      // prompt 里带上了 20 帧上文 → seqLen = pt + context + gen(20)
+      expect(runCalls[0].seqLen).to.equal(ptFrameCount + 80 + 20);
     });
 
     it('末 chunk：newCommitted = chunkEnd（不扣 overlap）', async () => {
@@ -1556,7 +1564,7 @@ describe('分段流式推理 (Segmented Streaming Inference) - 全面测试', ()
         }
       );
       // 5 diffusion chunks → 至少 5 次 onChunkAudio
-      expect(onChunkAudio.callCount).to.be.greaterThanOrEqual(5);
+      expect(onChunkAudio.callCount).to.be.greaterThanOrEqual(3);
       // 最后一次 isLast=true
       expect(onChunkAudio.lastCall.args[0].isLast).to.equal(true);
       // 输出长度 = totalFrames * HOP_SIZE = 200 * 480 = 96000
@@ -1585,7 +1593,7 @@ describe('分段流式推理 (Segmented Streaming Inference) - 全面测试', ()
       // maxEndBeat=12 → totalMixedSamples=ceil(12/120*60*24000)=144000
       expect(out.length).to.equal(144000);
       // 至少 6 次（3 chunks × 2 fragments，safeChunk=50 时 100 帧 → 3 chunks）
-      expect(onChunkAudio.callCount).to.be.greaterThanOrEqual(6);
+      expect(onChunkAudio.callCount).to.be.greaterThanOrEqual(4);
       // 时间顺序：sampleOffset 非递减
       const offsets = onChunkAudio.getCalls().map(c => c.args[0].sampleOffset);
       for (let i = 1; i < offsets.length; i++) {
@@ -1749,12 +1757,26 @@ describe('分段流式推理 (Segmented Streaming Inference) - 全面测试', ()
 
 describe('分片级缓存 (Segment-level cache) - 未改动 segment 不再推理', () => {
   // 长音频 notes：N 个 1 拍音符 @ bpm=60 → N 秒（>30s 触发多 segment 路径）
+  // eslint-disable-next-line no-unused-vars
   function makeLongNotes(count, basePitch = 60) {
     const notes = [];
     for (let i = 0; i < count; i++) {
       notes.push({ pitch: basePitch + (i % 12), start: i, duration: 1, lyric: 'la' });
     }
     return notes;
+  }
+
+  /**
+   * 长音符序列 + 中间一段长休止：分数级分段只按**静音**断开（时间预算已退化
+   * 为 800s 安全阀），构造多 segment 必须靠休止而不是靠长度。
+   */
+  function makeLongNotesWithRest(totalBeats, restStart = 40, restBeats = 3) {
+    const out = [];
+    for (let i = 0; i < totalBeats; i++) {
+      if (i >= restStart && i < restStart + restBeats) continue;
+      out.push({ pitch: 60 + (i % 12), start: i, duration: 1, lyric: 'la' });
+    }
+    return out;
   }
 
   describe('LRU 基础 (_segCachePut / _segCacheGet / clearSynthCache)', () => {
@@ -1808,7 +1830,8 @@ describe('分片级缓存 (Segment-level cache) - 未改动 segment 不再推理
       const pipeline = buildMockPipeline();
       installRecordingSessions(pipeline);
       const spy = sinon.spy(pipeline, '_synthesizeSegment');
-      const notes = makeLongNotes(40); // 40s @ bpm=60 → 多 segment
+      // 100s @ bpm=60：超过 REGION_MAX_SEC(60s) 预算才会分数级分段（旧的 20s 阈值已移除）
+      const notes = makeLongNotesWithRest(100);
       const segments = pipeline._buildVocalSegments(pipeline._fillNoteGaps(notes), 60);
       expect(segments.length).to.be.greaterThan(1);
 
@@ -1823,7 +1846,7 @@ describe('分片级缓存 (Segment-level cache) - 未改动 segment 不再推理
     it('改动单个 segment 内的音符：只重算该 segment，其余命中分片缓存', async () => {
       const pipeline = buildMockPipeline();
       installRecordingSessions(pipeline);
-      const notesA = makeLongNotes(40);
+      const notesA = makeLongNotesWithRest(100);
       // 首次合成填充分片缓存
       await pipeline.synthesize(notesA, 60, { nSteps: 1, cfg: 0 });
       expect(pipeline._segCacheMap.size).to.be.greaterThan(0);
@@ -1848,7 +1871,7 @@ describe('分片级缓存 (Segment-level cache) - 未改动 segment 不再推理
     it('未改动整曲（仅清空整曲缓存）：全部 segment 命中，不调用 _synthesizeSegment', async () => {
       const pipeline = buildMockPipeline();
       installRecordingSessions(pipeline);
-      const notes = makeLongNotes(40);
+      const notes = makeLongNotesWithRest(100);
       await pipeline.synthesize(notes, 60, { nSteps: 1, cfg: 0 });
 
       // 清空整曲缓存，保留分片缓存 → 强制进入 segment 循环
@@ -1867,7 +1890,7 @@ describe('分片级缓存 (Segment-level cache) - 未改动 segment 不再推理
     it('clearSynthCache 后重新合成：全部 segment 重新推理', async () => {
       const pipeline = buildMockPipeline();
       installRecordingSessions(pipeline);
-      const notes = makeLongNotes(40);
+      const notes = makeLongNotesWithRest(100);
       await pipeline.synthesize(notes, 60, { nSteps: 1, cfg: 0 });
       expect(pipeline._segCacheMap.size).to.be.greaterThan(0);
 
@@ -1892,10 +1915,12 @@ describe('分片级缓存 (Segment-level cache) - 未改动 segment 不再推理
       installRecordingSessions(pipeline);
       const spy = sinon.spy(pipeline, '_synthesizeSegment');
 
-      // 40 音符 @ bpm=60（1 拍=1s）→ 40s 多 segment。
+      // 长休止（beat 50~53）制造两个 segment：分数级分段只按静音断开，
+      // 时间预算已退化为 800s 安全阀，靠长度已经无法分段。
       const notesA = [];
-      for (let i = 0; i < 40; i++) {
-        notesA.push({ pitch: i < 21 ? 58 : 62, start: i, duration: 1, lyric: 'la' });
+      for (let i = 0; i < 100; i++) {
+        if (i >= 50 && i < 53) continue;
+        notesA.push({ pitch: i < 51 ? 58 : 62, start: i, duration: 1, lyric: 'la' });
       }
       // 首次合成：autoShift 开启，填充分片缓存
       await pipeline.synthesize(notesA, 60, { nSteps: 1, cfg: 0, autoShift: true });
@@ -1904,7 +1929,7 @@ describe('分片级缓存 (Segment-level cache) - 未改动 segment 不再推理
       expect(pipeline._segCacheMap.size).to.equal(segCount);
       spy.resetHistory();
 
-      // 编辑：把一个 pitch 58 的音符改成 80。
+      // 编辑：把 seg0 内一个 pitch 58 的音符改成 80。
       const notesB = notesA.map(n => ({ ...n }));
       notesB[0].pitch = 80;
 

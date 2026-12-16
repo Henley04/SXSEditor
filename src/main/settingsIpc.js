@@ -390,17 +390,46 @@ function registerSettingsIpc() {
     // en-phonemes → base model + English phonemes; jp-lora → JP LoRA + jp_ phonemes.
     // The actual model swap (base ↔ JP) happens per-synthesis via ensurePipelineLanguage(),
     // so we only need to update the TextProcessing field and clear the synthesis cache.
+    // DML 无 WebNN 环境走 SvsWorkerClient（位于 worker 线程，主进程拿不到其
+    // _textProcessing）：统一走 pipeline/worker 双端都实现的 setJapaneseVocalization。
     const jpVocalizationChanged = current.japaneseVocalization !== merged.japaneseVocalization;
     if (jpVocalizationChanged && !needsPipelineReset) {
       const pipeline = getSvsPipeline();
-      if (pipeline && pipeline._textProcessing) {
+      if (pipeline && typeof pipeline.setJapaneseVocalization === 'function') {
+        try {
+          const r = pipeline.setJapaneseVocalization(merged.japaneseVocalization || 'en-phonemes');
+          if (r && typeof r.then === 'function') await r;
+          console.log(`[Main] Japanese vocalization updated: ${current.japaneseVocalization || 'default'} -> ${merged.japaneseVocalization}`);
+        } catch (err) {
+          console.warn('[Main] Japanese vocalization update failed:', err && err.message);
+        }
+      } else if (pipeline && pipeline._textProcessing) {
         pipeline._textProcessing.japaneseVocalization = merged.japaneseVocalization || 'en-phonemes';
         pipeline._japaneseVocalization = merged.japaneseVocalization || 'en-phonemes';
-        // Clear synthesis cache: phoneme processing changed, old results are stale
-        if (typeof pipeline.clearSynthCache === 'function') {
-          pipeline.clearSynthCache();
-        }
+        if (pipeline._audioSegmentation) pipeline._audioSegmentation.japaneseVocalization = merged.japaneseVocalization || 'en-phonemes';
+        if (typeof pipeline.clearSynthCache === 'function') pipeline.clearSynthCache();
         console.log(`[Main] Japanese vocalization updated: ${current.japaneseVocalization || 'default'} -> ${merged.japaneseVocalization}`);
+      }
+    }
+
+    // 输出级/声码器分块级开关变化：缓存音频身份随之变化，清空合成缓存防止
+    // 旧结果被直接命中（worker 客户端同样走 clearSynthCache 命令）。
+    const CACHE_AFFECTING_KEYS = [
+      'enableLoudnormFinal', 'enableAntiAliasing',
+      'vocoderChunkMode', 'vocoderChunkFrames', 'vocoderOverlapFrames',
+      'fixedNoiseSeedEnabled', 'fixedNoiseSeed',
+    ];
+    const cacheAffectingChanged = CACHE_AFFECTING_KEYS.some(key => current[key] !== merged[key]);
+    if (cacheAffectingChanged && !needsPipelineReset) {
+      const cachedPipeline = getSvsPipeline();
+      if (cachedPipeline && typeof cachedPipeline.clearSynthCache === 'function') {
+        try {
+          const r = cachedPipeline.clearSynthCache();
+          if (r && typeof r.then === 'function') await r;
+          console.log('[Main] Synthesis cache cleared (output/chunk setting changed)');
+        } catch (err) {
+          console.warn('[Main] clearSynthCache after setting change failed:', err && err.message);
+        }
       }
     }
 

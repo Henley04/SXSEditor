@@ -240,6 +240,7 @@ class SvsWorkerClient {
   unloadModel(key) { this.loadedModels.delete(key); return this._call('unloadModel', { key }); }
   ensureAllModelsLoaded() { return this._call('ensureAllModelsLoaded'); }
   clearSynthCache() { return this._call('clearSynthCache'); }
+  setJapaneseVocalization(value) { return this._call('setJapaneseVocalization', { value }); }
   isModelLoaded(key) { return this.loadedModels.has(key); }
   getHardwareInfo() { return this.hardwareInfo; }
   async cancelActiveSynthesis() {

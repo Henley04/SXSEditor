@@ -67,6 +67,10 @@ export async function runEncoderStage({ sequences, tokenCount, totalFrames, ptFr
         for (let i = 0; i < totalFrames; i++) {
             f0IdsArr[ptFrameCount + i] = BigInt(sequences.f0Ids[i]);
         }
+        // manual 对应官方 control="melody"：note_pitch 全 0，只保留 F0 条件
+        // （与 DML 主路径 preprocessing.runEncoder 一致）。score 模式才保留
+        // note_pitch 并把 f0 置 0。
+        pitchIds.fill(0n);
     }
     const tEncPrep = performance.now();
 

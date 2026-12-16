@@ -26,11 +26,31 @@ const CFG_STRENGTH = 3.0;
 // 值，属于另一套参数，不随此默认值改动（见 qdrift/）。
 const CFG_RESCALE = 0.75;
 const DEFAULT_DIFF_STEPS = 32;
+const MAX_SAFE_FRAMES = 40000;
+// 分数级分段不再有"时间预算"触发条件：encoder 侧全是局部算子（音符轴 ConvNeXt
+// 感受野 25 音符，对帧数线性），与上游 SoulX-Singer 一致 —— **不按长度切**，
+// 只在长休止（真静音）处断开换一次 encoder 输入。时间轴切分全部交给帧级分块
+// （chunkPlan + 上文条件续接）。REGION_MAX_SEC 退化为**安全阀**：只有超过
+// MAX_SAFE_FRAMES（800 s @50fps）才兜底切断，避免一次性编码出上百 MB cond。
+const REGION_MAX_SEC = MAX_SAFE_FRAMES / 50;
 const LONG_AUDIO_THRESHOLD_SEC = 20;
 const SEGMENT_MIN_SEC = 8;
 const SEGMENT_MAX_SEC = 20;
 const SEGMENT_OVERLAP_SEC = 2;
-const MAX_SAFE_FRAMES = 40000;
+
+// ---- 分块体制（预览 / 导出两档，共用同一规划器） ----
+// 导出：1500 帧 = 30 s。注意力矩阵约 144MB/层，每 60s 音频只有 1 个接缝，
+// 且接缝必落在乐句/音符起点。预览：首块 250 帧（5 s，压低首音延迟）+ 稳态
+// 500 帧（10 s）。两档都带 1~2 s 上文（吸附到音符起点）。
+const CHUNK_FRAMES_EXPORT = 1500;
+const CHUNK_FRAMES_PREVIEW = 500;
+const CHUNK_FIRST_PREVIEW = 250;
+// 上文长度：下限 1 s（50 帧）、上限 2 s（100 帧），实际起点吸附音符起点。
+const CHUNK_CONTEXT_MIN_FRAMES = 50;
+const CHUNK_CONTEXT_MAX_FRAMES = 100;
+// 分块缓存的内容寻址块网格（帧）。逐块 cond 前缀哈希按此粒度计算，范围覆盖
+// 查找时以块为单位比对，避免逐帧哈希的开销与逐帧比较的不可行。
+const CHUNK_CACHE_BLOCK_FRAMES = 50;
 
 // WebNN IPC 超时常量（毫秒）
 // 单次模型推理：NPU 编译 + 推理的合理上限
@@ -133,6 +153,13 @@ module.exports = {
     CFG_STRENGTH,
     CFG_RESCALE,
     DEFAULT_DIFF_STEPS,
+    REGION_MAX_SEC,
+    CHUNK_FRAMES_EXPORT,
+    CHUNK_FRAMES_PREVIEW,
+    CHUNK_FIRST_PREVIEW,
+    CHUNK_CONTEXT_MIN_FRAMES,
+    CHUNK_CONTEXT_MAX_FRAMES,
+    CHUNK_CACHE_BLOCK_FRAMES,
     VOCODER_CHUNK_FRAMES,
     VOCODER_OVERLAP_FRAMES,
     NPU_VOCODER_SEQ_LEN,

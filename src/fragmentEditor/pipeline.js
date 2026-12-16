@@ -190,8 +190,12 @@ export function getFragmentPreviewInferenceOptions() {
     npuDiffBatchSize: 1,
     npuVocoderBatchSize: 1,
     diffStepChunk: settings?.previewDiffStepChunkEnabled !== false,
+    // 分块体制：首块 250 帧（5 s）压低首音延迟，稳态 500 帧（10 s）；
+    // 上文下限 1 s、上限 2 s，起点吸附音符起点（见 chunkPlan.pickContextStart）。
     diffStepChunkFrames: settings?.previewDiffStepChunkFrames ?? 500,
     diffStepOverlapFrames: settings?.previewDiffStepOverlapFrames ?? 50,
+    diffStepFirstChunkFrames: settings?.previewDiffStepFirstChunkFrames ?? 250,
+    diffStepContextMaxFrames: settings?.previewDiffStepContextMaxFrames ?? 100,
   };
 }
 
@@ -206,5 +210,13 @@ export function getFragmentExportInferenceOptions() {
     qdrift: resolveQDriftDefault(settings, 'exportEnableQDrift'),
     npuDiffBatchSize: 1,
     npuVocoderBatchSize: 1,
+    // 导出与预览走同一套分块引擎（上文条件续接 + 精确提交），但块更大：
+    // 1500 帧 = 30 s（注意力矩阵约 144MB/层，每 60 s 音频只有 1 个接缝，
+    // 且接缝必落在乐句/音符起点）。导出不做"首块缩短"（那是预览的延迟优化）。
+    diffStepChunk: true,
+    diffStepChunkFrames: 1500,
+    diffStepOverlapFrames: 50,
+    diffStepFirstChunkFrames: 0,
+    diffStepContextMaxFrames: 100,
   };
 }

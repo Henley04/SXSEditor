@@ -258,6 +258,14 @@ async function handle(msg) {
     case 'unloadModel': return (await ensurePipeline()).unloadModel(args.key);
     case 'ensureAllModelsLoaded': return (await ensurePipeline()).ensureAllModelsLoaded();
     case 'clearSynthCache': return pipeline?.clearSynthCache?.();
+    case 'setJapaneseVocalization': {
+      const mode = (args.value === 'jp-lora' || args.value === 'hybrid') ? args.value : 'en-phonemes';
+      if (workerData.pipelineOptions && typeof workerData.pipelineOptions === 'object') {
+        workerData.pipelineOptions.japaneseVocalization = mode;
+      }
+      const p = await ensurePipeline();
+      return p.setJapaneseVocalization ? p.setJapaneseVocalization(mode) : { success: false };
+    }
     case 'status': return snapshot();
     case 'dispose':
       try { pipeline?.dispose(); } catch (_) {}

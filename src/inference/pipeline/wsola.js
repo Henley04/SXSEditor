@@ -60,11 +60,12 @@ function wsolaCrossfade(prevTail, currHead, overlapSamples, sampleRate, searchWi
     // Non-overlap prefix from prevTail (unchanged).
     const prefixLen = Math.max(0, n1 - O);
     for (let i = 0; i < prefixLen; i++) result[i] = prevTail[i];
-    // Non-overlap suffix from currHead (unchanged).
     const suffixLen = Math.max(0, n2 - O);
-    for (let i = 0; i < suffixLen; i++) result[prefixLen + O + i] = currHead[O + i];
 
-    if (O <= 0) return result;
+    if (O <= 0) {
+        for (let i = 0; i < suffixLen; i++) result[prefixLen + i] = currHead[i];
+        return result;
+    }
     // Overlap region in prevTail: [prefixLen, prefixLen + O) (its last O samples).
     // Overlap region in currHead: [0, O) (its first O samples).
     const overlapStart = prefixLen;
@@ -76,6 +77,9 @@ function wsolaCrossfade(prevTail, currHead, overlapSamples, sampleRate, searchWi
             const prev = (overlapStart + i < n1) ? prevTail[overlapStart + i] : 0;
             const curr = (i < n2) ? currHead[i] : 0;
             result[overlapStart + i] = prev * (1 - w) + curr * w;
+        }
+        for (let i = 0; i < suffixLen; i++) {
+            result[prefixLen + O + i] = currHead[O + i];
         }
         return result;
     }
@@ -135,16 +139,23 @@ function wsolaCrossfade(prevTail, currHead, overlapSamples, sampleRate, searchWi
     // outside currHead (only possible at the edges when bestOff != 0) are
     // edge-clamped; the Hann crossfade window is ~0 there so the clamp has
     // negligible effect on the output.
+    const currAt = (j) => currHead[j < 0 ? 0 : (j >= n2 ? n2 - 1 : j)];
     const alignedCurr = new Float32Array(O);
     for (let i = 0; i < O; i++) {
-        const j = i + bestOff;
-        alignedCurr[i] = (j >= 0 && j < n2) ? currHead[j] : currHead[j < 0 ? 0 : n2 - 1];
+        alignedCurr[i] = currAt(i + bestOff);
     }
 
     // Hann crossfade window over the full overlap (w[i] + w[O-1-i] = 1).
     for (let i = 0; i < O; i++) {
         const w = 0.5 * (1 - Math.cos(Math.PI * (i + 1) / (O + 1)));
         result[overlapStart + i] = prevTail[overlapStart + i] * (1 - w) + alignedCurr[i] * w;
+    }
+
+    // Non-overlap suffix must use the SAME aligned timeline as the overlap;
+    // copying currHead[O+i] unshifted created a phase/sample jump at the
+    // overlap end whenever bestOff != 0.
+    for (let i = 0; i < suffixLen; i++) {
+        result[prefixLen + O + i] = currAt(O + i + bestOff);
     }
 
     return result;
@@ -259,7 +270,38 @@ function wsolaCrossfadeMel(prevTail, currHead, overlapFrames, melDim) {
     return result;
 }
 
+/**
+ * Mel 域**无位移** Hann 交叉淡入淡出。
+ *
+ * 用于必须保留重叠区（静态形状窗口受 2048 预算限制、且每窗都要重新走 encoder）
+ * 的路径。与 wsolaCrossfadeMel 的区别：**不做任何对齐搜索**，直接按帧号 1:1
+ * 混合。理由：逐帧余弦对齐在准周期素材（颤音/持续音）上会落到非恒等峰，
+ * 实测偏移可达 ±240ms、50 帧里 30 帧重复使用源帧 —— 那是局部时间伸缩，
+ * 对咬字的破坏远大于"两段同相位内容简单淡入淡出"。
+ *
+ * @param {Float32Array} prevTail - 前一窗口尾部 mel（overlapFrames*melDim）
+ * @param {Float32Array} currHead - 当前窗口头部 mel（overlapFrames*melDim）
+ * @param {number} overlapFrames
+ * @param {number} melDim
+ * @returns {Float32Array} 长度 overlapFrames*melDim
+ */
+function hannCrossfadeMel(prevTail, currHead, overlapFrames, melDim) {
+    const md = Math.max(1, Math.floor(melDim));
+    const O = Math.max(0, Math.floor(overlapFrames));
+    const out = new Float32Array(O * md);
+    for (let i = 0; i < O; i++) {
+        const w = 0.5 * (1 - Math.cos(Math.PI * (i + 1) / (O + 1)));
+        for (let d = 0; d < md; d++) {
+            const prev = prevTail[i * md + d] || 0;
+            const curr = currHead[i * md + d] || 0;
+            out[i * md + d] = prev * (1 - w) + curr * w;
+        }
+    }
+    return out;
+}
+
 module.exports = {
     wsolaCrossfade,
     wsolaCrossfadeMel,
+    hannCrossfadeMel,
 };

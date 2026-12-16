@@ -88,4 +88,18 @@ describe('分片编辑器缓存键与主窗口同口径', () => {
     seedState({ modelPrecision: 'fp32', previewSampler: 'euler', previewEnableQDrift: true });
     expect(computeFragmentAudioSignature(), 'Q-Drift 开关必须重推').to.not.equal(base);
   });
+
+  it('导出必须走统一分块引擎（不再整段裸跑，避免长序列被 8192 帧上限截断）', () => {
+    seedState({ modelPrecision: 'fp32', previewSampler: 'euler', exportSampler: 'euler' });
+    const exportOpts = getFragmentExportInferenceOptions();
+    expect(exportOpts.diffStepChunk, '导出默认启用分块').to.equal(true);
+    // 导出块更大：1500 帧 = 30s（质量优先；接缝由上文续接，不做交叉淡化）
+    expect(exportOpts.diffStepChunkFrames).to.equal(1500);
+    expect(exportOpts.diffStepOverlapFrames).to.equal(50);
+
+    // 预览仍是小块（加速预览），两者共用同一引擎、只差块大小
+    const previewOpts = getFragmentPreviewInferenceOptions();
+    expect(previewOpts.diffStepChunk).to.equal(true);
+    expect(previewOpts.diffStepChunkFrames).to.be.below(exportOpts.diffStepChunkFrames);
+  });
 });

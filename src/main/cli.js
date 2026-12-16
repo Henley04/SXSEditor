@@ -848,7 +848,7 @@ async function cmdQdriftConds(opts) {
       log(`\n[project] ${path.basename(file)} fragment[${fi}] bpm=${bpm} singer=${singerName} lang=${language}`);
 
       // ---- 分段（与合成路径完全相同的 fillNoteGaps + buildVocalSegments）----
-      const filled = pipeline._fillNoteGaps(frag.notes || []);
+      const filled = pipeline._fillNoteGaps(frag.notes || [], bpm);
       const segments = pipeline._buildVocalSegments(filled, bpm);
 
       // 先算出每个候选段的精确时长需要跑 encoder；这里用音符跨度做粗筛，
