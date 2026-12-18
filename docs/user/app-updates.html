@@ -71,6 +71,42 @@
         </div>
       </div>
 
+      <h2 id="v3-0-2">
+        <span data-lang="en">v3.0.2</span>
+        <span data-lang="zh">v3.0.2</span>
+      </h2>
+      <p class="muted" data-lang="en">Released 2026-12-18. Baseline: v3.0.1 (2026-12-13) → v3.0.2. A patch release that reworks chunked inference, caching and streaming playback. There are no breaking changes.</p>
+      <p class="muted" data-lang="zh">发布于 2026-12-18。基线：v3.0.1（2026-12-13）→ v3.0.2。以分块推理、缓存与流式播放重构为主的修订版本，无破坏性变更。</p>
+
+      <h3>
+        <span data-lang="en">Performance &amp; Inference</span>
+        <span data-lang="zh">性能与推理</span>
+      </h3>
+      <ul>
+        <li><span data-lang="en"><strong>Unified chunk planner</strong> — a single <code>chunkPlan.js</code> now decides chunk boundaries for export, in-app preview, streaming Play All and NPU static-shape segmentation. Boundaries snap to phrase, note, phoneme or rest-midpoint onsets in that priority, replacing the old <code>|f0Slope|</code>-minimum search that systematically cut sustained vowels at the vibrato extreme (i.e. the middle of the vowel), forcing each half to re-attack.</span><span data-lang="zh"><strong>统一分块规划器</strong>——新增 <code>chunkPlan.js</code> 作为导出、应用内预览、流式 Play All 与 NPU 静态形状分段的唯一分块边界判据。边界按乐句起点 &gt; 音符起点 &gt; 音素起点 &gt; 休止中点的优先级吸附，取代旧的 <code>|f0Slope|</code> 最小值搜索——后者会系统性地把持续元音切在颤音极值（也就是元音正中间），迫使两段各自重新起音。</span></li>
+        <li><span data-lang="en"><strong>Left-context continuation instead of overlap re-noising</strong> — each chunk now receives the previous chunk's already-committed mel as real acoustic context in the prompt, and generates only <code>[commitStart, chunkEnd)</code>. The old approach re-noised the clean overlap region (out-of-distribution at t=0) and crossfaded it with mel-domain WSOLA, which could land on a non-identity alignment peak (50–240 ms shifts) on periodic material. Committed regions are now strictly contiguous with no re-noising and no WSOLA.</span><span data-lang="zh"><strong>左邻上文续接取代重叠区重噪</strong>——每块把上一块已提交的 mel 作为真实声学上下文拼进 prompt，只生成 <code>[commitStart, chunkEnd)</code>。旧做法把干净的重叠区重新加噪（在 t=0 时属于分布外输入），再用 mel 域 WSOLA 交叉淡入；这在准周期素材上会落到非恒等对齐峰（50–240 ms 偏移）。现在提交区间严格首尾相接，不再重噪、不再 WSOLA。</span></li>
+        <li><span data-lang="en"><strong>Content-addressed chunk cache</strong> — cache keys combine the option signature with a per-chunk condition prefix hash; a chained invalidation scheme means editing one note only invalidates chunks after the edit point, matching diffusion causality, and a range-cover lookup lets a longer cached range satisfy a shorter request. Export uses 1500-frame (30 s) chunks; preview uses a short 250-frame (5 s) first chunk plus 500-frame (10 s) steady chunks. Context is 50–100 frames, snapped to the earliest note onset.</span><span data-lang="zh"><strong>内容寻址分块缓存</strong>——缓存键由选项签名与逐块条件前缀哈希组合；链式失效让编辑一个音符只失效编辑点之后的块（符合扩散因果），范围覆盖查找允许用更长的缓存区间命中更短的请求。导出使用 1500 帧（30 s）块；预览使用较短的首块 250 帧（5 s）加稳态 500 帧（10 s）。上文 50–100 帧，吸附到最早的音符起点。</span></li>
+        <li><span data-lang="en"><strong>Faster first audio</strong> — accompaniment audio buffers are pre-built before inference, the playback start baseline is deferred until after all synchronous preparation, and a late first chunk shifts the whole timeline instead of clipping the head. This removes the stutter previously heard at the first MIDI note.</span><span data-lang="zh"><strong>首音更快</strong>——伴奏音频缓冲在推理前预建，起播基准推迟到所有同步准备完成之后；首块迟到时整条时间轴平移而非裁掉头部。这消除了此前在第一个 MIDI 音符处的明显卡顿。</span></li>
+      </ul>
+
+      <h3>
+        <span data-lang="en">Bug Fixes</span>
+        <span data-lang="zh">缺陷修复</span>
+      </h3>
+      <ul>
+        <li><span data-lang="en"><strong>IME-safe Enter</strong> — Enter-to-submit handlers on text inputs (inline lyric editing, pitch input, track-name editing, settings and authentication dialogs) now ignore <code>isComposing</code> events, so confirming Chinese/Japanese IME candidate selection no longer accidentally submits or closes the dialog.</span><span data-lang="zh"><strong>输入法安全的回车键</strong>——文本输入框（内联歌词编辑、音高输入、轨道名编辑、设置与认证对话框）的回车提交处理器现在会忽略 <code>isComposing</code> 事件，确认中文/日文输入法候选词不再误提交或关闭对话框。</span></li>
+        <li><span data-lang="en"><strong>Silence / SP aligned with upstream</strong> — rest handling now matches official SoulX-Singer: a <code>&lt;SP&gt;</code> token (pitch 0) is generated only for gaps over 0.2 s, shorter gaps are merged into the preceding note's duration, and consecutive rests are merged. Non-vocal-region clearing affects only the frame ranges of explicit rest notes and never fades sung regions.</span><span data-lang="zh"><strong>休止 / SP 对齐上游</strong>——休止处理现与官方 SoulX-Singer 一致：仅对超过 0.2 s 的间隙生成 <code>&lt;SP&gt;</code>（音高 0），较短间隙并入前一音符时值，连续休止合并。非人声区清零只作用于显式休止音符的帧区间，且不按间隙推导、不淡出演唱部分。</span></li>
+        <li><span data-lang="en"><strong>Web platform modernization</strong> — shallow-copy sorts use <code>toSorted()</code>, DOM clearing uses <code>replaceChildren()</code>, deferred promises use <code>Promise.withResolvers()</code>, and the model-group collapse animates to intrinsic height via CSS <code>interpolate-size</code> instead of measuring <code>scrollHeight</code> in JavaScript.</span><span data-lang="zh"><strong>Web 平台 API 现代化</strong>——浅拷贝排序改用 <code>toSorted()</code>，DOM 清空改用 <code>replaceChildren()</code>，延迟 Promise 改用 <code>Promise.withResolvers()</code>，模型分组折叠改用 CSS <code>interpolate-size</code> 过渡到内容高度，不再用 JavaScript 测量 <code>scrollHeight</code>。</span></li>
+      </ul>
+
+      <h3>
+        <span data-lang="en">Developer &amp; Documentation</span>
+        <span data-lang="zh">开发者与文档</span>
+      </h3>
+      <ul>
+        <li><span data-lang="en">Settings gain a one-time <code>chunkGeometryVersion=2</code> migration that converts legacy window sizes to the new committed-chunk semantics (idempotent). Added regression suites for chunk planning, range-cover caching, chained invalidation, micro-gap rests, non-vocal clearing and settings migration. The full suite reports 3714 passing tests.</span><span data-lang="zh">设置新增一次性 <code>chunkGeometryVersion=2</code> 迁移，把旧窗口大小折算为新的提交块语义（幂等）。新增分块规划、范围覆盖缓存、链式失效、微间隙休止、非人声区清零与设置迁移的回归测试。完整测试套件 3714 项通过。</span></li>
+      </ul>
+
       <h2 id="v3-0-1">
         <span data-lang="en">v3.0.1</span>
         <span data-lang="zh">v3.0.1</span>

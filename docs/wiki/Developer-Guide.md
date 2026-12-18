@@ -229,7 +229,7 @@ Binary audio data uses `Float32Array` transfer for low latency.
 2. **Encoding**: 5 encoder models produce embeddings (text, pitch, note type, F0, condition)
 3. **Diffusion**: Iterative denoising to produce mel spectrogram
 4. **Vocoding**: Mel spectrogram → audio waveform
-5. **Audio Segmentation**: Long audio is split into segments for processing. Silence detection uses a unified 1.5s threshold (previously a multi-tier 20s/8s/20s scheme).
+5. **Audio Segmentation & Chunking**: Score-level regions are cut only at long rests (≥1.5 s), with `REGION_MAX_SEC=800 s` as a safety valve — no 20 s / 2 s overlap segmentation. Long sequences are split at the frame level by `src/inference/pipeline/chunkPlan.js` (the single source of truth): boundaries snap to phrase/note/phoneme/rest onsets, each chunk continues from the previous chunk's committed mel as context, and export uses 1500-frame (30 s) chunks while preview uses a 250-frame first chunk + 500-frame steady chunks. Silence/`SP` handling follows upstream SoulX-Singer (0.2 s threshold).
 
 Key constants: `SAMPLE_RATE=24000`, `HOP_SIZE=480`, `EMBED_DIM=512`, `COND_DIM=1024`.
 
@@ -320,11 +320,11 @@ The CFG (Classifier-Free Guidance) strength can now vary across diffusion steps 
 
 The schedule is evaluated per-step in `pipeline/diffusion.js` and adjusts the effective CFG strength passed to the combine function. Settings keys: `previewCfgSchedule` / `exportCfgSchedule`.
 
-### WSOLA Crossfade & Audio Post-processing
+### Chunk Boundaries & Audio Post-processing
 
 Several audio post-processing improvements have been added to the synthesis output path:
 
-- **WSOLA crossfade**: At vocoder chunk boundaries (where long audio is split for processing), WSOLA (Waveform Similarity Overlap-Add) replaces the previous Hann overlap-add method. This produces smoother transitions by matching waveform similarity at crossfade points, reducing audible clicks and discontinuities.
+- **Chunk boundaries (v3.0.2)**: Diffusion chunks no longer crossfade. They continue from the previous chunk's committed mel as real acoustic context (via `chunkPlan.js`) and commit strictly contiguous frame ranges — the old overlap re-noising and mel-domain WSOLA crossfade at diffusion boundaries were removed. The vocoder still crossfades its own PCM chunks and receives the left-neighbour mel context so seams have no level dip. WSOLA at the *vocoder* boundary remains; WSOLA at the *diffusion* boundary does not.
 - **EBU R128 loudness normalization**: The final mix is normalized to −14 LUFS with a true-peak limiter at −1 dBTP, ensuring consistent loudness across projects and compliance with streaming platform standards.
 - **Kaiser windowed-sinc resampling**: the model's native 24 kHz output is upsampled to the selected output rate (48 kHz by default) by a Kaiser-windowed sinc interpolator (β=5, ±12 taps) that band-limits at 0.95 × destination Nyquist. An optional 2× oversampling anti-aliasing stage (`enableAntiAliasing`) applies only to *reference-audio downsampling* (44.1k/48k → 24k, for reference mel/F0 extraction) — it cannot affect exported audio, because export is an upsampling path.
 
