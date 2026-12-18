@@ -41,7 +41,7 @@ function detrend(values, xs) {
 /** 中位数 */
 function median(arr) {
   if (!arr || arr.length === 0) return NaN;
-  const s = arr.slice().sort((a, b) => a - b);
+  const s = arr.toSorted((a, b) => a - b);
   const m = s.length >> 1;
   return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
 }
@@ -110,7 +110,7 @@ function analyzeVibrato(samples, note, bpm, sampleRate) {
     }
     resid[i] = sum / cnt;
   }
-  const sorted = resid.slice().sort((a, b) => a - b);
+  const sorted = resid.toSorted((a, b) => a - b);
   const lo = sorted[Math.floor(sorted.length * 0.025)];
   const hi = sorted[Math.floor(sorted.length * 0.975)];
   const depth = Math.abs(hi - lo) / 2;

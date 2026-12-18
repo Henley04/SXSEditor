@@ -215,7 +215,7 @@ function renderLicenseOptions() {
   const select = dom.uploadLicense;
   if (!select) return;
   const catalog = state.licenseCatalog;
-  select.innerHTML = '';
+  select.replaceChildren();
   if (!catalog || !Array.isArray(catalog.items)) {
     select.innerHTML = `<option value="">${escapeHtml(tOr('singerMarket.licenseLoadFailed', 'License catalog unavailable'))}</option>`;
     return;
@@ -357,10 +357,10 @@ dom.btnAuthSubmit.addEventListener('click', async () => {
 });
 
 dom.authPassword.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter') dom.btnAuthSubmit.click();
+  if (e.key === 'Enter' && !e.isComposing) dom.btnAuthSubmit.click();
 });
 dom.authUsername.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter') dom.authPassword.focus();
+  if (e.key === 'Enter' && !e.isComposing) dom.authPassword.focus();
 });
 
 dom.btnLogout.addEventListener('click', async () => {
@@ -396,7 +396,7 @@ function toggleActiveTag(tag) {
 }
 
 function renderTagSuggestions() {
-  dom.tagSuggestions.innerHTML = '';
+  dom.tagSuggestions.replaceChildren();
   if (state.tags.length === 0) return;
   state.tags.slice(0, 15).forEach((tag) => {
     const chip = document.createElement('div');
@@ -408,7 +408,7 @@ function renderTagSuggestions() {
 }
 
 function renderActiveTagChips() {
-  dom.activeTagChips.innerHTML = '';
+  dom.activeTagChips.replaceChildren();
   state.activeTags.forEach((tag) => {
     const chip = document.createElement('div');
     chip.className = 'filter-chip';
@@ -504,7 +504,7 @@ async function loadSingers() {
 }
 
 function renderSingerGrid() {
-  dom.singerGrid.innerHTML = '';
+  dom.singerGrid.replaceChildren();
   if (state.loadError) {
     // Network/service failure must be distinguishable from an empty result:
     // show a dedicated error state with the reason and a retry button.

@@ -1282,8 +1282,8 @@ async function onStartClick(form, settings, panel, body, footer, fullCleanup) {
 
 function showProgressView(panel, body, footer, form, precisionChanged, fullCleanup) {
   // 清空 body 和 footer
-  body.innerHTML = '';
-  footer.innerHTML = '';
+  body.replaceChildren();
+  footer.replaceChildren();
 
   // 进度视图容器
   const progressView = document.createElement('div');
@@ -1477,7 +1477,7 @@ async function runExportTask(panel, body, footer, form, setProgress, setStatus, 
 // ==================== 成功/失败视图 ====================
 
 function showSuccessView(body, footer, outputPath, maxDuration, fragmentCount, warnings, fullCleanup, extra = {}) {
-  body.innerHTML = '';
+  body.replaceChildren();
 
   const progressView = document.createElement('div');
   progressView.className = 'export-dialog-progress';
@@ -1533,7 +1533,7 @@ function showSuccessView(body, footer, outputPath, maxDuration, fragmentCount, w
   }
 
   // Footer 按钮
-  footer.innerHTML = '';
+  footer.replaceChildren();
   const openFolderBtn = document.createElement('button');
   openFolderBtn.className = 'export-dialog-btn export-dialog-btn-secondary';
   openFolderBtn.textContent = t('main.exportDialog.openFolder');
@@ -1555,7 +1555,7 @@ function showSuccessView(body, footer, outputPath, maxDuration, fragmentCount, w
 }
 
 function showFailureView(body, footer, err, fullCleanup) {
-  body.innerHTML = '';
+  body.replaceChildren();
 
   const progressView = document.createElement('div');
   progressView.className = 'export-dialog-progress';
@@ -1584,7 +1584,7 @@ function showFailureView(body, footer, err, fullCleanup) {
   result.appendChild(msgEl);
 
   // Footer 按钮
-  footer.innerHTML = '';
+  footer.replaceChildren();
   const closeBtn = document.createElement('button');
   closeBtn.className = 'export-dialog-btn export-dialog-btn-primary';
   closeBtn.textContent = t('main.exportDialog.close');

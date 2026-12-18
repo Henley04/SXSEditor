@@ -84,7 +84,7 @@ class AudioSegmentation {
     fillNoteGaps(notes, bpm) {
         if (!notes || notes.length <= 1) return notes;
 
-        const sorted = [...notes].sort((a, b) => a.start - b.start);
+        const sorted = notes.toSorted((a, b) => a.start - b.start);
         const gapThreshold = minRestGapBeats(bpm);
         const result = [sorted[0]];
         let currentTime = sorted[0].start + sorted[0].duration;
@@ -186,7 +186,7 @@ class AudioSegmentation {
         const restContextBeats = REST_CONTEXT_SEC / secondsPerBeat;
         const isRest = (note) => this._isRestNote(note);
 
-        const sorted = [...notes].sort((a, b) => a.start - b.start);
+        const sorted = notes.toSorted((a, b) => a.start - b.start);
         for (const note of sorted) {
             if (!Number.isFinite(note.start) || !Number.isFinite(note.duration) || note.duration <= 0) {
                 throw new RangeError('notes must have finite start and positive duration');
@@ -302,7 +302,7 @@ class AudioSegmentation {
             throw new RangeError('bpm must be a positive finite number');
         }
 
-        const sorted = [...notes].sort((a, b) => a.start - b.start);
+        const sorted = notes.toSorted((a, b) => a.start - b.start);
         for (const note of sorted) {
             if (!Number.isFinite(note.start) || !Number.isFinite(note.duration) || note.duration <= 0) {
                 throw new RangeError('notes must have finite start and positive duration');
@@ -723,7 +723,7 @@ class AudioSegmentation {
      */
     median(arr) {
         if (!arr || arr.length === 0) return 0;
-        const sorted = [...arr].sort((a, b) => a - b);
+        const sorted = arr.toSorted((a, b) => a - b);
         const mid = Math.floor(sorted.length / 2);
         return sorted.length % 2 !== 0 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
     }

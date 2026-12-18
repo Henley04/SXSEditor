@@ -120,9 +120,9 @@ class AudioOutputManager {
     // 它的 'exit' 事件可能在新 worker 已经 fork 之后才到达。若不过滤，旧事件
     // 会把新进程的 _worker / _workerReady 一并清掉（表现为播放状态错乱）。
     const worker = this._worker;
-    this._readyPromise = new Promise((resolve) => {
-      this._readyResolve = resolve;
-    });
+    const ready = Promise.withResolvers();
+    this._readyPromise = ready.promise;
+    this._readyResolve = ready.resolve;
 
     // The previous worker (if any) is gone; reset the idle-expectation flag
     // for this freshly forked process.

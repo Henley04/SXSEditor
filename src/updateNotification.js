@@ -24,7 +24,7 @@ function applyTranslations() {
  */
 function renderReleaseNotesLink(el, url) {
   if (!url) {
-    el.innerHTML = '';
+    el.replaceChildren();
     return;
   }
   el.innerHTML = `<a href="#" class="release-notes-link">${t('update.viewReleaseNotesLink')}</a>`;
@@ -69,7 +69,7 @@ function renderAppArea(app) {
     const errMsg = app.error === 'rate_limited'
       ? t('update.rateLimited')
       : t('update.networkError');
-    releaseNotes.innerHTML = '';
+    releaseNotes.replaceChildren();
     releaseNotes.textContent = errMsg;
     document.getElementById('appCurrentVersion').textContent = app.currentVersion || '-';
     document.getElementById('appLatestVersion').textContent = '-';
@@ -100,7 +100,7 @@ function renderModelArea(models) {
 
   if (!models) {
     area.classList.add('hidden');
-    list.innerHTML = '';
+    list.replaceChildren();
     notesWrapper.classList.add('hidden');
     return;
   }
@@ -109,7 +109,7 @@ function renderModelArea(models) {
     // Model check failed — show the error so the user knows why no updates
     // are reported (e.g. network failure, ModelScope API unreachable).
     area.classList.remove('hidden');
-    list.innerHTML = '';
+    list.replaceChildren();
     const li = document.createElement('li');
     li.className = 'model-error';
     li.textContent = t('update.modelCheckError');
@@ -120,13 +120,13 @@ function renderModelArea(models) {
 
   if (!models.anyUpdateAvailable) {
     area.classList.add('hidden');
-    list.innerHTML = '';
+    list.replaceChildren();
     notesWrapper.classList.add('hidden');
     return;
   }
 
   area.classList.remove('hidden');
-  list.innerHTML = '';
+  list.replaceChildren();
 
   const entries = [['main', models.main], ['jp', models.jp], ['sifigan', models.sifigan]];
   for (const [key, info] of entries) {

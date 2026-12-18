@@ -117,7 +117,7 @@ export async function startSynth() {
   filter.connect(ctx.destination);
 
   const sources = [];
-  const sorted = notes.slice().sort((a, b) => a.start - b.start);
+  const sorted = notes.toSorted((a, b) => a.start - b.start);
   for (const note of sorted) {
     const s = schedulePianoNote(ctx, note, beatDur, filter);
     sources.push(...s);

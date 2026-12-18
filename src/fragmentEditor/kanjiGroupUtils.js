@@ -206,7 +206,7 @@ export function mergeKanaGroupToKanji(group, notes, rightClickedNoteId, genNoteI
     if (groupNotes.length === 0) return null;
 
     // Sort by start time to find first and last
-    const sorted = [...groupNotes].sort((a, b) => a.start - b.start);
+    const sorted = groupNotes.toSorted((a, b) => a.start - b.start);
     const first = sorted[0];
     const last = sorted[sorted.length - 1];
     const totalStart = first.start;
@@ -371,7 +371,7 @@ export function isTimeRangeWithinAnyGroup(start, end, notes, kanjiGroups) {
             .map(id => getNoteById(id))
             .filter(Boolean);
         if (groupNotes.length === 0) continue;
-        const sorted = [...groupNotes].sort((a, b) => a.start - b.start);
+        const sorted = groupNotes.toSorted((a, b) => a.start - b.start);
         const groupStart = sorted[0].start;
         const groupEnd = sorted[sorted.length - 1].start + sorted[sorted.length - 1].duration;
         // If the new note's time range overlaps with the group's span, block it

@@ -246,8 +246,7 @@ export function computeProjectSignature({ fragments, singers, bpm, autoShift = f
   const list = (fragments || [])
     .filter((f) => f && f.notes && f.notes.length > 0)
     .filter((f) => singerMap.get(f.singerId)?.type !== 'accompaniment')
-    .slice()
-    .sort((a, b) => (a.startTime - b.startTime) || String(a.id).localeCompare(String(b.id)));
+    .toSorted((a, b) => (a.startTime - b.startTime) || String(a.id).localeCompare(String(b.id)));
 
   const parts = [String(bpm), optionsKey(autoShift, inferenceOpts)];
   for (const f of list) {

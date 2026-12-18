@@ -270,7 +270,7 @@ function _medianStepCents(f0, index) {
   }
   if (prev.length < JUMP_CONFIRM_MIN_FRAMES || next.length < JUMP_CONFIRM_MIN_FRAMES) return null;
   const med = (arr) => {
-    const sorted = [...arr].sort((a, b) => a - b);
+    const sorted = arr.toSorted((a, b) => a - b);
     const mid = sorted.length >> 1;
     return sorted.length % 2 ? sorted[mid] : 0.5 * (sorted[mid - 1] + sorted[mid]);
   };

@@ -16,8 +16,9 @@ const _playLocks = new WeakMap();
 
 function _withPlayLock(manager, task) {
   const prev = _playLocks.get(manager) || Promise.resolve();
-  let release;
-  const next = new Promise((r) => { release = r; });
+  const deferred = Promise.withResolvers();
+  const release = deferred.resolve;
+  const next = deferred.promise;
   _playLocks.set(manager, next);
   return prev.then(task).finally(release);
 }

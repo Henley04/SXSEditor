@@ -196,7 +196,7 @@ function _libLabel(libraryPath) {
  * @returns {Promise<{name:string, libraryPath:string}|null>}
  */
 async function _pickLoadableCandidate(name, candidates) {
-    const ordered = [...candidates].sort(
+    const ordered = candidates.toSorted(
         (a, b) => _compareMsixVersion(_msixVersionOf(b.libraryPath), _msixVersionOf(a.libraryPath)),
     );
     const skipped = [];
@@ -275,7 +275,7 @@ async function _resolveReadyEpLibraries() {
     for (const [name, group] of byName) {
         // 按 MSIX 版本降序整理候选：既让 2.x 排在 1.8 前面（省掉一次必然
         // 失败的 canLoad），也保证 _pickLoadableCandidate 的短路取到最高版本。
-        const sortedGroup = [...group].sort((a, b) => {
+        const sortedGroup = group.toSorted((a, b) => {
             const pa = a.inst ? (a.inst.libraryPath || '') : (a.libraryPathHint || '');
             const pb = b.inst ? (b.inst.libraryPath || '') : (b.libraryPathHint || '');
             return _compareMsixVersion(_msixVersionOf(pb), _msixVersionOf(pa));

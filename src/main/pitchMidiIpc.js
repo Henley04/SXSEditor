@@ -272,8 +272,10 @@ async function ensurePitchWorker() {
   if (Date.now() - _pitchWorkerFailedAt < PITCH_WORKER_RETRY_COOLDOWN_MS) {
     throw new Error('pitchWorker recently failed, in cooldown');
   }
-  let resolve, reject;
-  const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+  const deferred = Promise.withResolvers();
+  const promise = deferred.promise;
+  const resolve = deferred.resolve;
+  const reject = deferred.reject;
   pitchWorkerInitPromise = { promise, resolve, reject };
   try {
     pitchWorker = createPitchWorker();

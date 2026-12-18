@@ -879,7 +879,7 @@ function _startInlineLyric(fragment, note) {
   pr.inlineBeforeFp = notesFingerprint(pr.inlineBefore);
 
   input.addEventListener('keydown', (ev) => {
-    if (ev.key === 'Enter') {
+    if (ev.key === 'Enter' && !ev.isComposing) {
       ev.preventDefault();
       _finishInlineLyric(false);
     } else if (ev.key === 'Escape') {
@@ -939,7 +939,7 @@ function _finishInlineLyric(cancel) {
     applyLyricValue(note, value);
   } else {
     // 与编辑器一致：多出来的 token 依次分给后面的音符（按起点排序，稳定）
-    const ordered = [...fragment.notes].sort((a, b) => (a.start - b.start) || (b.duration - a.duration));
+    const ordered = fragment.notes.toSorted((a, b) => (a.start - b.start) || (b.duration - a.duration));
     const startIndex = ordered.findIndex((item) => item.id === noteId);
     for (let i = 0; i < tokens.length; i++) {
       const target = ordered[startIndex + i];
@@ -953,7 +953,7 @@ function _finishInlineLyric(cancel) {
 /** Tab：从当前音符出发，找下一个更长起点（或数组顺序后一位）的音符继续填词。 */
 function _focusNextNoteForLyric(fragment, fromNoteId = null) {
   if (!fragment) return;
-  const ordered = [...(fragment.notes || [])].sort((a, b) => (a.start - b.start) || (b.duration - a.duration));
+  const ordered = (fragment.notes || []).toSorted((a, b) => (a.start - b.start) || (b.duration - a.duration));
   if (ordered.length === 0) return;
   let index = fromNoteId == null ? -1 : ordered.findIndex((note) => note.id === fromNoteId);
   if (fromNoteId == null && pr.selected.size > 0) {

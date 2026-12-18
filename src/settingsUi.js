@@ -64,7 +64,7 @@ function beginBadgeEdit(badge, range) {
   };
 
   input.addEventListener('keydown', (event) => {
-    if (event.key === 'Enter') {
+    if (event.key === 'Enter' && !event.isComposing) {
       event.preventDefault();
       finish(true);
     } else if (event.key === 'Escape') {

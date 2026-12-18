@@ -730,7 +730,7 @@ function drawTrimTimeAxis() {
     return;
   }
 
-  axisEl.innerHTML = '';
+  axisEl.replaceChildren();
 
   // 计算合适的刻度间隔
   let interval = 5;

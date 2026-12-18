@@ -71,7 +71,7 @@ export function midiTimeSignatureBytes(timeSignature) {
  * @returns {number[]}
  */
 export function encodeMidiTrack(events) {
-  const sorted = events.slice().sort((a, b) => a.tick - b.tick || a.order - b.order);
+  const sorted = events.toSorted((a, b) => a.tick - b.tick || a.order - b.order);
   const bytes = [];
   let previousTick = 0;
   for (const event of sorted) {

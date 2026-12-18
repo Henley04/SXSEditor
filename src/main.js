@@ -391,8 +391,9 @@ app.whenReady().then(() => {
   // 不会把 onnxruntime 之类的重依赖拖进启动关键路径。
   require('./main/envCheckIpc').registerEnvCheckIpc();
 
-  let resolveHeavyIpcReady;
-  const heavyIpcReady = new Promise(resolve => { resolveHeavyIpcReady = resolve; });
+  const heavyIpcReadyDeferred = Promise.withResolvers();
+  const resolveHeavyIpcReady = heavyIpcReadyDeferred.resolve;
+  const heavyIpcReady = heavyIpcReadyDeferred.promise;
   ipcMain.handle(IPC_CHANNELS.APP_WAIT_FOR_HEAVY_IPC, () => heavyIpcReady);
 
   // ========================================================================

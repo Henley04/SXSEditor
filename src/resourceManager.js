@@ -163,6 +163,11 @@ function renderModelGroups(groups) {
         // Header
         const header = document.createElement('div');
         header.className = 'model-group-header';
+        // 不设 role="button"：header 内含两个真实 button，避免嵌套交互控件。
+        // 用 tabindex + aria-expanded/controls 提供键盘可达与展开状态语义。
+        header.setAttribute('tabindex', '0');
+        header.setAttribute('aria-expanded', 'false');
+        header.setAttribute('aria-controls', `model-group-body-${group.id}`);
 
         const arrow = document.createElement('span');
         arrow.className = 'group-arrow';
@@ -228,6 +233,7 @@ function renderModelGroups(groups) {
         // Body
         const body = document.createElement('div');
         body.className = 'model-group-body';
+        body.id = `model-group-body-${group.id}`;
 
         const modelList = document.createElement('div');
         modelList.className = 'model-list';
@@ -317,28 +323,20 @@ function renderModelGroups(groups) {
         body.appendChild(modelList);
 
         // Toggle expand/collapse
-        // #10: 使用动态max-height
-        header.addEventListener('click', () => {
-            const isExpanded = body.classList.contains('expanded');
-            if (isExpanded) {
-                body.style.maxHeight = body.scrollHeight + 'px';
-                // 强制重排后设置为0以触发过渡
-                body.offsetHeight;  
-                body.style.maxHeight = '0px';
-                body.classList.remove('expanded');
-                arrow.classList.remove('expanded');
-            } else {
-                body.classList.add('expanded');
-                arrow.classList.add('expanded');
-                body.style.maxHeight = body.scrollHeight + 'px';
-                // 过渡完成后移除固定高度，允许内容动态变化
-                const onEnd = () => {
-                    if (body.classList.contains('expanded')) {
-                        body.style.maxHeight = 'none';
-                    }
-                    body.removeEventListener('transitionend', onEnd);
-                };
-                body.addEventListener('transitionend', onEnd);
+        // 折叠动画交给 CSS：interpolate-size 让 block-size 过渡到 auto，
+        // 只需切换 class；无需测量 scrollHeight / 强制重排 / transitionend 清理。
+        const toggleGroup = () => {
+            const expanded = body.classList.toggle('expanded');
+            arrow.classList.toggle('expanded', expanded);
+            header.setAttribute('aria-expanded', String(expanded));
+        };
+        header.addEventListener('click', toggleGroup);
+        header.addEventListener('keydown', (e) => {
+            // 仅当焦点在 header 本身时响应；内部按钮有自己的键盘激活，避免重复 toggle
+            if (e.target !== header) return;
+            if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                toggleGroup();
             }
         });
 

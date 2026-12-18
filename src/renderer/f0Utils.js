@@ -131,7 +131,7 @@ export function f0DataToPitchCurveAnchorPoints(f0Data, bpm, options = {}) {
   // ---- 3) 分桶：按秒定宽 → 换算成拍；键 = 桶序号 + 音符序号（换音不跨桶平均）
   const bucketBeat = Math.max(1e-6, (bucketSec * bpm) / 60);
   const sortedNotes = notes && notes.length
-    ? notes.slice().sort((a, b) => a.start - b.start)
+    ? notes.toSorted((a, b) => a.start - b.start)
     : null;
   const buckets = new Map();
   const reference = [];   // 逐帧参考（拍/半音），求值域拟合的误差基准
@@ -180,7 +180,7 @@ export function f0DataToPitchCurveAnchorPoints(f0Data, bpm, options = {}) {
 /** 中位数（空数组返回 NaN）。 */
 function _median(arr) {
   if (!arr || arr.length === 0) return NaN;
-  const s = arr.slice().sort((a, b) => a - b);
+  const s = arr.toSorted((a, b) => a - b);
   const m = s.length >> 1;
   return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
 }
@@ -226,7 +226,7 @@ export function f0DataToSlipSegments(f0Data, bpm, notes, options = {}) {
   }
   const toleranceCents = Number.isFinite(options.toleranceCents) ? options.toleranceCents : 6;
   const threshold = Number.isFinite(options.slipThresholdCents) ? options.slipThresholdCents : toleranceCents;
-  const sortedNotes = notes.slice().sort((a, b) => a.start - b.start);
+  const sortedNotes = notes.toSorted((a, b) => a.start - b.start);
   // 求值域比对：锚点 strength<100 时曲线不经过锚点坐标，必须用真源有效值
   const eff = buildEffectiveValues(anchors, 'pitch');
 

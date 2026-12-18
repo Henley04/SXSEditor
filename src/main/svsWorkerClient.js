@@ -123,8 +123,10 @@ class SvsWorkerClient {
     if (this.worker && this.readyPromise) { await this.readyPromise; return; }
     const script = findWorkerScript();
     if (!script) throw new Error('svsWorker.js not found');
-    let readyResolve, readyReject;
-    this.readyPromise = new Promise((resolve, reject) => { readyResolve = resolve; readyReject = reject; });
+    const ready = Promise.withResolvers();
+    const readyResolve = ready.resolve;
+    const readyReject = ready.reject;
+    this.readyPromise = ready.promise;
     // 崩溃安全日志路径：worker 同步直写此文件，主进程在异常退出时把尾巴贴进主日志。
     const workerLogPath = prepareWorkerLogPath(this.workerData && this.workerData.userDataDir);
     this.workerLogPath = workerLogPath;

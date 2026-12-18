@@ -179,7 +179,7 @@ function validatePermissions(raw) {
 function permissionsHash(perms) {
   const sorted = {};
   for (const key of Object.keys(perms || {}).sort()) {
-    sorted[key] = [...(perms[key] || [])].sort();
+    sorted[key] = (perms[key] || []).toSorted();
   }
   return JSON.stringify(sorted);
 }

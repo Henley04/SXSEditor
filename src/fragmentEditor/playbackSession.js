@@ -252,7 +252,7 @@ function scheduleFades(gainNode, ctx, fades, startOffset, originCtxTime) {
   if (!fades || fades.length === 0) return;
   const now = Number.isFinite(originCtxTime) ? originCtxTime : ctx.currentTime;
   gainNode.gain.setValueAtTime(1, now);
-  const sorted = [...fades].sort((a, b) => a.atSec - b.atSec);
+  const sorted = fades.toSorted((a, b) => a.atSec - b.atSec);
   for (const f of sorted) {
     if (f.rampEndSec <= startOffset) continue;
     const atSec = Math.max(f.atSec, startOffset);
@@ -1117,7 +1117,7 @@ class Session {
     const now = ctx.currentTime;
     const volumeEnv = envelopes.volume;
     if (volumeEnv && volumeEnv.keyframes && volumeEnv.keyframes.length > 0) {
-      const kfs = [...volumeEnv.keyframes].sort((a, b) => a.time - b.time);
+      const kfs = volumeEnv.keyframes.toSorted((a, b) => a.time - b.time);
       envGain.gain.setValueAtTime(interpolateEnv(kfs, startOffset), now);
       for (const kf of kfs) {
         const timeSec = (kf.time / bpm) * 60;
@@ -1132,7 +1132,7 @@ class Session {
     if (fades.length > 0) scheduleFades(fadeGain, ctx, fades, startOffset, now);
     const panEnv = envelopes.pan;
     if (panEnv && panEnv.keyframes && panEnv.keyframes.length > 0) {
-      const kfs = [...panEnv.keyframes].sort((a, b) => a.time - b.time);
+      const kfs = panEnv.keyframes.toSorted((a, b) => a.time - b.time);
       panNode.pan.setValueAtTime(interpolateEnv(kfs, startOffset), now);
       for (const kf of kfs) {
         const timeSec = (kf.time / bpm) * 60;

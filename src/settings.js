@@ -1141,7 +1141,7 @@ function _formatBytesShort(bytes) {
 function updateModelStatusDisplay(modelStatus) {
     const el = document.getElementById('modelStatusList');
     if (!el || !modelStatus) return;
-    el.innerHTML = '';
+    el.replaceChildren();
     for (const [prec, status] of Object.entries(modelStatus)) {
         const item = document.createElement('div');
         item.className = 'model-status-item';
@@ -1483,7 +1483,7 @@ async function loadDevices() {
             gpuStatusValue.classList.remove('status-available', 'status-checking');
         }
 
-        inferenceDeviceSelect.innerHTML = '';
+        inferenceDeviceSelect.replaceChildren();
         const addOption = (parent, value, label, deviceType = '', disabled = false) => {
             const option = document.createElement('option');
             option.value = value;
@@ -1675,7 +1675,7 @@ function updateCurrentHardwareDisplay(hardwareInfo, devices, currentSetting) {
 
 function buildModelDeviceMapping() {
     if (!modelDeviceMappingDiv) return;
-    modelDeviceMappingDiv.innerHTML = '';
+    modelDeviceMappingDiv.replaceChildren();
 
     const currentSetting = window._currentSetting || {};
     const existingMapping = currentSetting.modelDeviceMapping || {};
@@ -2613,7 +2613,7 @@ function populateThemeSelect() {
             hasUser = true;
         }
     }
-    themeSelect.innerHTML = '';
+    themeSelect.replaceChildren();
     if (hasBuiltin) themeSelect.appendChild(builtinGroup);
     if (hasUser) themeSelect.appendChild(userGroup);
 
@@ -2888,7 +2888,7 @@ function applyTokenChange(tokenName, value) {
 
 function renderEditorBody() {
     if (!themeEditorBody) return;
-    themeEditorBody.innerHTML = '';
+    themeEditorBody.replaceChildren();
     const tokens = themeManager.currentTokens()?.tokens || {};
 
     // Group tokens by layer
@@ -2913,12 +2913,7 @@ function renderEditorBody() {
         section.appendChild(h);
 
         // Group by sub-group (e.g. color-blue, color-gray, ...)
-        const groups = {};
-        for (const item of byLayer[layerKey]) {
-            const g = item.meta.group || 'other';
-            if (!groups[g]) groups[g] = [];
-            groups[g].push(item);
-        }
+        const groups = Object.groupBy(byLayer[layerKey], (item) => item.meta.group || 'other');
         for (const [groupName, items] of Object.entries(groups)) {
             const groupEl = document.createElement('div');
             groupEl.className = 'theme-editor-group';

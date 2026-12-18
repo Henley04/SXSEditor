@@ -296,13 +296,18 @@ body {
 }
 
 .model-group-body {
-    max-height: 0;
+    /* interpolate-size 让 block-size 可原生过渡到 intrinsic 关键字（auto），
+       取代旧的 max-height 估算：无需 JS 测量 scrollHeight，动画到真实内容高度。
+       Chromium 129+ 原生支持（本项目 Electron 45 = Chromium 156）；
+       不支持的引擎会瞬间跳变，功能正常（graceful degradation）。 */
+    interpolate-size: allow-keywords;
+    block-size: 0;
     overflow: hidden;
-    transition: max-height var(--motion-slow) ease;
+    transition: block-size var(--motion-slow) ease;
 }
 
 .model-group-body.expanded {
-    /* max-height 由 JS 动态设置 */
+    block-size: auto;
 }
 
 .model-list {

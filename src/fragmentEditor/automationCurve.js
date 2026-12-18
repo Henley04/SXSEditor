@@ -55,7 +55,7 @@ export function easeSegment(t, smoothness) {
 /** 按 time 升序返回新数组（不修改入参）。 */
 export function sortAnchors(anchors) {
   if (!Array.isArray(anchors) || anchors.length === 0) return [];
-  return [...anchors].sort((a, b) => a.time - b.time);
+  return anchors.toSorted((a, b) => a.time - b.time);
 }
 
 /**
