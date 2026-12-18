@@ -9,7 +9,7 @@ const fs = require('node:fs');
 // 改由 ortRuntime.getOrt() 在真正加载 ORT 之后调用，见 src/inference/ortRuntime.js。
 const { getOrt } = require('../ortRuntime.js');
 
-const { SAMPLE_RATE, HOP_SIZE, MEL_DIM, EMBED_DIM: _EMBED_DIM, COND_DIM, ONNX_MODEL_FILES, SIFIGAN_STATS_FILE, CFG_STRENGTH, CFG_RESCALE, DEFAULT_DIFF_STEPS, SEGMENT_OVERLAP_SEC, MAX_SAFE_FRAMES, NPU_STATIC_SEQ_LEN, DIFF_STEP_MAX_SEQ_LEN } = require('./constants');
+const { SAMPLE_RATE, HOP_SIZE, MEL_DIM, EMBED_DIM: _EMBED_DIM, COND_DIM, ONNX_MODEL_FILES, SIFIGAN_STATS_FILE, CFG_STRENGTH, CFG_RESCALE, DEFAULT_DIFF_STEPS, MAX_SAFE_FRAMES, NPU_STATIC_SEQ_LEN, DIFF_STEP_MAX_SEQ_LEN, CHUNK_CONTEXT_MIN_FRAMES, CHUNK_CONTEXT_MAX_FRAMES, CHUNK_CACHE_BLOCK_FRAMES } = require('./constants');
 const { getMainWindowWebContents, classifyDevice: _classifyDevice, enumerateDMLDevices, detectBestGPU, createSessionWithValidation, WebNNSessionProxy, DUMMY_TEST_INPUTS_FP32, DUMMY_TEST_INPUTS_FP16 } = require('./modelLoader');
 const sessionValidationCache = require('./sessionValidationCache');
 const { buildSessionOptions } = require('../shared/ortOptions');
@@ -20,11 +20,11 @@ const { Diffusion } = require('./diffusion');
 const { planStaticWindows } = require('./staticShapePlan.js');
 const { formatXtStats } = require('./diffusionStats.js');
 const { DEFAULT_SOLVER } = require('./samplers');
-const { wsolaCrossfadeMel } = require('./wsola');
-const { Postprocessing, parseWavBuffer: _parseWavBuffer, isVramOOMError } = require('./postprocessing');
+const { hannCrossfadeMel } = require('./wsola');
+const { Postprocessing, parseWavBuffer: _parseWavBuffer, isVramOOMError, applyFinalOutputGain } = require('./postprocessing');
 const { normalizeMelPostprocessOptions, applyMelPostprocess, applyMelPostprocessWindow, computeMelFrameOffset } = require('./melPostprocess');
 const { AudioSegmentation } = require('./audioSegmentation');
-const { createFloatTensor: _createFloatTensor, outputToFloat32: _outputToFloat32, normalizePeakTo, gpuDrainAdaptive, gpuDrainLong, markGpuOom, throwIfCancelled, cancelledError: _cancelledError } = require('./utils');
+const { createFloatTensor: _createFloatTensor, outputToFloat32: _outputToFloat32, gpuDrainAdaptive, gpuDrainLong, markGpuOom, throwIfCancelled, cancelledError: _cancelledError } = require('./utils');
 const { requestModelLoad, requestSynthesis } = require('./webnnIpc');
 const { getEffectiveVocoderChunkFrames } = require('../../main/gpuInfo');
 // pipeline hook 执行器。module 级注入，没注入时原样返回 —— 单测与 CLI 走这条。
@@ -236,6 +236,22 @@ class OnnxSVSPipeline {
         this._diffusion = new Diffusion();
         this._postprocessing = new Postprocessing();
         this._audioSegmentation = new AudioSegmentation();
+        this._audioSegmentation.japaneseVocalization = this._japaneseVocalization;
+    }
+
+    /**
+     * 更新日语发声模式（en-phonemes / hybrid / jp-lora）并清空所有合成缓存。
+     * 主进程 settingsIpc 在切换该设置时调用；worker client 通过同名 IPC 命令
+     * 转发到 worker 内的 pipeline，避免 worker 环境缺少 _textProcessing 时代
+     * 设置不生效。
+     */
+    setJapaneseVocalization(value) {
+        const mode = (value === 'jp-lora' || value === 'hybrid') ? value : 'en-phonemes';
+        if (this._textProcessing) this._textProcessing.japaneseVocalization = mode;
+        this._japaneseVocalization = mode;
+        if (this._audioSegmentation) this._audioSegmentation.japaneseVocalization = mode;
+        this.clearSynthCache();
+        return { success: true, japaneseVocalization: mode };
     }
 
     /**
@@ -655,7 +671,7 @@ class OnnxSVSPipeline {
     _extractRefNotePitchesAsync(wavBuffer) { return this._postprocessing.extractRefNotePitchesAsync(wavBuffer); }
 
     // Delegate audio segmentation methods
-    _fillNoteGaps(notes) { return this._audioSegmentation.fillNoteGaps(notes); }
+    _fillNoteGaps(notes, bpm) { return this._audioSegmentation.fillNoteGaps(notes, bpm); }
     _buildVocalSegments(notes, bpm) { return this._audioSegmentation.buildVocalSegments(notes, bpm); }
     _splitLongRestRegions(notes, bpm) { return this._audioSegmentation.splitLongRestRegions(notes, bpm); }
     _hashArray(arr) { return this._audioSegmentation.hashArray(arr); }
@@ -742,44 +758,71 @@ class OnnxSVSPipeline {
     /**
      * Diffusion can produce non-zero rest mel even with pitch/F0=0. Vocos then
      * turns that mel into hiss or breath-like noise. Enforce score silence on
-     * the final waveform, after vocoder normalization, with short edge fades.
+     * the final waveform.
+     *
+     * 契约（2026-12-16 对齐官方与安全边界）：
+     *  - **只清零显式休止音符**（`AudioSegmentation.isRestNote`，含 `<SP>`、空
+     *    歌词、pitch<=0、noteType=1 以及 fillNoteGaps 按官方 0.2 s 阈值生成的
+     *    `<SP>`）；非休止音符区间（含跨 chunk 的连贯发音与微小间隙）**绝不修改**，
+     *    也不施加任何淡入淡出 —— 静音后处理绝不能削到模型唱出的字头/字尾。
+     *  - 连显式休止区间也要减去所有非休止音符的帧区间后再清零：即使音符重叠
+     *    或边界取整导致休止与演唱区间相交，演唱区间也保持模型原输出。
+     *  - 没有任何显式休止音符时直接原样返回（零改动）。
+     *  - 边界仍量化到预处理 mel 帧网格：`round(拍差 * framesPerBeat) * HOP_SIZE`，
+     *    与 notesToSequences 的 `round(durSum * fps)` 帧位一致。
      */
     _silenceNonVocalRegions(audio, notes, bpm, bufferStartBeat = 0) {
         if (!audio || audio.length === 0 || !notes || notes.length === 0) return audio;
-        const secondsPerBeat = 60 / bpm;
-        const mergeGapSamples = Math.round(0.04 * SAMPLE_RATE);
-        const fadeSamples = Math.max(1, Math.round(0.015 * SAMPLE_RATE));
-        const intervals = [];
+        if (!(Number.isFinite(bpm) && bpm > 0)) return audio;
+        const framesPerBeat = (60 / bpm) * (SAMPLE_RATE / HOP_SIZE);
+
+        const vocalRanges = [];
+        const restRanges = [];
         for (const note of notes) {
-            // 统一使用与 region 切分（AudioSegmentation._isRestNote）相同的休止
-            // 判据 —— 旧内联判据把"空歌词的非延音音符"当非休止保留，而 region
-            // 切分阶段把它当休止排除：两侧结论相反会导致切分与静音阶段行为
-            // 不一致（切段排除了它、静音阶段又保留它，或反过来）。
-            if (this._isRestNote(note)) continue;
-            const rawStart = Math.round((note.start - bufferStartBeat) * secondsPerBeat * SAMPLE_RATE);
-            const rawEnd = Math.round((note.start + note.duration - bufferStartBeat) * secondsPerBeat * SAMPLE_RATE);
+            if (!note) continue;
+            const startBeat = Number(note.start);
+            const endBeat = startBeat + Number(note.duration);
+            if (!Number.isFinite(startBeat) || !Number.isFinite(endBeat) || !(endBeat > startBeat)) continue;
+            const rawStart = Math.round((startBeat - bufferStartBeat) * framesPerBeat) * HOP_SIZE;
+            const rawEnd = Math.round((endBeat - bufferStartBeat) * framesPerBeat) * HOP_SIZE;
             const start = Math.max(0, rawStart);
             const end = Math.min(audio.length, rawEnd);
             if (end <= start) continue;
-            const prev = intervals[intervals.length - 1];
-            if (prev && start - prev.end <= mergeGapSamples) {
-                prev.end = Math.max(prev.end, end);
-                prev.fadeOut = prev.fadeOut || rawEnd < audio.length;
-            } else {
-                intervals.push({ start, end, fadeIn: rawStart > 0, fadeOut: rawEnd < audio.length });
-            }
+            if (this._isRestNote(note)) restRanges.push([start, end]);
+            else vocalRanges.push([start, end]);
         }
-        let cursor = 0;
-        for (const interval of intervals) {
-            audio.fill(0, cursor, interval.start);
-            const fade = Math.min(fadeSamples, Math.floor((interval.end - interval.start) / 2));
-            for (let i = 0; i < fade; i++) {
-                if (interval.fadeIn) audio[interval.start + i] *= (i + 1) / fade;
-                if (interval.fadeOut) audio[interval.end - fade + i] *= (fade - i) / fade;
+        if (restRanges.length === 0) return audio;
+
+        const mergeRanges = (ranges) => {
+            if (ranges.length === 0) return [];
+            ranges.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+            const out = [ranges[0].slice()];
+            for (let i = 1; i < ranges.length; i++) {
+                const prev = out[out.length - 1];
+                if (ranges[i][0] <= prev[1]) {
+                    if (ranges[i][1] > prev[1]) prev[1] = ranges[i][1];
+                } else {
+                    out.push(ranges[i].slice());
+                }
             }
-            cursor = interval.end;
+            return out;
+        };
+        const rests = mergeRanges(restRanges);
+        const vocals = mergeRanges(vocalRanges);
+
+        // 只清零休止区间；任何被非休止音符覆盖的采样点一律跳过，确保模型输出
+        // 在演唱区间逐样本保持原样。
+        for (const [restStart, restEnd] of rests) {
+            let cursor = restStart;
+            for (const [vStart, vEnd] of vocals) {
+                if (vEnd <= cursor) continue;
+                if (vStart >= restEnd) break;
+                if (vStart > cursor) audio.fill(0, cursor, Math.min(vStart, restEnd));
+                if (vEnd > cursor) cursor = vEnd;
+                if (cursor >= restEnd) break;
+            }
+            if (cursor < restEnd) audio.fill(0, cursor, restEnd);
         }
-        audio.fill(0, cursor);
         return audio;
     }
 
@@ -1115,16 +1158,165 @@ class OnnxSVSPipeline {
         }
     }
 
-    _chunkCacheGet(key) {
-        if (!this._chunkCacheMap || !this._chunkCacheMap.has(key)) return null;
-        const entry = this._chunkCacheMap.get(key);
-        this._chunkCacheMap.delete(key);
-        this._chunkCacheMap.set(key, entry);
-        return entry;
+    /**
+     * 逐块 cond 前缀哈希（全局 50 帧网格）。
+     *
+     * 分块缓存的内容寻址基础：条目与请求各自持有同一 region 的一份数组，比较覆盖
+     * 区间内的块值即可判定"这块窗口的条件完全相同"。因为用的是**前缀**哈希
+     * （第 k 块的哈希包含 0..k 全部帧），编辑中间某个音符只会让**它之后**的块失效，
+     * 之前的块继续命中 —— 这正是扩散的因果结构。
+     *
+     * 量化到 1/4096：cond 是 O(1) 量级的 embedding，低于该量级的差异对结果无意义，
+     * 量化后可避免 float32 噪声导致的假性失效。
+     */
+    _computeCondBlocks(cond, ptFrameCount, totalFrames) {
+        const block = CHUNK_CACHE_BLOCK_FRAMES;
+        const n = Math.max(1, Math.ceil(totalFrames / block));
+        // 双通道 64 位：lane A 用 FNV-1a，lane B 用 murmur 混合常数。
+        // 单一 32 位哈希在长会话里条目多、region 共享 sig 时碰撞概率不可忽略，
+        // 而缓存误命中表现为"换了输入却听到旧结果"，比 miss 严重得多。
+        const out = new Int32Array(n * 2);
+        let ha = 0x811c9dc5 | 0;
+        let hb = 0x9e3779b9 | 0;
+        for (let f = 0; f < totalFrames; f++) {
+            const base = (ptFrameCount + f) * COND_DIM;
+            const stop = base + COND_DIM;
+            for (let i = base; i < stop; i++) {
+                // 量化到 1/4096：cond 是 O(1) 量级的 embedding，更低量级的差异
+                // 对结果无意义（float32 噪声级），量化用于吸收输出抖动。
+                // 因此本键是**近似内容签名**，不保证 bit-exact identity。
+                const q = (cond[i] * 4096) | 0;
+                ha = Math.imul(ha ^ q, 0x01000193);
+                hb = Math.imul(hb ^ q, 0x85ebca6b) ^ (hb >>> 13);
+            }
+            if ((f + 1) % block === 0) {
+                const k = ((f + 1) / block) - 1;
+                out[k] = ha;
+                out[n + k] = hb;
+            }
+        }
+        const lastIdx = n - 1;
+        if (totalFrames % block !== 0 || lastIdx >= 0) {
+            out[lastIdx] = ha;
+            out[n + lastIdx] = hb;
+        }
+        return out;
     }
 
-    _chunkCachePut(key, entry) {
-        if (!entry || !entry.audio || !entry.mel) return;
+    /** 比较 [startFrame, endFrame) 覆盖的块哈希是否全等。 */
+    _condBlocksEqual(a, b, startFrame, endFrame) {
+        if (!a || !b || a.length !== b.length || a.length < 2) return false;
+        const block = CHUNK_CACHE_BLOCK_FRAMES;
+        const half = a.length >> 1;
+        const from = Math.floor(startFrame / block);
+        const to = Math.ceil(endFrame / block) - 1;
+        // 保守 miss（不会 false hit）：整块比较，块外变化也可能导致 miss。
+        if (to < from || from < 0 || to >= half) return false;
+        for (let k = from; k <= to; k++) {
+            if (a[k] !== b[k] || a[half + k] !== b[half + k]) return false;
+        }
+        return true;
+    }
+
+    /**
+     * 构造一个分块缓存查询。
+     *
+     * sig = 与位置无关的推理身份（选项 + 步数 + CFG + 采样器 + 精度 + 声码器）。
+     * 位置相关内容（音符/音高/F0/参考段）全部体现在 condBlocks 里，因此键不再
+     * 需要整分片的 notes 哈希，也不需要 chunkIdx。
+     */
+    _makeChunkCacheQuery(p, spec, totalSteps, cfgStrength, cfgRescale) {
+        // p.optionPart 已覆盖与位置无关的全部推理身份：参考音频哈希（refHash）、
+        // prompt cond 签名（singerData/midiNotes/f0Data）、音高/F0 曲线、singerId、
+        // 步数/CFG/rescale、autoShift/pitchShift、语言、精度（_pm）、后端（_be）、
+        // 以及分块几何（_dc/_chunkFrames/_overlap → 跨档必然不同 sig）。
+        // 权重文件更换走 clearSynthCache()（换语言/换 vocoder/换 EP 时都会调用），
+        // 因此这里不再单独哈希 checkpoint。
+        // _cacheKeyStateSuffix() 补上 seed 与 Q-Drift：二者改变输出但不在 optionPart 里。
+        const sig = [
+            'stream-v6', p.optionPart, this._cacheKeyStateSuffix(),
+            totalSteps, cfgStrength, cfgRescale,
+            this._currentSamplerName || '',
+            JSON.stringify(this._currentCfgScheduleOpts || {}),
+            JSON.stringify(this._currentDynamicThresholdOpts || {}),
+            this.modelPrecision || '', this.vocoderType || '',
+        ].join('|');
+        return {
+            sig,
+            tier: p.chunkTier || 0,
+            contextStart: spec.chunkStart,
+            commitStart: spec.commitStart,
+            chunkEnd: spec.chunkEnd,
+            blockHashes: p.condBlocks,
+        };
+    }
+
+    /**
+     * 范围覆盖查找：返回第一条能完整覆盖请求窗口、且内容/档位都合格的条目。
+     *
+     * 覆盖判定三件事：
+     *   1. tier ≥ 请求档位（小块产物不能冒充大块产物；联合推理产物可以供小块切片）；
+     *   2. mel 窗口 [xtStart, xtEnd) ⊇ 请求的 [contextStart, chunkEnd)；
+     *   3. 覆盖区间内逐块 cond 前缀哈希相同（= 同一批音符/音高/F0）。
+     * 多条命中时取**覆盖面最小**的那条，避免把整段条目反复切开导致 LRU 抖动。
+     */
+    _chunkCacheFind(query) {
+        const map = this._chunkCacheMap;
+        if (!map || map.size === 0 || !query || !query.sig) return null;
+        let bestKey = null;
+        let best = null;
+        for (const [key, entry] of map) {
+            if (!entry || entry.sig !== query.sig) continue;
+            // 几何（chunkFrames）本身已在 optionPart → sig 里，跨档必然不同 sig，
+            // 所以这里用严格相等：把它写成 >= 会在将来有人把几何移出键时
+            // 静默允许"小块产物冒充大块"，而那种误命中很难在听感上发现。
+            if ((entry.tier || 0) !== (query.tier || 0)) continue;
+            if (entry.xtStart > query.contextStart || entry.xtEnd < query.chunkEnd) continue;
+            if (!this._condBlocksEqual(entry.blockHashes, query.blockHashes, query.contextStart, query.chunkEnd)) continue;
+            const span = entry.xtEnd - entry.xtStart;
+            if (!best || span < (best.xtEnd - best.xtStart)) {
+                best = entry;
+                bestKey = key;
+            }
+        }
+        if (!best) return null;
+        // LRU touch
+        map.delete(bestKey);
+        map.set(bestKey, best);
+        return best;
+    }
+
+    /**
+     * 就地更新一个缓存条目（音频重生成 / mpKey 变化）。
+     *
+     * 直接改 `entry.audio` + `entry.size` 会让 `_chunkCacheBytes` 漂移：总量虚高会
+     * 触发过早淘汰、虚低则永不淘汰。统一走这里，顺带补上 blockHashes 的字节数，
+     * 并在变大后重新执行淘汰。
+     */
+    _updateChunkCacheEntry(entry, patch) {
+        if (!entry) return;
+        const map = this._chunkCacheMap;
+        const oldSize = entry.size || 0;
+        Object.assign(entry, patch);
+        entry.size = entry.audio.byteLength + entry.mel.byteLength
+            + (entry.blockHashes ? entry.blockHashes.byteLength : 0);
+        this._chunkCacheBytes += entry.size - oldSize;
+        if (!map) return;
+        while (map.size > this._chunkCacheMaxEntries ||
+               (this._chunkCacheBytes > this._chunkCacheMaxBytes && map.size > 1)) {
+            const oldestKey = map.keys().next().value;
+            if (map.get(oldestKey) === entry) break; // 不淘汰刚更新的条目
+            this._chunkCacheBytes -= map.get(oldestKey).size;
+            map.delete(oldestKey);
+        }
+    }
+
+    _chunkCacheId(entry) {
+        return [entry.sig, entry.tier, entry.xtStart, entry.xtEnd, entry.melStart, entry.melEnd].join('|');
+    }
+
+    _chunkCachePut(entry) {
+        if (!entry || !entry.audio || !entry.mel || !entry.sig) return;
         // 绝不缓存含 NaN/Inf 的结果：一次失败的 GPU 推理（如 TRT-RTX 引擎产出非法值）
         // 会把损坏的 mel/audio 写进缓存，之后每次重放都直接命中这份数据 ——
         // diffusion 甚至不会再跑，表现为"换个设备也还是坏音频"。
@@ -1134,6 +1326,7 @@ class OnnxSVSPipeline {
         }
         if (!this._chunkCacheMap) this._chunkCacheMap = new Map();
         const map = this._chunkCacheMap;
+        const key = this._chunkCacheId(entry);
         if (map.has(key)) {
             this._chunkCacheBytes -= map.get(key).size;
             map.delete(key);
@@ -1145,7 +1338,7 @@ class OnnxSVSPipeline {
             audio: entry.audio.slice(),
             mel: entry.mel.slice(),
         };
-        stored.size = stored.audio.byteLength + stored.mel.byteLength;
+        stored.size = stored.audio.byteLength + stored.mel.byteLength + (stored.blockHashes ? stored.blockHashes.byteLength : 0);
         map.set(key, stored);
         this._chunkCacheBytes += stored.size;
         while (map.size > this._chunkCacheMaxEntries ||
@@ -2435,6 +2628,92 @@ class OnnxSVSPipeline {
         );
     }
 
+    /**
+     * 计算并缓存某个源分片所有 inference region 共用的参考分析数据。
+     *
+     * 背景：_splitLongRestRegions() 会把一个 fragment 拆成多个 region（长休止处），
+     * 但它们共用同一个 refAudioWavBuffer / .sxssinger 标注。旧实现在每个 region
+     * 都重跑：参考音频 F0 提取（RMVPE / 自相关）+ mel ONNX 提取 + 512-token prompt
+     * 构建（G2P + F0 量化）。一首被切成十几个 region 的曲子，这部分开销被放大十几倍，
+     * 是 prepare 阶段的主要耗时来源。
+     *
+     * bit-exact 保证：缓存项是"相同参数调用相同函数"的结果，不做任何近似；
+     * prompt 甚至按 f0Shift 分桶存储，绝不复用不同 shift 的产物。
+     *
+     * @param {Object} fragOpts - 该源分片的 options（所有 region 共用同一对象）
+     * @param {Map<number, Object>} sharedCache - 本次 synthesize 调用内的缓存
+     * @param {number} sourceFragIdx - 源分片下标（缓存键）
+     * @returns {Promise<Object>} {refMedian, refMedianPitch, ptMelData, ptFrameCount, promptByShift}
+     */
+    async _getSharedRegionRefData(fragOpts, sharedCache, sourceFragIdx) {
+        let entry = sharedCache.get(sourceFragIdx);
+        if (entry) return entry;
+        entry = {
+            refMedian: null,
+            refMedianPitch: null,
+            ptMelData: null,
+            ptFrameCount: 0,
+            // f0Shift -> {promptSeq, ptMelData, ptFrameCount}
+            promptByShift: new Map(),
+        };
+        // 先占位：同一 fragment 的多个 region 顺序执行，占位可防止意外并发重复提取。
+        sharedCache.set(sourceFragIdx, entry);
+
+        const refAudioWavBuffer = fragOpts.refAudioWavBuffer || null;
+        if (refAudioWavBuffer) {
+            // --- 参考 F0 / 中位数（autoShift 用）---
+            let refF0 = null;
+            try {
+                refF0 = await this._extractRefF0WithFallback(refAudioWavBuffer, fragOpts.refF0Extractor || null);
+            } catch (e) {
+                console.warn(`[MultiStream] Fragment ${sourceFragIdx} ref F0 extraction failed:`, e.message);
+            }
+            if (refF0 && refF0.length > 0) {
+                const refNonZero = [];
+                for (let i = 0; i < refF0.length; i++) {
+                    if (refF0[i] > 0) refNonZero.push(refF0[i]);
+                }
+                if (refNonZero.length > 0) entry.refMedian = this._median(refNonZero);
+            }
+            if (entry.refMedian === null) {
+                const refNotePitches = await this._extractRefNotePitchesAsync(refAudioWavBuffer);
+                if (refNotePitches && refNotePitches.length > 0) {
+                    entry.refMedianPitch = this._median(refNotePitches);
+                }
+            }
+
+            // --- 参考 mel（ONNX，单次提取）---
+            try {
+                const melResult = await this._extractRefMelOnnx(refAudioWavBuffer);
+                entry.ptMelData = melResult.data;
+                entry.ptFrameCount = melResult.frames;
+            } catch (_e) {
+                try {
+                    const melResult = await this._extractRefMelAsync(refAudioWavBuffer);
+                    entry.ptMelData = melResult.data;
+                    entry.ptFrameCount = melResult.frames;
+                } catch (_) {}
+            }
+        }
+        if (entry.refMedian === null && entry.refMedianPitch === null) {
+            const refNotePitches = fragOpts.refNotePitches || fragOpts.refMidiNotes || null;
+            if (refNotePitches && refNotePitches.length > 0) {
+                entry.refMedianPitch = this._median(refNotePitches);
+            }
+        }
+        return entry;
+    }
+
+    /** 按 f0Shift 分桶取 prompt；相同 shift 直接复用，保证与各 region 独立构建逐位一致。 */
+    _getRegionPromptData(fragOpts, shared, f0Shift) {
+        let p = shared.promptByShift.get(f0Shift);
+        if (!p) {
+            p = this._buildPromptCond(fragOpts, shared.ptMelData, shared.ptFrameCount, f0Shift);
+            shared.promptByShift.set(f0Shift, p);
+        }
+        return p;
+    }
+
     /** 序列长度钳制后同步裁剪 promptSeq，避免 cond 比 mel 长。 */
     _finalizePromptSeq(promptSeq, ptFrameCount) {
         if (!promptSeq || !(ptFrameCount > 0)) return null;
@@ -2492,7 +2771,8 @@ class OnnxSVSPipeline {
 
         const runVocoder = () => this._postprocessing.runVocoderChunked(
             this.sessions, melData, totalFrames, this.vocoderIsFP16 ?? this.isFP16, false,
-            this.vocoderType, this._currentF0Hz, this.sifiganStatsMissing, onChunkComplete, chunkFrames, overlapFramesOverride
+            this.vocoderType, this._currentF0Hz, this.sifiganStatsMissing, onChunkComplete, chunkFrames, overlapFramesOverride,
+            true // skipLoudnorm: final tonic applied once on assembled output
         );
         try {
             return await runVocoder();
@@ -2567,7 +2847,8 @@ class OnnxSVSPipeline {
         const overlapFramesOverride = this._resolveVocoderOverlapFrames();
         const runVocoder = () => this._postprocessing.runVocoderChunked(
             this.sessions, melData, segFrames, this.vocoderIsFP16 ?? this.isFP16, false,
-            this.vocoderType, f0Override, this.sifiganStatsMissing, onChunkComplete, chunkFrames, overlapFramesOverride
+            this.vocoderType, f0Override, this.sifiganStatsMissing, onChunkComplete, chunkFrames, overlapFramesOverride,
+            true // skipLoudnorm: final gain applied once at pipeline output
         );
         try {
             return await runVocoder();
@@ -2581,6 +2862,68 @@ class OnnxSVSPipeline {
                 throw err;
             }
         }
+    }
+
+    /**
+     * 带左邻上下文的 vocoder 片段推理（统一分块引擎的固定收尾动作）。
+     *
+     * 为什么必须带上下文：扩散分块提交的 mel 区间是首尾相接的，但每次单独调用
+     * vocoder 时，其卷积/ISTFT 在序列首帧只能看到零填充 —— 于是每个接缝处出现
+     * 40~80ms 的能量凹陷与频谱涂抹，正好落在分块边界上。把已提交的上文
+     * [contextStart, melStart) 一并送进 vocoder、再把对应输出裁掉，接缝处就变成
+     * 模型内部的连续推理，接缝伪影消失。
+     *
+     * @param {Float32Array} melBuf - 整个 region 的 mel（含已提交区）
+     * @param {number} melStart - 本次要提交的起始帧（绝对）
+     * @param {number} melEnd - 本次要提交的结束帧（绝对，开区间）
+     * @param {number} contextStart - 上文起点（绝对）；通常 = 上一块的 chunkStart
+     * @param {Float32Array|null} f0Buf - 与 melBuf 同帧轴的 F0（SiFiGAN 用）
+     * @param {Function|null} onChunkComplete - 流式回调（偏移已换算到 melStart 基准）
+     * @param {number} frameOffset - mel 第 0 帧对应的载荷帧（melPostprocess 对齐用）
+     * @param {Object} melCtx - { fullMel, totalFrames, payloadBase, rightFinal }
+     * @returns {Promise<Float32Array>} 仅 [melStart, melEnd) 的音频
+     */
+    async _runVocoderChunkedWithContext(melBuf, melStart, melEnd, contextStart, f0Buf, onChunkComplete, frameOffset, melCtx) {
+        const ctxStart = Math.max(0, Math.min(contextStart | 0, melStart));
+        const dropSamples = (melStart - ctxStart) * HOP_SIZE;
+        const segFrames = melEnd - ctxStart;
+        if (segFrames <= 0) return new Float32Array(0);
+
+        const melData = new Float32Array(segFrames * MEL_DIM);
+        melData.set(melBuf.subarray(ctxStart * MEL_DIM, melEnd * MEL_DIM));
+        const f0 = f0Buf ? f0Buf.subarray(ctxStart, Math.min(melEnd, f0Buf.length)) : null;
+
+        let skipped = 0;
+        const wrappedOnChunk = onChunkComplete ? (info) => {
+            let audio = info.audio;
+            let cut = 0;
+            if (skipped < dropSamples) {
+                cut = Math.min(dropSamples - skipped, audio.length);
+                skipped += cut;
+                if (cut >= audio.length) return; // 整段都属于上文
+                audio = audio.subarray(cut);
+            }
+            onChunkComplete({
+                ...info,
+                sampleOffset: info.sampleOffset + cut - dropSamples,
+                sampleEnd: info.sampleOffset + cut - dropSamples + audio.length,
+                audio,
+            });
+        } : null;
+
+        const audio = await this._runVocoderChunkedForSegment(
+            melData, segFrames, f0, wrappedOnChunk,
+            (frameOffset || 0) + ctxStart,
+            {
+                fullMel: (melCtx && melCtx.fullMel) || melBuf,
+                totalFrames: (melCtx && melCtx.totalFrames) || Math.round(melBuf.length / MEL_DIM),
+                startFrame: ctxStart,
+                payloadBase: (melCtx && melCtx.payloadBase) || 0,
+                rightFinal: melCtx ? melCtx.rightFinal !== false : true,
+            },
+        );
+
+        return dropSamples > 0 ? audio.subarray(Math.min(dropSamples, audio.length)) : audio;
     }
 
     /**
@@ -2943,7 +3286,10 @@ class OnnxSVSPipeline {
         const requestedOverlap = Math.floor(
             (this._currentDiffStepChunkOpts && this._currentDiffStepChunkOpts.overlapFrames) || 50
         );
-        const plan = planStaticWindows(totalFrames, ptFrameCount, budget, requestedOverlap);
+        const plan = planStaticWindows(
+            totalFrames, ptFrameCount, budget, requestedOverlap,
+            this._buildChunkPlanCtx(sequences)
+        );
         if (plan.error) {
             throw new Error(`${tag} static-shape window planning failed: ${plan.error} (budget=${budget}, ptFrameCount=${ptFrameCount})`);
         }
@@ -3042,7 +3388,9 @@ class OnnxSVSPipeline {
                 if (realOv > 0) {
                     const prevTailMel = melOut.subarray(segStart * MEL_DIM, (segStart + realOv) * MEL_DIM);
                     const currHeadMel = subXt.data.subarray(0, realOv * MEL_DIM);
-                    const xf = wsolaCrossfadeMel(prevTailMel, currHeadMel, realOv, MEL_DIM);
+                    // 静态形状窗口受 2048 预算限制，必须保留重叠；这里只做无位移
+                    // Hann 混合（不做 WSOLA 对齐搜索，避免 ±240ms 的局部时间伸缩）。
+                    const xf = hannCrossfadeMel(prevTailMel, currHeadMel, realOv, MEL_DIM);
                     melOut.set(xf, segStart * MEL_DIM);
                 }
                 // 非重叠区 memcpy
@@ -3056,6 +3404,25 @@ class OnnxSVSPipeline {
 
         console.log(`${tag} Static-shape segmented synthesis complete: ${numSegs} segments, ${totalFrames} frames`);
         return melOut;
+    }
+
+    /**
+     * 从 notesToSequences 的产物提取分块边界候选（chunkPlan 的输入）。
+     * 缺失时返回 null → 规划器退化为固定步长（不影响正确性，只是边界不吸附）。
+     */
+    _buildChunkPlanCtx(sequences) {
+        if (!sequences) return null;
+        const hasAny = (sequences.phraseOnsetFrames && sequences.phraseOnsetFrames.length)
+            || (sequences.noteOnsetFrames && sequences.noteOnsetFrames.length)
+            || (sequences.tokenStarts && sequences.tokenStarts.length);
+        if (!hasAny) return null;
+        return {
+            phraseOnsetFrames: sequences.phraseOnsetFrames || null,
+            noteOnsetFrames: sequences.noteOnsetFrames || null,
+            tokenStarts: sequences.tokenStarts || null,
+            mel2token: sequences.mel2token || null,
+            restRanges: sequences.restRanges || null,
+        };
     }
 
     async _runDiffusionLoop(xt, totalFrames, ptMelData, ptFrameCount, combinedCond, totalSteps, cfgStrength, cfgRescale, onProgress, progressStart, progressRange, onChunkMel = null, abortSignal = null) {
@@ -3077,14 +3444,23 @@ class OnnxSVSPipeline {
             console.log(`[OnnxSVSPipeline] Diffusion start: totalFrames=${totalFrames}, ptFrameCount=${ptFrameCount}, totalSteps=${totalSteps}, sampler=${samplerName}, isFP16=${this.isFP16}, diffStepIsFP16=${this.diffStepIsFP16}, ep=${this.sessionEPs.diffStep || 'unknown'}`);
             console.log(`[OnnxSVSPipeline] Session diffStep: type=${this.sessions.diffStep?.constructor?.name}, ep=${this.sessionEPs.diffStep}`);
         }
-        // 分块扩散推理（仅预览路径启用，useStaticShapes 路径跳过）
+        // 分块扩散推理（导出 / 预览 / 流式共用同一套规划器；静态形状路径跳过）
         const chunkOpts = this._currentDiffStepChunkOpts;
         // 与 _planChunks 的 safeChunk = Math.max(50, chunkFrames) 保持一致，
         // 避免进入 runDiffusionLoopChunked 后 _planChunks 返回 null 再回退。
         const _safeChunk = Math.max(50, Math.floor(chunkOpts?.chunkFrames || 0));
+        const planCtx = this._currentChunkPlanCtx || null;
         if (chunkOpts && chunkOpts.enabled && !this.useStaticShapes && chunkOpts.chunkFrames > 0 && totalFrames > _safeChunk) {
-            if (!_suppressChunkLog) console.log(`[OnnxSVSPipeline] Using chunked diffusion: chunkFrames=${chunkOpts.chunkFrames}, overlapFrames=${chunkOpts.overlapFrames}, streaming=${!!onChunkMel}`);
-            return this._diffusion.runDiffusionLoopChunked(this.sessions, xt, totalFrames, ptMelData, ptFrameCount, combinedCond, totalSteps, cfgStrength, cfgRescale, this.diffStepIsFP16, onProgress, progressStart, progressRange, this.diffStepStaticShapes, chunkOpts.chunkFrames, chunkOpts.overlapFrames, onChunkMel, samplerName, pitchCurveF0, cfgScheduleOpts, dynamicThresholdOpts, abortSignal);
+            if (!_suppressChunkLog) console.log(`[OnnxSVSPipeline] Using chunked diffusion: chunkFrames=${chunkOpts.chunkFrames}, contextFrames=${chunkOpts.overlapFrames}, streaming=${!!onChunkMel}`);
+            return this._diffusion.runDiffusionLoopChunked(
+                this.sessions, xt, totalFrames, ptMelData, ptFrameCount, combinedCond,
+                totalSteps, cfgStrength, cfgRescale, this.diffStepIsFP16,
+                onProgress, progressStart, progressRange, this.diffStepStaticShapes,
+                chunkOpts.chunkFrames, chunkOpts.overlapFrames, onChunkMel,
+                samplerName, pitchCurveF0, cfgScheduleOpts, dynamicThresholdOpts,
+                abortSignal, planCtx,
+                { firstChunkFrames: chunkOpts.firstChunkFrames, contextMaxFrames: chunkOpts.contextMaxFrames }
+            );
         }
         return this._diffusion.runDiffusionLoop(this.sessions, xt, totalFrames, ptMelData, ptFrameCount, combinedCond, totalSteps, cfgStrength, cfgRescale, this.diffStepIsFP16, onProgress, progressStart, progressRange, this.diffStepStaticShapes, samplerName, cfgScheduleOpts, dynamicThresholdOpts, abortSignal, _suppressChunkLog);
     }
@@ -3095,6 +3471,8 @@ class OnnxSVSPipeline {
         // 让 notesToSequences 正确索引绝对时间的 pitchCurveF0，否则 f0 错位 → 电流声。
         const pitchCurveOffsetSec = (segStartBeat / bpm) * 60;
         const sequences = this.notesToSequences(segmentNotes, bpm, f0Envelope, pitchCurveF0, f0Shift, pitchCurveOffsetSec);
+        // 分块边界候选（乐句/音符/音素起点）—— 供统一规划器吸附
+        this._currentChunkPlanCtx = this._buildChunkPlanCtx(sequences);
         let totalFrames = sequences.f0Ids.length;
         const tokenCount = sequences.tokenCount;
 
@@ -3278,10 +3656,9 @@ class OnnxSVSPipeline {
      *   - 相邻 region 间的长休止中心（splitLongRestRegions 刻意不送推理的区间，
      *     最终混音里就是 weightSum=0 的静音）补一段静音 chunk，保证播放头时间轴
      *     与最终混音一致。
-     *   - 同 region 内 20s 分段有 SEGMENT_OVERLAP_SEC(2s) 重叠（最终混音做交叉
-     *     淡化）。顺序流式无法做 OLA 叠加：保留前序 segment 整段、裁掉后续
-     *     segment 的重叠头部，接头处两端 15ms 余弦渐变防爆音。流式接缝听感与
-     *     最终缓存版略有差异，属预期（重播走缓存即为交叉淡化版本）。
+     *   - 分数级分段不再重叠（切点落在静音，最终混音直接相加）。顺序流式因此
+     *     也不需要 OLA 叠加：保留前序 segment 整段、直接按绝对起点接上，
+     *     接头处两端 15ms 余弦渐变防爆音。
      *   - isLast 只随时间轴上最后一个 chunk 发出（空 segment 收尾时补 1 样本
      *     静音 chunk 承载 isLast），否则渲染端 markLastReceived 永不触发。
      *
@@ -3707,6 +4084,14 @@ class OnnxSVSPipeline {
         const chunkEnabled = firstOpts.diffStepChunk === true;
         let chunkFrames = firstOpts.diffStepChunkFrames || 500;
         const overlapFrames = firstOpts.diffStepOverlapFrames !== undefined ? firstOpts.diffStepOverlapFrames : 50;
+        // 首块可单独缩短（预览压低首音延迟）；0 = 与稳态一致。
+        const firstChunkFrames = Number.isFinite(firstOpts.diffStepFirstChunkFrames)
+            ? firstOpts.diffStepFirstChunkFrames
+            : 0;
+        // 上文长度上限（吸附音符起点后的最大回溯量）；缺省等于下限。
+        const contextMaxFrames = Number.isFinite(firstOpts.diffStepContextMaxFrames)
+            ? firstOpts.diffStepContextMaxFrames
+            : 0;
         const totalSteps = firstOpts.nSteps || DEFAULT_DIFF_STEPS;
         const cfgStrength = firstOpts.cfg !== undefined ? firstOpts.cfg : CFG_STRENGTH;
         const cfgRescale = firstOpts.cfgRescale !== undefined ? firstOpts.cfgRescale : CFG_RESCALE;
@@ -3727,6 +4112,8 @@ class OnnxSVSPipeline {
             enabled: chunkEnabled,
             chunkFrames,
             overlapFrames,
+            firstChunkFrames,
+            contextMaxFrames,
         };
         // 求解器名称（取首片段配置，多片段必须一致）
         this._currentSamplerName = firstOpts.sampler || DEFAULT_SOLVER;
@@ -3760,6 +4147,7 @@ class OnnxSVSPipeline {
             JSON.stringify(this._currentCfgScheduleOpts || {}),
             JSON.stringify(this._currentDynamicThresholdOpts || {}),
             this.modelPrecision || '', this.vocoderType || '', this.languageOverride || '',
+            this._japaneseVocalization || '',
             ...fragments.map((frag, idx) => [
                 idx, frag.startTimeBeat, frag.durationBeats,
                 this._computeSynthCacheKey(frag.notes || [], bpm, frag.options || {}),
@@ -3797,7 +4185,7 @@ class OnnxSVSPipeline {
         const inferenceRegions = [];
         for (let sourceFragIdx = 0; sourceFragIdx < fragments.length; sourceFragIdx++) {
             const sourceFrag = fragments[sourceFragIdx];
-            const timelineNotes = this._fillNoteGaps(sourceFrag.notes);
+            const timelineNotes = this._fillNoteGaps(sourceFrag.notes, bpm);
             if (!timelineNotes || timelineNotes.length === 0) continue;
             const regions = this._splitLongRestRegions(timelineNotes, bpm);
             for (let regionIdx = 0; regionIdx < regions.length; regionIdx++) {
@@ -3814,6 +4202,10 @@ class OnnxSVSPipeline {
             }
         }
 
+        // 同一源分片被切成多个 region 时，参考 F0 / mel / prompt 是完全相同的
+        // 输入，按 sourceFragIdx 缓存一次即可（prompt 再按 f0Shift 分桶）。
+        // 缓存生命周期限定在本次 synthesize 调用，避免跨次合成的陈旧数据。
+        const sharedRefCache = new Map();
         const prepared = [];
         for (let fi = 0; fi < inferenceRegions.length; fi++) {
             throwIfCancelled(abortSignal);
@@ -3829,7 +4221,6 @@ class OnnxSVSPipeline {
             // autoShift F0 计算 —— 局部 autoShift：按子段独立计算 f0Shift
             const autoShift = fragOpts.autoShift || false;
             const pitchShift = fragOpts.pitchShift || 0;
-            const refAudioWavBuffer = fragOpts.refAudioWavBuffer || null;
             // 逐分片设置：本分片自己的 control 模式。多分片是 prepare→扩散两阶段，
             // prepare 阶段按 frag 顺序同步执行并立刻跑 encoder，所以这里用实例字段
             // 传下去是安全的（扩散阶段不再读它）。
@@ -3842,44 +4233,17 @@ class OnnxSVSPipeline {
                 if (note.pitch >= 1) targetNotePitches.push(note.pitch);
             }
 
+            // 参考 F0 / mel / prompt 在同源分片的所有 region 间共享：避免每个
+            // region 重复跑 ONNX mel + RMVPE F0 + 512-token 的 prompt 构建。
+            // 缓存按 f0Shift 分桶构建 prompt，保证与逐 region 独立构建逐位一致。
+            const shared = await this._getSharedRegionRefData(fragOpts, sharedRefCache, frag.sourceFragIdx);
+
             let f0Shift = 0;
             let localSegShifts = null; // 非空时用 _applyLocalF0Shifts 代替全局 f0Shift
 
             if (autoShift && pitchShift === 0) {
-                // 提取参考 F0（所有子段共用）
-                let refMedian = null;
-                let refMedianPitch = null;
-                if (refAudioWavBuffer) {
-                    let refF0 = null;
-                    try {
-                        refF0 = await this._extractRefF0WithFallback(refAudioWavBuffer, fragOpts.refF0Extractor || null);
-                    } catch (e) {
-                        console.warn(`[MultiStream] Fragment ${fi} ref F0 extraction failed:`, e.message);
-                    }
-                    if (refF0 && refF0.length > 0) {
-                        const refNonZero = [];
-                        for (let i = 0; i < refF0.length; i++) {
-                            if (refF0[i] > 0) refNonZero.push(refF0[i]);
-                        }
-                        if (refNonZero.length > 0) {
-                            refMedian = this._median(refNonZero);
-                        }
-                    }
-                    if (refMedian === null && targetNotePitches.length > 0) {
-                        const refNotePitches = await this._extractRefNotePitchesAsync(refAudioWavBuffer);
-                        if (refNotePitches && refNotePitches.length > 0) {
-                            refMedianPitch = this._median(refNotePitches);
-                        }
-                    }
-                }
-                if (refMedian === null && refMedianPitch === null && targetNotePitches.length > 0) {
-                    const refNotePitches = fragOpts.refNotePitches || fragOpts.refMidiNotes || null;
-                    if (refNotePitches && refNotePitches.length > 0) {
-                        refMedianPitch = this._median(refNotePitches);
-                    }
-                }
-
-                if (refMedian !== null || refMedianPitch !== null) {
+                // refMedian / refMedianPitch 已按源分片缓存，这里只算 region 自身的 target median
+                if (shared.refMedian !== null || shared.refMedianPitch !== null) {
                     // Use one shift for the whole fragment. Reusing the same
                     // short reference median for every local musical phrase
                     // can make adjacent phrases alternate between +12/-12,
@@ -3891,11 +4255,11 @@ class OnnxSVSPipeline {
                     for (let i = 0; i < targetF0.length; i++) {
                         if (targetF0[i] > 0) targetNonZero.push(targetF0[i]);
                     }
-                    if (refMedian !== null && targetNonZero.length > 0) {
+                    if (shared.refMedian !== null && targetNonZero.length > 0) {
                         const targetMedian = this._median(targetNonZero);
-                        f0Shift = Math.round(Math.log2(refMedian / targetMedian) * 1200 / 100);
-                    } else if (refMedianPitch !== null && targetNotePitches.length > 0) {
-                        f0Shift = Math.round(refMedianPitch - this._median(targetNotePitches));
+                        f0Shift = Math.round(Math.log2(shared.refMedian / targetMedian) * 1200 / 100);
+                    } else if (shared.refMedianPitch !== null && targetNotePitches.length > 0) {
+                        f0Shift = Math.round(shared.refMedianPitch - this._median(targetNotePitches));
                     }
                     f0Shift = this._clampAutoShift(f0Shift, targetNotePitches);
                     console.log(`[MultiStream] Fragment ${fi}: global autoShift=${f0Shift}`);
@@ -3907,28 +4271,12 @@ class OnnxSVSPipeline {
                 f0Shift = this._clampJpPitchRange(f0Shift, targetNotePitches);
             }
 
-            // Reference mel 提取
-            let ptMelData = null;
-            let ptFrameCount = 0;
-            if (refAudioWavBuffer) {
-                try {
-                    const melResult = await this._extractRefMelOnnx(refAudioWavBuffer);
-                    ptMelData = melResult.data;
-                    ptFrameCount = melResult.frames;
-                } catch (_e) {
-                    try {
-                        const melResult = await this._extractRefMelAsync(refAudioWavBuffer);
-                        ptMelData = melResult.data;
-                        ptFrameCount = melResult.frames;
-                    } catch (_) {}
-                }
-            }
             // 用该分片歌手自己的 .sxssinger 标注构建 prompt cond；没有标注时保持
-            // promptSeq=null（旧行为：prompt 段 cond 全 0）。
-            const promptInfo = this._buildPromptCond(fragOpts, ptMelData, ptFrameCount, localSegShifts ? 0 : f0Shift);
+            // promptSeq=null（旧行为：prompt 段 cond 全 0）。按 f0Shift 分桶复用。
+            const promptInfo = this._getRegionPromptData(fragOpts, shared, localSegShifts ? 0 : f0Shift);
             let promptSeq = promptInfo.promptSeq;
-            ptMelData = promptInfo.ptMelData;
-            ptFrameCount = promptInfo.ptFrameCount;
+            let ptMelData = promptInfo.ptMelData;
+            let ptFrameCount = promptInfo.ptFrameCount;
             this._currentPromptSeq = promptSeq;
 
             // 不调用 _buildVocalSegments 取 segments[0]：多分片流式路径中每个 fragment
@@ -4023,19 +4371,12 @@ class OnnxSVSPipeline {
 
             // 分块规划（仅动态形状使用 mel 域分块；静态形状由分段合成处理 2048 限制）
             let chunkPlan = null;
+            const planCtx = this._buildChunkPlanCtx(sequences);
             if (chunkEnabled && !this.useStaticShapes) {
-                // Task 15: compute per-frame F0 slope for F0-aware chunk boundary
-                // selection (avoids splitting at F0 discontinuities). Matches the
-                // f0Slope computation in runDiffusionLoopChunked.
-                let f0Slope = null;
-                if (f0Hz && f0Hz.length >= 2) {
-                    f0Slope = new Float32Array(f0Hz.length);
-                    for (let i = 0; i < f0Hz.length - 1; i++) {
-                        f0Slope[i] = f0Hz[i + 1] - f0Hz[i];
-                    }
-                    f0Slope[f0Hz.length - 1] = 0;
-                }
-                chunkPlan = this._diffusion._planChunks(totalFrames, chunkFrames, overlapFrames, f0Slope);
+                // 边界候选来自 notesToSequences（乐句/音符/音素起点），不再用 F0 斜率：
+                // 带颤音的持续音斜率零点就是颤音极值（元音正中间），旧判据会系统性地
+                // 切在持续元音中间。见 chunkPlan.js。
+                chunkPlan = this._diffusion._planChunks(totalFrames, chunkFrames, overlapFrames, planCtx, { firstChunkFrames, contextMaxFrames });
             }
 
             // filledNotes[0].start is the first note's start beat within the fragment.
@@ -4068,6 +4409,17 @@ class OnnxSVSPipeline {
                 f0Hz,
                 sequences,
                 chunkPlan,
+                // 该 region 的分块档位（= 稳态提交帧数），作为缓存条目的 tier：
+                // 查找时只接受 tier ≥ 请求档位的条目（小块产物不能冒充大块产物）。
+                chunkTier: chunkFrames,
+                // 用户选项身份（不含 notes）：与逐块 cond 前缀哈希组合成内容寻址键。
+                optionPart: this._audioSegmentation.computeOptionKeyPart(bpm, fragOpts),
+                // 逐块 cond 前缀哈希：编辑中间某个音符只让**它之后**的块失效。
+                // 在 prepare 阶段算一次（每 region 一遍线性扫描，12k 帧约 10ms），
+                // 块查找时只比较覆盖区间内的块值。无分块时不计算（零开销）。
+                condBlocks: chunkPlan
+                    ? this._computeCondBlocks(combinedCond, ptFrameCount, totalFrames)
+                    : null,
                 // Cache is scoped to the inference region, not the original
                 // fragment. Editing a different region will not invalidate this
                 // one, while boundary/context changes produce a different key.
@@ -4115,7 +4467,11 @@ class OnnxSVSPipeline {
             if (p.chunkPlan) {
                 for (let ci = 0; ci < p.chunkPlan.specs.length; ci++) {
                     const spec = p.chunkPlan.specs[ci];
-                    const chunkGlobalTimeSec = regionStartSec + (spec.chunkStart / MEL_FRAME_RATE);
+                    // 排序按"本块新音频开始处"（commitStart）；chunkStart 只是上文起点，
+                    // 比 commitStart 早一个 context（默认 1s），用它排序会让后段的块
+                    // 提前抢占前段的推理顺序。
+                    const sortFrame = Number.isFinite(spec.commitStart) ? spec.commitStart : spec.chunkStart;
+                    const chunkGlobalTimeSec = regionStartSec + (sortFrame / MEL_FRAME_RATE);
                     globalChunks.push({ prepIdx: pi, chunkIdx: ci, spec, globalTimeSec: chunkGlobalTimeSec, isChunked: true });
                 }
             } else {
@@ -4175,47 +4531,59 @@ class OnnxSVSPipeline {
             throwIfCancelled(abortSignal);
 
             if (gc.isChunked) {
-                const expectedCommitted = gc.spec.isLast
-                    ? gc.spec.chunkEnd
-                    : Math.max(0, gc.spec.chunkEnd - p.chunkPlan.overlap);
-                const expectedMelStart = p.committedFrames;
-                const chunkCacheKey = [
-                    // v3：缓存改为 mel 级（键不含 melPostprocess，条目携带 mpKey）。
-                    // v2：分块扩散修复了 overlap 前缀的 t=0 边界条件（非首块重噪），
-                    // chunk 输出语义变了，旧缓存条目不能复用（否则旧结果被写回
-                    // p.xt.data，overlap 区依旧是上一块的干净 mel，修复被绕过）。
-                    'stream-v3', p.melBaseKey, gc.chunkIdx,
-                    gc.spec.chunkStart, gc.spec.chunkEnd,
-                    expectedMelStart, expectedCommitted,
-                    totalSteps, cfgStrength, cfgRescale,
-                    this._currentSamplerName || '',
-                    JSON.stringify(this._currentCfgScheduleOpts || {}),
-                    JSON.stringify(this._currentDynamicThresholdOpts || {}),
-                    this.modelPrecision || '', this.vocoderType || '',
-                ].join('|');
-                const cachedChunk = this._chunkCacheGet(chunkCacheKey);
-                const chunkCacheHit = !!(cachedChunk && cachedChunk.melStart === expectedMelStart &&
-                    cachedChunk.melEnd === expectedCommitted);
-                // 音频复用还要求缓存条目由相同 melPostprocess（音色曲线）产出。
-                // 曲线变化时原始 mel 与 diffstep 产物不变：写回 p.xt.data 跳过
-                // diffusion，仅用新曲线重跑 vocoder（vocoder-only 快路径）。
-                const audioReusable = chunkCacheHit && cachedChunk.mpKey === p.mpKey;
-                if (chunkCacheHit) {
-                    p.xt.data.set(cachedChunk.mel, cachedChunk.xtStart * MEL_DIM);
-                    p.committedFrames = cachedChunk.melEnd;
+                // 统一分块引擎：每块提交 [commitStart, chunkEnd)，committed 区间首尾相接。
+                //
+                // 缓存改为「内容寻址 + 范围覆盖」（stream-v6）：
+                //   - 条目按自己的 [xtStart, xtEnd) 存 mel、按 [melStart, melEnd) 存音频；
+                //   - 任何被完整覆盖的请求都能命中，于是导出 30 s 块可以直接供预览
+                //     10 s 块切片播放（单向：联合推理质量更高，反向不成立）；
+                //   - 是否"同一内容"由逐块 cond 前缀哈希 + 选项 sig 判定，不再依赖
+                //     整分片的 notes 哈希 —— 改中间一个音符只失效其后的块。
+                const spec = gc.spec;
+                const query = this._makeChunkCacheQuery(p, spec, totalSteps, cfgStrength, cfgRescale);
+                const cachedChunk = this._chunkCacheFind(query);
+                const melStartBefore = p.committedFrames;
+                let vocMelStart = melStartBefore;
+                let vocMelEnd = melStartBefore;
+                let audioReusable = false;
+
+                if (cachedChunk) {
+                    // 回填本块需要的整段 mel（上文 + 目标），范围由条目覆盖。
+                    const srcOff = (spec.chunkStart - cachedChunk.xtStart) * MEL_DIM;
+                    const copyLen = (spec.chunkEnd - spec.chunkStart) * MEL_DIM;
+                    p.xt.data.set(
+                        cachedChunk.mel.subarray(srcOff, srcOff + copyLen),
+                        spec.chunkStart * MEL_DIM
+                    );
+                    p.committedFrames = spec.chunkEnd;
+                    vocMelStart = spec.commitStart;
+                    vocMelEnd = spec.chunkEnd;
+                    // 音频可直接复用：同音色曲线，且条目音频覆盖本块提交区间。
+                    audioReusable = cachedChunk.mpKey === p.mpKey
+                        && cachedChunk.melStart <= spec.commitStart
+                        && cachedChunk.melEnd >= spec.chunkEnd;
+                    // 固定种子可复现性：命中缓存跳过本块 diffusion（含其
+                    // randomNoise(commitFrames) 消耗），必须补推相同次数的 RNG，
+                    // 否则后续未命中块的噪声流与全量重算不同。
+                    const skippedFrames = Number.isFinite(spec.commitFrames)
+                        ? spec.commitFrames : (spec.chunkEnd - spec.commitStart);
+                    this._diffusion.advanceNoise(skippedFrames, MEL_DIM);
                 }
 
                 if (audioReusable) {
-                    const segSampleOffset = cachedChunk.melStart * HOP_SIZE;
-                    p.segAudio.set(cachedChunk.audio, segSampleOffset);
+                    const audioOff = (spec.commitStart - cachedChunk.melStart) * HOP_SIZE;
+                    const audioLen = (spec.chunkEnd - spec.commitStart) * HOP_SIZE;
+                    const chunkAudio = cachedChunk.audio.subarray(audioOff, audioOff + audioLen);
+                    const segSampleOffset = spec.commitStart * HOP_SIZE;
+                    p.segAudio.set(chunkAudio, segSampleOffset);
                     if (onChunkAudio) {
                         const fragStartSample = Math.round((p.startTimeBeat / bpm) * 60 * SAMPLE_RATE);
                         const firstNoteOffsetSample = Math.floor((p.firstNoteStartBeat / bpm) * 60 * SAMPLE_RATE);
                         emitPreparedChunk(p, {
                             chunkIndex: gi,
                             sampleOffset: fragStartSample + firstNoteOffsetSample + segSampleOffset,
-                            sampleEnd: fragStartSample + firstNoteOffsetSample + segSampleOffset + cachedChunk.audio.length,
-                            audio: cachedChunk.audio,
+                            sampleEnd: fragStartSample + firstNoteOffsetSample + segSampleOffset + chunkAudio.length,
+                            audio: chunkAudio,
                             totalSamples: totalMixedSamples,
                             isLast: gi === globalChunks.length - 1,
                             streamKey: `${p.fragIdx}:${p.regionIdx}`,
@@ -4224,12 +4592,11 @@ class OnnxSVSPipeline {
                         });
                     }
                     onProgress(Math.min(100, (gi + 1) * progressPerChunk));
-                    console.log(`[MultiStream][chunk-cache] hit fragment=${p.fragIdx} region=${p.regionIdx} chunk=${gc.chunkIdx}`);
+                    console.log(`[MultiStream][chunk-cache] hit fragment=${p.fragIdx} region=${p.regionIdx} chunk=${gc.chunkIdx} tier=${cachedChunk.tier}`);
                     continue;
                 }
 
-                let newCommitted = p.committedFrames;
-                if (!chunkCacheHit) {
+                if (!cachedChunk) {
                     // 分块路径：执行 single diffusion chunk
                     const ctx = {
                         sessions: this.sessions,
@@ -4241,6 +4608,9 @@ class OnnxSVSPipeline {
                         isFP16: this.diffStepIsFP16,
                         useStaticShapes: this.diffStepStaticShapes,
                         overlap: p.chunkPlan.overlap,
+                        // 已提交帧数：_runSingleDiffusionChunk 用它断言"上文一定是
+                        // 真实已提交 mel"，否则会把初始化噪声当上下文（极难定位）。
+                        committedFrames: p.committedFrames,
                         // 透传用户选择的推理参数，否则 _runSingleDiffusionChunk → runDiffusionLoop
                         // 会 fallback 到默认值，导致多分片与单片段输出不一致
                         samplerName: this._currentSamplerName,
@@ -4251,22 +4621,17 @@ class OnnxSVSPipeline {
                         // diagnosticMode 仍会强制输出（runDiffusionLoop 内部检查）。
                         suppressDoneLog: !!this._suppressChunkDiffLog,
                     };
-                    ({ newCommitted } = await this._diffusion._runSingleDiffusionChunk(
-                        ctx, gc.spec, onProgress,
+                    const { newCommitted } = await this._diffusion._runSingleDiffusionChunk(
+                        ctx, spec, onProgress,
                         gi * progressPerChunk, progressPerChunk
-                    ));
+                    );
+                    vocMelStart = melStartBefore;
+                    vocMelEnd = newCommitted;
                 }
 
-                // Vocoder on committed region（miss = 新提交区；hit+曲线变化 = 缓存窗口）
-                const vocMelStart = chunkCacheHit ? cachedChunk.melStart : p.committedFrames;
-                const vocMelEnd = chunkCacheHit ? cachedChunk.melEnd : newCommitted;
                 if (vocMelEnd > vocMelStart) {
                     const melStart = vocMelStart;
                     const melEnd = vocMelEnd;
-                    const melLen = melEnd - melStart;
-                    const melData = new Float32Array(melLen * MEL_DIM);
-                    melData.set(p.xt.data.subarray(melStart * MEL_DIM, melEnd * MEL_DIM));
-                    const segF0 = p.f0Hz ? p.f0Hz.subarray(melStart, melEnd) : null;
                     const fragStartSample = Math.round((p.startTimeBeat / bpm) * 60 * SAMPLE_RATE);
                     // segAudio[0] corresponds to filledNotes[0].start (first note's
                     // start within fragment), not beat 0. Add firstNoteOffsetSample
@@ -4276,9 +4641,7 @@ class OnnxSVSPipeline {
                     const segSampleOffset = melStart * HOP_SIZE;
                     const isLastGlobalChunk = gi === globalChunks.length - 1;
 
-                    // 透传流式回调：vocoder 内部 chunk 完成时立即推送，
-                    // sampleOffset 转换为全局采样位置（fragment 起点 + firstNote 偏移 + diffusion chunk 偏移 + vocoder chunk 偏移）。
-                    // 这样大 chunkFrames 下 vocoder 内部分片时也能流式播放，避免等到整个 diffusion chunk 完成。
+                    // 透传流式回调：vocoder 内部 chunk 完成时立即推送。
                     const vocoderOnChunk = onChunkAudio ? (chunkInfo) => {
                         try {
                             emitPreparedChunk(p, {
@@ -4300,35 +4663,55 @@ class OnnxSVSPipeline {
                     // 载荷锚在分片首音符 → 基础偏移 + chunk 相对帧；窗口化处理读取
                     // 完整 mel 的真实邻居（右侧仅最后一个 diffusion chunk 启用）。
                     const _melBaseOffset = this._melPostprocessFrameOffset(p.firstNoteStartBeat);
-                    const segAudio = await this._runVocoderChunkedForSegment(
-                        melData, melLen, segF0, vocoderOnChunk,
-                        _melBaseOffset + melStart,
-                        { fullMel: p.xt.data, totalFrames: p.totalFrames, startFrame: melStart, payloadBase: _melBaseOffset, rightFinal: !!gc.spec.isLast },
+                    // 带左邻上文：把该 chunk 的 context 帧一并喂给 vocoder，消除逐次
+                    // vocode 在接缝处的零填充边缘（旧实现每个接缝都有 40~80ms 凹陷）。
+                    // context 起点直接用 spec.chunkStart（已吸附到音符起点）。
+                    const segAudio = await this._runVocoderChunkedWithContext(
+                        p.xt.data, melStart, melEnd,
+                        spec.chunkStart,
+                        p.f0Hz, vocoderOnChunk,
+                        _melBaseOffset,
+                        { fullMel: p.xt.data, totalFrames: p.totalFrames, payloadBase: _melBaseOffset, rightFinal: !!spec.isLast },
                     );
 
                     // 存储到分片音频（用于 Phase 4 混合；流式播放已由 vocoderOnChunk 推送，不重复推送）
                     const copyLen = Math.min(segAudio.length, p.segAudio.length - segSampleOffset);
                     p.segAudio.set(segAudio.subarray(0, copyLen), segSampleOffset);
 
-                    if (chunkCacheHit) {
-                        // 音色曲线变化：就地更新条目的音频与 mpKey（mel 不变，不重复存储）。
-                        // 拷贝而非视图：缓存条目必须拥有自己的 buffer（与 _chunkCachePut 一致）。
-                        cachedChunk.audio = segAudio.slice(0, copyLen);
-                        cachedChunk.size = cachedChunk.audio.byteLength + cachedChunk.mel.byteLength;
-                        cachedChunk.mpKey = p.mpKey;
-                        console.log(`[MultiStream][chunk-cache] mel reused, vocoder re-run (timbre curve changed) fragment=${p.fragIdx} region=${p.regionIdx} chunk=${gc.chunkIdx}`);
+                    if (cachedChunk) {
+                        // 命中但音色曲线变了（或条目音频未覆盖本块提交区间）：
+                        // 若范围完全一致就就地更新音频与 mpKey，否则单独存一条新条目
+                        // （绝不去改写一条范围更大的条目，否则会污染其它块的命中）。
+                        const sameRange = cachedChunk.melStart === melStart && cachedChunk.melEnd === melEnd;
+                        if (sameRange) {
+                            this._updateChunkCacheEntry(cachedChunk, {
+                                audio: segAudio.slice(0, copyLen),
+                                mpKey: p.mpKey,
+                            });
+                            console.log(`[MultiStream][chunk-cache] mel reused, vocoder re-run fragment=${p.fragIdx} region=${p.regionIdx} chunk=${gc.chunkIdx}`);
+                        } else {
+                            this._chunkCachePut({
+                                ...query,
+                                melStart,
+                                melEnd,
+                                xtStart: spec.chunkStart,
+                                xtEnd: spec.chunkEnd,
+                                mel: p.xt.data.slice(spec.chunkStart * MEL_DIM, spec.chunkEnd * MEL_DIM),
+                                audio: segAudio.subarray(0, copyLen),
+                                mpKey: p.mpKey,
+                            });
+                        }
                     } else {
-                        // Commit before the next cancellation check. Store the full
-                        // generated mel chunk, including overlap needed by the next
-                        // chunk, plus only the newly committed vocoder audio.
-                        const xtStart = gc.spec.chunkStart;
-                        const xtEnd = gc.spec.chunkEnd;
-                        this._chunkCachePut(chunkCacheKey, {
+                        // Commit before the next cancellation check. Store mel for the whole
+                        // window (including the left context, which the next lookup needs) and
+                        // audio for the committed range only.
+                        this._chunkCachePut({
+                            ...query,
                             melStart,
                             melEnd,
-                            xtStart,
-                            xtEnd,
-                            mel: p.xt.data.slice(xtStart * MEL_DIM, xtEnd * MEL_DIM),
+                            xtStart: spec.chunkStart,
+                            xtEnd: spec.chunkEnd,
+                            mel: p.xt.data.slice(spec.chunkStart * MEL_DIM, spec.chunkEnd * MEL_DIM),
                             audio: segAudio.subarray(0, copyLen),
                             mpKey: p.mpKey,
                         });
@@ -4339,6 +4722,9 @@ class OnnxSVSPipeline {
                 // 无分块路径：整段 diffusion + vocoder
                 // Task 15: set per-fragment F0 curve for F0-aware chunked diffusion.
                 this._currentPitchCurveF0 = p.f0Hz || null;
+                // 分块边界候选按分片切换（同一实例字段在 Phase 3 交错推理时复用，
+                // 所以必须逐块重设，不能依赖 prepare 阶段的残留值）。
+                this._currentChunkPlanCtx = this._buildChunkPlanCtx(p.sequences);
                 // 静态形状分段合成：p.xt.data 已是逐段拼接好的完整 mel，无需再扩散。
                 if (!p.segmentedMel) {
                     // region 级 mel 缓存：音色曲线（melPostprocess）修改时原始 mel
@@ -4430,7 +4816,8 @@ class OnnxSVSPipeline {
         }
         // 多 fragment 叠加后峰值可能超过 1.0（如两个 0.95 峰值片段同时段叠加达 1.9），
         // Int16 转换时会严重削波。统一归一化到 0.95 防止削波。
-        normalizePeakTo(mixedAudio, totalMixedSamples);
+        // 响度归一化（−14 LUFS）只对最终混音成品做一次，不再逐 segment 改写动态。
+        applyFinalOutputGain(mixedAudio, SAMPLE_RATE);
 
         this._multiStreamResultCache = _badSamples > 0 ? null : {
             key: multiStreamCacheKey,
@@ -4502,16 +4889,21 @@ class OnnxSVSPipeline {
         this._currentDynamicThresholdOpts = options.dynamicThresholdEnabled
             ? { enabled: true, percentile: options.dynamicThresholdPercentile ?? 0.995 }
             : null;
+        // 统一分块引擎：**默认开启**（长序列不再依赖"20s 分数级重叠切分 + 2s 双唱"）。
+        // 只有调用方显式传 false 才关闭（预览设置里的开关仍按原语义生效）。
+        // 默认 chunk 1000 帧 = 20s：与旧的分段粒度等价，但接缝改为"上文条件续接"。
         this._currentDiffStepChunkOpts = {
-            enabled: options.diffStepChunk === true,
-            chunkFrames: options.diffStepChunkFrames || 500,
-            overlapFrames: options.diffStepOverlapFrames !== undefined ? options.diffStepOverlapFrames : 50,
+            enabled: options.diffStepChunk !== false,
+            chunkFrames: options.diffStepChunkFrames || 1500,
+            overlapFrames: options.diffStepOverlapFrames !== undefined ? options.diffStepOverlapFrames : CHUNK_CONTEXT_MIN_FRAMES,
+            firstChunkFrames: Number.isFinite(options.diffStepFirstChunkFrames) ? options.diffStepFirstChunkFrames : 0,
+            contextMaxFrames: Number.isFinite(options.diffStepContextMaxFrames) ? options.diffStepContextMaxFrames : CHUNK_CONTEXT_MAX_FRAMES,
         };
         // 频谱后处理（分片编辑器"音色 → 频谱"曲线）：在 vocoder 之前作用于 mel。
         // 无参数时归一化返回 null，后续 _postprocessMel 走零开销快路径。
         this._melPostprocessOptions = normalizeMelPostprocessOptions(options.melPostprocess);
 
-        const filledNotes = this._fillNoteGaps(notes);
+        const filledNotes = this._fillNoteGaps(notes, bpm);
 
         // 一次算出 synth/mel 两个缓存键，共享昂贵的 optionKeyPart（参考音频/F0/prompt 哈希）。
         // 旧实现 computeSynthCacheKey + computeMelCacheKey 各算一遍这段哈希，缓存命中检查
@@ -4669,8 +5061,13 @@ class OnnxSVSPipeline {
                 const shiftedNote = { ...originalNote, start: REST_BEATS };
                 const tailRest = { lyric: '', pitch: 0, start: REST_BEATS + originalNote.duration, duration: REST_BEATS };
                 segNotes = [restNote, shiftedNote, tailRest];
-                const restFrames = Math.floor((REST_BEATS / bpm) * 60 * SAMPLE_RATE / HOP_SIZE);
-                const validFrames = Math.floor((originalNote.duration / bpm) * 60 * SAMPLE_RATE / HOP_SIZE);
+                // 与 notesToSequences 的帧网格同式（round(累计秒 * fps)）：旧实现
+                // 对休止/有效帧都用 floor，fps 非整数时（如 90 BPM→33.33）会把
+                // 有效区尾截短 1 帧，单音符分片丢 20 ms 字尾/收音。
+                const contextFps = SAMPLE_RATE / HOP_SIZE;
+                const restFrames = Math.round((REST_BEATS / bpm) * 60 * contextFps);
+                const validFrames = Math.max(1,
+                    Math.round(((REST_BEATS + originalNote.duration) / bpm) * 60 * contextFps) - restFrames);
                 contextPadding = { offsetFrames: restFrames, validFrames };
                 // 修复：context padding 将 note 的 start 偏移到 REST_BEATS，需要补偿 pitchCurveOffsetSec
                 // 让 notesToSequences 正确索引绝对时间的 pitchCurveF0，否则 f0 错位 → 沙哑声音。
@@ -4684,6 +5081,7 @@ class OnnxSVSPipeline {
             const _melBaseOffset = this._melPostprocessFrameOffset(segNotes.length > 0 ? segNotes[0].start : 0);
 
             const sequences = this.notesToSequences(segNotes, bpm, f0Envelope, pitchCurveF0, f0Shift, pitchCurveOffsetSec);
+            this._currentChunkPlanCtx = this._buildChunkPlanCtx(sequences);
             let totalFrames = sequences.f0Ids.length;
 
             if (totalFrames === 0) {
@@ -4795,15 +5193,14 @@ class OnnxSVSPipeline {
                 const segmentAudios = []; // {frameStart, audio}
 
                 const onChunkMel = async (chunkInfo) => {
-                    const { frameStart, frameEnd, melData, isLast } = chunkInfo;
-                    const segFrames = frameEnd - frameStart;
-                    const segF0 = this._currentF0Hz ? this._currentF0Hz.subarray(frameStart, frameEnd) : null;
+                    const { frameStart, frameEnd, contextStart, isLast } = chunkInfo;
                     const sampleOffsetBase = frameStart * HOP_SIZE;
                     // 流式 chunk 与整段结果听感一致：对每个推送的 chunk 应用非人声区域静音。
                     // 旧版只对最终拼装的 audioData 静音（写入缓存），实时播放的 chunk 未静音，
                     // rest 区域的扩散噪声会直接播出（杂音），且与缓存重播的听感不一致。
-                    // chunk 边界不会产生额外淡入淡出：跨边界音符的 rawStart<0 / rawEnd>len
-                    // 使 _silenceNonVocalRegions 的 fadeIn/fadeOut 判定为 false。
+                    // chunk 边界不会产生额外淡入淡出：_silenceNonVocalRegions 按全音符表
+                    // 聚簇后与当前缓冲求交，簇跨出缓冲的一侧（rawStart<=0 / rawEnd>=len）
+                    // 不加淡化，相邻 chunk 继续同一乐句。
                     const chunkBaseBeat = (filledNotes[0]?.start || 0);
                     const wrappedOnChunk = (info) => {
                         const chunkStartBeat = chunkBaseBeat +
@@ -4820,10 +5217,14 @@ class OnnxSVSPipeline {
                     };
                     // 窗口化 mel 后处理：左侧读上一 chunk 已提交的最终 mel，右侧仅在
                     // 最后一个 chunk 启用（此前的帧尚非最终数据，不能当真实邻居）。
-                    const segAudio = await this._runVocoderChunkedForSegment(
-                        melData, segFrames, segF0, wrappedOnChunk,
-                        _melBaseOffset + frameStart,
-                        { fullMel: xt.data, totalFrames, startFrame: frameStart, payloadBase: _melBaseOffset, rightFinal: !!isLast },
+                    // 同时把上文（context）喂给 vocoder：接缝处的卷积/ISTFT 不再只看到
+                    // 零填充，消除逐 chunk vocode 的 40~80ms 边缘凹陷。
+                    const segAudio = await this._runVocoderChunkedWithContext(
+                        xt.data, frameStart, frameEnd,
+                        Number.isFinite(contextStart) ? contextStart : frameStart,
+                        this._currentF0Hz, wrappedOnChunk,
+                        _melBaseOffset,
+                        { fullMel: xt.data, totalFrames, payloadBase: _melBaseOffset, rightFinal: !!isLast },
                     );
                     segmentAudios.push({ frameStart, audio: segAudio });
                 };
@@ -4852,6 +5253,8 @@ class OnnxSVSPipeline {
                     audioData = audioData.slice(startSample, endSample);
                 }
                 this._silenceNonVocalRegions(audioData, filledNotes, bpm, filledNotes[0]?.start || 0);
+                // 所有 chunk 拼接完成后再统一做一次峰值/响度归一化（避免逐块 loudnorm 抹平动态）
+                applyFinalOutputGain(audioData, SAMPLE_RATE);
                 const MAX_CACHE_SAMPLES = SAMPLE_RATE * 120;
                 if (audioData.length <= MAX_CACHE_SAMPLES) {
                     this._synthCachePut(cacheKey, audioData);
@@ -4904,7 +5307,7 @@ class OnnxSVSPipeline {
             onProgress(90);
             // 流式 chunk 与整段结果听感一致：对每个推送的 chunk 应用非人声区域静音
             //（与上方分块流式路径、最终 audioData 的静音逻辑对齐）。chunk 是回调专属的
-            // 新切片，原地清零安全；跨 chunk 边界的音符不会产生额外淡入淡出。
+            // 新切片，原地清零安全；跨 chunk 边界的音符由簇跨界判定保护，不会产生额外淡入淡出。
             const _chunkSilenceBaseBeat = filledNotes[0]?.start || 0;
             const _silencingOnChunk = singleSegOnChunk ? (info) => {
                 const chunkStartBeat = _chunkSilenceBaseBeat +
@@ -4927,6 +5330,8 @@ class OnnxSVSPipeline {
             }
 
             this._silenceNonVocalRegions(audioData, filledNotes, bpm, filledNotes[0]?.start || 0);
+            // 整段 vocoder 完成后统一应用一次最终增益（−14 LUFS + true-peak）
+            applyFinalOutputGain(audioData, SAMPLE_RATE);
             const MAX_CACHE_SAMPLES = SAMPLE_RATE * 120; // 2 分钟
             if (audioData.length <= MAX_CACHE_SAMPLES) {
                 this._synthCachePut(cacheKey, audioData);
@@ -4945,7 +5350,26 @@ class OnnxSVSPipeline {
             : 0;
         const totalSamples = Math.floor((totalBeats / bpm) * 60 * SAMPLE_RATE);
         const finalAudio = new Float32Array(totalSamples);
-        const weightSum = new Float32Array(totalSamples);
+
+        // 多 segment 静音按各段**自己的**帧网格施加：段音频的 mel 帧 0 对应
+        // seg.startBeat（seg.notes 已 re-base，首音符相对 0），后续段的起点未必
+        // 落在全曲首音符的帧网格上。旧实现只在最终混音后用 filledNotes 按首音符
+        // 网格静音一次，后续段每个音符的边界最多被切偏 1 帧（20 ms），可削字头/
+        // 字尾。这里在 finalAudio 的段视图上按本地坐标静音：视图原地清零只影响
+        // finalAudio，不会污染分片缓存里共享的原始音频。
+        const mixSegmentAudio = (seg, segAudio, segStartSample) => {
+            const endSample = Math.min(totalSamples, segStartSample + segAudio.length);
+            const copyLen = Math.max(0, endSample - segStartSample);
+            for (let i = 0; i < copyLen; i++) {
+                finalAudio[segStartSample + i] += segAudio[i];
+            }
+            if (copyLen > 0) {
+                this._silenceNonVocalRegions(
+                    finalAudio.subarray(segStartSample, endSample),
+                    seg.notes, bpm, seg.notes.length > 0 ? seg.notes[0].start : 0
+                );
+            }
+        };
 
         // Prompt mel 帧数：与单 segment 路径（_synthesizeImpl 中 `segments.length === 1`
         // 分支里的 ptFrameCount 计算）保持一致，按总帧数 10% 计算，
@@ -4961,16 +5385,10 @@ class OnnxSVSPipeline {
         // _synthesizeSegment 会在自己的长度钳制后按实际 ptFrameCount 再裁一次。
         this._currentPromptSeq = promptSeq;
 
-        const _overlapBeats = (SEGMENT_OVERLAP_SEC / 60) * bpm;
-        const overlapSamples = Math.floor(SEGMENT_OVERLAP_SEC * SAMPLE_RATE);
-
-        const fadeWindow = new Float32Array(overlapSamples);
-        for (let i = 0; i < overlapSamples; i++) {
-            fadeWindow[i] = 0.5 * (1 - Math.cos(Math.PI * i / overlapSamples));
-        }
-
+        // 分数级分段之间**不再重叠**（buildVocalSegments 只按长休止 / 预算切，
+        // 且切点落在静音里），因此这里既不需要交叉淡入淡出窗口，也不需要
+        // weightSum 归一 —— 每个采样点只由一段贡献，直接按绝对起点相加。
         const progressPerSegment = 80 / segments.length;
-
         // WebNN batch=4: pair segments for simultaneous processing
         const useBatch = this.useWebNN && npuDiffBatchSize >= 4 && segments.length > 1;
         // k = 遍历次序（0..order.length-1），由下方 order 映射回原始 segment 下标。
@@ -4980,7 +5398,7 @@ class OnnxSVSPipeline {
         // 副歌高音"的宽音域片段，单一偏移使主歌偏低/副歌偏高，参考音色匹配度差。
         // 多 segment 路径按各 segment 音符中位数相对全局中位数的偏差调整 f0Shift，使每段
         // 中位数都向参考中位数靠拢。调整量上限 ±5 半音，避免段边界处 f0Shift 跳变过大
-        // （相邻段最大差 10 半音，由 SEGMENT_OVERLAP_SEC crossfade 平滑过渡）。
+        // （per-seg 通道保留为 null，实际恒等于全局 f0Shift；无重叠后不再有段间跳变）。
         // 仅在 autoShift 启用且多 segment 时生效；pitchShift 模式（用户指定固定偏移）不改。
         // 保留绝对 MIDI 音高：autoShift 是全局的，不按子段调整。
         // per-seg 调整通道保留为 null（_computeSegF0Shift 见到 null 即返回全局值）。
@@ -5045,6 +5463,23 @@ class OnnxSVSPipeline {
                 filledNotes.length > 0 ? filledNotes[0].start : 0,
                 totalSamples, onChunkAudio)
             : null;
+
+        // 多 segment 流式预览的 segment 音频也必须是静音后处理过的视图：
+        // 否则 fragment 预览在长休止/段内空隙会播出 diffusion 噪声，与导出不一致。
+        // 推副本，避免改动写回分片缓存里的原始音频。
+        const emitSegmentStream = (idx, seg, audio) => {
+            if (!streamEmitter) return;
+            if (!audio || audio.length === 0) {
+                streamEmitter.segmentDone(idx, audio);
+                return;
+            }
+            const copy = audio.slice();
+            this._silenceNonVocalRegions(
+                copy, seg.notes, bpm,
+                seg.notes && seg.notes.length > 0 ? seg.notes[0].start : 0
+            );
+            streamEmitter.segmentDone(idx, copy);
+        };
 
         // ===== 分段遍历顺序：优先推理变动处 =====
         // 未命中分片缓存的 segment 即"被用户改动的分段"，也只有它们需要真正跑
@@ -5123,35 +5558,18 @@ class OnnxSVSPipeline {
 
                 // 流式推送：两段完成后入队（发射器内部按时间序门控）
                 if (streamEmitter) {
-                    streamEmitter.segmentDone(segIdx, pairResult[0].audio);
-                    streamEmitter.segmentDone(segIdx + 1, pairResult[1].audio);
+                    emitSegmentStream(segIdx, segments[segIdx], pairResult[0].audio);
+                    emitSegmentStream(segIdx + 1, segments[segIdx + 1], pairResult[1].audio);
                 }
 
-                // Write both segments' audio to finalAudio
+                // Write both segments' audio to finalAudio（分段不重叠，直接按绝对起点相加）
                 for (let si = 0; si < 2; si++) {
                     const seg = segments[segIdx + si];
                     const segResult = pairResult[si];
                     if (segResult.audio.length === 0) continue;
 
                     const segStartSample = Math.floor((seg.startBeat / bpm) * 60 * SAMPLE_RATE);
-                    const segAudio = segResult.audio;
-                    const segSamples = segAudio.length;
-                    const hasOverlap = (segIdx + si) > 0 && seg.startBeat < segments[segIdx + si - 1].endBeat;
-
-                    for (let i = 0; i < segSamples; i++) {
-                        const outIdx = segStartSample + i;
-                        if (outIdx >= totalSamples) break;
-                        let w = 1.0;
-                        if (hasOverlap && i < overlapSamples) w = fadeWindow[i];
-                        if (segIdx + si < segments.length - 1 && seg.endBeat > segments[segIdx + si + 1].startBeat) {
-                            const remainingSamples = segSamples - i;
-                            if (remainingSamples <= overlapSamples) {
-                                w = Math.min(w, 1.0 - fadeWindow[overlapSamples - remainingSamples]);
-                            }
-                        }
-                        finalAudio[outIdx] += segAudio[i] * w;
-                        weightSum[outIdx] += w;
-                    }
+                    mixSegmentAudio(seg, segResult.audio, segStartSample);
                 }
 
                 // GPU 排空点 3：多 segment 之间等待 DML 回收上段 vocoder 的 GPU 资源
@@ -5200,35 +5618,13 @@ class OnnxSVSPipeline {
             // 流式推送：完成后入队（含缓存命中与空结果，发射器内部按时间序门控；
             // 乱序完成时先缓冲，前面的 segment 发射完才轮到本段）
             if (streamEmitter) {
-                streamEmitter.segmentDone(segIdx, segResult.audio);
+                emitSegmentStream(segIdx, seg, segResult.audio);
             }
 
             if (segResult.audio.length === 0) continue;
 
             const segStartSample = Math.floor((seg.startBeat / bpm) * 60 * SAMPLE_RATE);
-            const segAudio = segResult.audio;
-            const segSamples = segAudio.length;
-
-            const hasOverlap = segIdx > 0 && seg.startBeat < segments[segIdx - 1].endBeat;
-
-            for (let i = 0; i < segSamples; i++) {
-                const outIdx = segStartSample + i;
-                if (outIdx >= totalSamples) break;
-
-                let w = 1.0;
-                if (hasOverlap && i < overlapSamples) {
-                    w = fadeWindow[i];
-                }
-                if (segIdx < segments.length - 1 && seg.endBeat > segments[segIdx + 1].startBeat) {
-                    const remainingSamples = segSamples - i;
-                    if (remainingSamples <= overlapSamples) {
-                        w = Math.min(w, 1.0 - fadeWindow[overlapSamples - remainingSamples]);
-                    }
-                }
-
-                finalAudio[outIdx] += segAudio[i] * w;
-                weightSum[outIdx] += w;
-            }
+            mixSegmentAudio(seg, segResult.audio, segStartSample);
 
             onProgress(Math.round(vocoderProgressStart + vocoderProgressRange));
             // GPU 排空点 3：多 segment 之间等待 DML 回收上段 vocoder 的 GPU 资源
@@ -5241,13 +5637,8 @@ class OnnxSVSPipeline {
         // 不会走到这里）。
         if (streamEmitter) streamEmitter.assertComplete();
 
-        for (let i = 0; i < totalSamples; i++) {
-            if (weightSum[i] > 1e-8) {
-                finalAudio[i] /= weightSum[i];
-            }
-        }
-
-        normalizePeakTo(finalAudio, totalSamples);
+        // 全曲最终成品统一应用一次峰值/响度归一化（各 segment 已清空缓存原始音频）
+        applyFinalOutputGain(finalAudio, SAMPLE_RATE);
 
         // 多 segment 路径修复：截取从 filledNotes[0].start 开始的紧致 buffer，
         // 使返回值语义与单 segment 一致（audioData[0] ↔ notes[0].start 的音频）。
@@ -5257,7 +5648,8 @@ class OnnxSVSPipeline {
         const audioData = firstNoteStartSample > 0
             ? finalAudio.subarray(firstNoteStartSample)
             : finalAudio;
-        this._silenceNonVocalRegions(audioData, filledNotes, bpm, filledNotes[0]?.start || 0);
+        // 静音已在每段混入时按各段本地帧网格完成（见 mixSegmentAudio），这里不再
+        // 按全曲首音符网格二次静音（那会把后续段边界切偏并重复淡化边缘）。
         const MAX_CACHE_SAMPLES = SAMPLE_RATE * 120;
         if (audioData.length <= MAX_CACHE_SAMPLES) {
             this._synthCachePut(cacheKey, audioData);

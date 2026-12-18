@@ -3,6 +3,7 @@ const { lazyOrt: ort } = require('../ortRuntime.js');
 const { SAMPLE_RATE, HOP_SIZE, MEL_DIM, EMBED_DIM, COND_DIM, F0_BIN, F0_MIN, NPU_STATIC_SEQ_LEN } = require('./constants');
 const { createFloatTensor, outputToFloat32, disposeTensor, gpuDrainLong } = require('./utils');
 const { isRestNote } = require('./audioSegmentation');
+const { extractTokenStarts } = require('./chunkPlan');
 const { resolveChineseContextReadings, CJK_SINGLE } = require('./zhG2pContext');
 
 // 纯汉字歌词（不含假名/拉丁字母/数字）。日语片段里的汉字按 JP 词典读，
@@ -126,8 +127,8 @@ class Preprocessing {
             // median statistics — stray voiced values in rests skew it).
             for (const note of notes) {
                 if (!this.isUnvoicedNote(note) && note.pitch > 0) continue;
-                const startFrame = Math.floor(note.start * framesPerBeat);
-                const endFrame = Math.min(totalFrames, Math.floor((note.start + note.duration) * framesPerBeat));
+                const startFrame = Math.round(note.start * framesPerBeat);
+                const endFrame = Math.min(totalFrames, Math.round((note.start + note.duration) * framesPerBeat));
                 const fillStart = Math.max(0, startFrame);
                 if (fillStart < endFrame) f0.fill(0, fillStart, endFrame);
             }
@@ -146,8 +147,8 @@ class Preprocessing {
                 effectivePitch = note.pitch + semitoneShift;
             }
             const freq = this.midiToFreq(effectivePitch);
-            const startFrame = Math.floor(note.start * framesPerBeat);
-            const endFrame = Math.min(totalFrames, Math.floor((note.start + note.duration) * framesPerBeat));
+            const startFrame = Math.round(note.start * framesPerBeat);
+            const endFrame = Math.min(totalFrames, Math.round((note.start + note.duration) * framesPerBeat));
             // TypedArray.fill 走原生填充；钳制起点兼容音符起点为负/越界的情况
             // （旧标量循环对越界区间自然不迭代，fill 越界会抛 RangeError）。
             const fillStart = Math.max(0, startFrame);
@@ -439,6 +440,10 @@ class Preprocessing {
 
         const mel2token = this._buildMel2token(phLocations, newPhonemes.length, totalFrames);
 
+        // ---- 分块边界候选（供 chunkPlan 吸附，唯一真源）----
+        // 音素起点：mel2token 变化处，至少保证不会把单个音素劈成两半。
+        const tokenStarts = extractTokenStarts(mel2token, totalFrames);
+
         // ---- F0 逐帧序列 ----
         // 帧基准统一为「累积时长后 round」，与 _buildMel2token 里 phLocations 的 dur
         // （:258，对齐官方 data_processor.preprocess）完全一致。旧实现用
@@ -454,6 +459,25 @@ class Preprocessing {
             const endFrame = Math.max(startFrame, Math.min(totalFrames, Math.round((durSumBefore + durationSec) * fps)));
             noteRanges[i] = { startFrame, endFrame };
             durSumBefore += durationSec;
+        }
+
+        // ---- 分块边界候选：音符起点 / 乐句起点 / 休止段 ----
+        // 优先级见 chunkPlan.js：乐句起点（前一音符是休止）> 音符起点 > 音素起点 > 休止中点。
+        // 这样分块永远切在"起唱处"而不是持续元音中间，块首也不会是半截音素。
+        const noteOnsetFrames = [];
+        const phraseOnsetFrames = [];
+        const restRanges = [];
+        for (let i = 0; i < notes.length; i++) {
+            const note = notes[i];
+            const { startFrame, endFrame } = noteRanges[i];
+            const silent = this.isUnvoicedNote(note) || !(note.pitch > 0);
+            if (silent) restRanges.push({ start: startFrame, end: endFrame });
+            if (endFrame <= startFrame) continue;
+            noteOnsetFrames.push(startFrame);
+            const prevSilent = i === 0
+                || this.isUnvoicedNote(notes[i - 1])
+                || !(notes[i - 1].pitch > 0);
+            if (prevSilent && !silent) phraseOnsetFrames.push(startFrame);
         }
 
         const hasPitchCurve = !!(pitchCurveF0 && pitchCurveF0.length > 0);
@@ -482,12 +506,16 @@ class Preprocessing {
             }
 
             const noteStartSec = (note.start / bpm) * 60;
+            // 与 noteRanges 同一取整口径：音符起点先 round 到帧，再按帧内偏移
+            // 直接索引。旧实现对带小数的绝对时间戳 floor，BPM 非整除时（如 90
+            // BPM 第 2/5/8 拍）整段 F0 曲线滞后 1 帧（20 ms），字头拿到上一帧
+            // 音高/颤音相位。
+            const baseSrcFrame = Math.round((noteStartSec + pitchCurveOffsetSec) * fps);
             for (let f = range.startFrame; f < range.endFrame; f++) {
                 // 多 segment 路径：segmentNotes.start 相对 segStart，需加
                 // pitchCurveOffsetSec 才是 pitchCurveF0 的绝对时间轴。
                 const relFrame = f - range.startFrame;
-                const absTimeSec = noteStartSec + pitchCurveOffsetSec + relFrame * HOP_SIZE / SAMPLE_RATE;
-                const srcFrame = Math.floor(absTimeSec * SAMPLE_RATE / HOP_SIZE);
+                const srcFrame = baseSrcFrame + relFrame;
                 // 曲线里的 0 是清音，必须保留：f0-import 导入的真实 F0 自带 0。
                 // 旧实现在这里回退 noteFreq，把辅音/声母强制浊音化，同时堵死了
                 // 唯一能携带清音信息的入口。越界同样按清音处理，不再填平直音高。
@@ -539,6 +567,11 @@ class Preprocessing {
             noteTypeSeq,
             mel2token,
             tokenCount,
+            // 分块边界候选（chunkPlan 消费；纯附加字段，不影响既有调用方）
+            tokenStarts,
+            noteOnsetFrames,
+            phraseOnsetFrames,
+            restRanges,
         };
     }
 
@@ -814,34 +847,52 @@ class Preprocessing {
         const promptStartSec = 0;
         const promptEndSec = promptFrames * HOP_SIZE / SAMPLE_RATE;
 
-        // notesToSequences 按 duration 累加打包，不读 start；必须把 [0, promptEndSec]
-        // 之间的空隙（含前导静音/尾静音）补成 <SP> rest，保证 token 时间轴与
-        // prompt mel 严格对齐。
+        // notesToSequences 按 duration 累加打包，不读 start；必须把
+        // [0, promptEndSec] 之间的空隙（含前导静音/尾静音）补成 <SP> rest，
+        // 保证 token 时间轴与 prompt mel 严格对齐。
+        //
+        // 先在 50Hz 帧网格上量化每个音符的起止帧，再按帧差生成连续片段：
+        // 旧实现用 gap > 0.02s 才补休止，≤1 帧的小空隙会被直接丢弃并让后续
+        // token 整体前移（多个小空隙累积成可感知错位）。量化到帧后任何非零
+        // 空隙都以一整帧/多帧休止保留，token 帧位与参考 mel 一一对齐。
+        const fps = SAMPLE_RATE / HOP_SIZE;
         const clipped = [];
-        let cursor = promptStartSec;
+        let cursorFrame = 0;
         const sorted = notes
             .filter(n => n.endSec > promptStartSec && n.startSec < promptEndSec)
             .sort((a, b) => a.startSec - b.startSec);
         for (const n of sorted) {
-            const s = Math.max(n.startSec, promptStartSec, cursor);
-            const e = Math.min(n.endSec, promptEndSec);
+            const rawStartFrame = Math.round(n.startSec * fps);
+            const rawEndFrame = Math.round(n.endSec * fps);
+            const s = Math.max(rawStartFrame, cursorFrame, 0);
+            const e = Math.min(rawEndFrame, promptFrames);
             if (e <= s) continue;
-            if (s - cursor > 0.02) {
-                clipped.push({ lyric: '', pitch: 0, start: cursor - promptStartSec, duration: s - cursor, noteType: 1 });
+            if (s > cursorFrame) {
+                clipped.push({
+                    lyric: '', pitch: 0,
+                    start: cursorFrame / fps,
+                    duration: (s - cursorFrame) / fps,
+                    noteType: 1,
+                });
             }
             clipped.push({
                 lyric: n.lyric,
                 pitch: n.pitch,
-                start: s - promptStartSec,
-                duration: e - s,
+                start: s / fps,
+                duration: (e - s) / fps,
                 noteType: n.noteType,
                 isSlur: n.isSlur,
                 isContinuation: n.isContinuation,
             });
-            cursor = e;
+            cursorFrame = e;
         }
-        if (promptEndSec - cursor > 0.02) {
-            clipped.push({ lyric: '', pitch: 0, start: cursor - promptStartSec, duration: promptEndSec - cursor, noteType: 1 });
+        if (cursorFrame < promptFrames) {
+            clipped.push({
+                lyric: '', pitch: 0,
+                start: cursorFrame / fps,
+                duration: (promptFrames - cursorFrame) / fps,
+                noteType: 1,
+            });
         }
         if (clipped.length === 0) return unchanged;
         // 没有任何歌词（只有 <SP>/空 lyric）时，prompt token 会全部是休止，

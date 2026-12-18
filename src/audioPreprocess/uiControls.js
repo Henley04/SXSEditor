@@ -333,7 +333,7 @@ export function showPromptDialog(title, defaultValue, onConfirm) {
   cancelBtn.addEventListener('click', () => close(null));
   okBtn.addEventListener('click', () => close(input.value));
   input.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') close(input.value);
+    if (e.key === 'Enter' && !e.isComposing) close(input.value);
     if (e.key === 'Escape') close(null);
   });
 

@@ -970,7 +970,7 @@ export function generateAutoPitchPoints() {
   // 未激活的重叠 note 不作为音高曲线锚点
   const inactiveIds = getCachedInactiveNoteIds(notes);
   const activeNotes = inactiveIds.size > 0 ? notes.filter(n => !inactiveIds.has(n.id)) : notes;
-  const sortedNotes = [...activeNotes].sort((a, b) => a.start - b.start);
+  const sortedNotes = activeNotes.toSorted((a, b) => a.start - b.start);
   const points = [];
   for (let i = 0; i < sortedNotes.length; i++) {
     const note = sortedNotes[i];
@@ -1149,7 +1149,7 @@ export function computeVibratoOffset(note, time) {
 export function getSortedAnchorPoints() {
   const pitchCurve = getPitchCurve();
   if (getSortedAnchorPointsCacheVersion() !== getPitchCurveVersion()) {
-    setSortedAnchorPointsCache([...pitchCurve.anchorPoints].sort((a, b) => a.time - b.time));
+    setSortedAnchorPointsCache(pitchCurve.anchorPoints.toSorted((a, b) => a.time - b.time));
     setSortedAnchorPointsCacheVersion(getPitchCurveVersion());
   }
   return getSortedAnchorPointsCache();

@@ -13,8 +13,9 @@
  *
  * 约束：所有派生键必须与拆分前**逐字节一致**，否则老缓存会命中错误音频。
  * 下方金值取自拆分前的实现（由 /tmp/gen_golden.cjs 生成并 diff 验证）。
- * 注：audioSegmentation 的 jpMapVersion 是有意的手动版本盐（当前 5 = 等分帧分配 +
- * JP 不再逐 mora 加 SEP + 独立 ー 按延音），每次递增都要同步刷新这里的金值。
+ * 注：audioSegmentation 的 jpMapVersion / gapFillVersion 是有意的手动版本盐（当前
+ * jpm5 = 等分帧分配 + JP 不再逐 mora 加 SEP + 独立 ー 按延音；gf3 = fillNoteGaps
+ * 对齐官方 0.2 s 阈值（<=0.2 s 间隙并入前音符、连续 <SP> 合并）），每次递增都要同步刷新这里的金值。
  */
 const { expect } = require('chai');
 const { AudioSegmentation } = require('../src/inference/pipeline/audioSegmentation.js');
@@ -23,16 +24,16 @@ const { computePromptCondSignature } = require('../src/shared/promptCondSignatur
 
 const GOLDEN = {
   empty: {
-    mel: '0_120_0_0_0_p0_0_0_0_0_32_3_0.75_false_0_base_noid_dc0_0_0_ss0_pcmanual_pmbase_bebuiltin_jpm5',
-    synth: '0_120_0_0_0_p0_0_0_0_0_32_3_0.75_false_0_base_noid_dc0_0_0_ss0_pcmanual_pmbase_bebuiltin_jpm5_mpoff',
+    mel: '0_120_0_0_0_p0_0_0_0_0_32_3_0.75_false_0_base_noid_dc0_0_0_ss0_pcmanual_pmbase_bebuiltin_jpm5_jpen-phonemes_gf3_ln1_aa0_vcf0_vof0',
+    synth: '0_120_0_0_0_p0_0_0_0_0_32_3_0.75_false_0_base_noid_dc0_0_0_ss0_pcmanual_pmbase_bebuiltin_jpm5_jpen-phonemes_gf3_ln1_aa0_vcf0_vof0_mpoff',
   },
   basic: {
-    mel: '-861480846_120_0_0_0_p0_0_0_0_0_32_3_0.75_false_0_base_noid_dc0_0_0_ss0_pcmanual_pmbase_bebuiltin_jpm5',
-    synth: '-861480846_120_0_0_0_p0_0_0_0_0_32_3_0.75_false_0_base_noid_dc0_0_0_ss0_pcmanual_pmbase_bebuiltin_jpm5_mpoff',
+    mel: '-861480846_120_0_0_0_p0_0_0_0_0_32_3_0.75_false_0_base_noid_dc0_0_0_ss0_pcmanual_pmbase_bebuiltin_jpm5_jpen-phonemes_gf3_ln1_aa0_vcf0_vof0',
+    synth: '-861480846_120_0_0_0_p0_0_0_0_0_32_3_0.75_false_0_base_noid_dc0_0_0_ss0_pcmanual_pmbase_bebuiltin_jpm5_jpen-phonemes_gf3_ln1_aa0_vcf0_vof0_mpoff',
   },
   full: {
-    mel: '1713188348_137.5_204989941_-1968941887_2007683831_p-1775776066_804296314_-1735048818_-926723977_80_30_3.5_0.8_true_2_ja_s1_dc1_500_50_ss1_pcscore_pmfp16_beplugin:p:k_jpm5_rt12345',
-    synth: '1713188348_137.5_204989941_-1968941887_2007683831_p-1775776066_804296314_-1735048818_-926723977_80_30_3.5_0.8_true_2_ja_s1_dc1_500_50_ss1_pcscore_pmfp16_beplugin:p:k_jpm5_rt12345_mp10:0.5000:120:1226524137:1834319480:135440533:-759547432',
+    mel: '1713188348_137.5_204989941_-1968941887_2007683831_p-1775776066_804296314_-1735048818_-926723977_80_30_3.5_0.8_true_2_ja_s1_dc1_500_50_ss1_pcscore_pmfp16_beplugin:p:k_jpm5_jpen-phonemes_gf3_ln1_aa0_vcf0_vof0_rt12345',
+    synth: '1713188348_137.5_204989941_-1968941887_2007683831_p-1775776066_804296314_-1735048818_-926723977_80_30_3.5_0.8_true_2_ja_s1_dc1_500_50_ss1_pcscore_pmfp16_beplugin:p:k_jpm5_jpen-phonemes_gf3_ln1_aa0_vcf0_vof0_rt12345_mp10:0.5000:120:1226524137:1834319480:135440533:-759547432',
   },
 };
 

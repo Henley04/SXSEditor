@@ -247,9 +247,15 @@ describe('Cross-Module Integration Tests', () => {
     });
 
     it('should produce valid sequences for each segment of a long audio', () => {
-      // 40 beats at bpm=60 = 40s > 30s threshold
+      // 分数级分段只按**静音**断开（时间预算已退化为 800s 安全阀）：
+      // 用长休止（beat 40~44，@60bpm = 4s）制造两个 segment。
       const notes = [];
       for (let i = 0; i < 40; i++) {
+        notes.push({ start: i, duration: 1, pitch: 60 + (i % 12), lyric: 'a' });
+      }
+      // 显式长休止（4 拍 @60bpm = 4s > LONG_REST_SEC）→ 分段点
+      notes.push({ start: 40, duration: 4, pitch: 0, lyric: '<SP>', noteType: 1 });
+      for (let i = 44; i < 100; i++) {
         notes.push({ start: i, duration: 1, pitch: 60 + (i % 12), lyric: 'a' });
       }
       const segments = seg.buildVocalSegments(notes, 60);
@@ -264,14 +270,25 @@ describe('Cross-Module Integration Tests', () => {
       }
     });
 
-    it('should keep segment boundaries contiguous (no gap, no overlap beyond SEGMENT_OVERLAP)', () => {
+    it('should keep segment boundaries contiguous (no gap, no overlap)', () => {
       const notes = [];
-      for (let i = 0; i < 50; i++) notes.push({ start: i, duration: 1, pitch: 60, lyric: 'a' });
+      for (let i = 0; i < 60; i++) notes.push({ start: i, duration: 1, pitch: 60, lyric: 'a' });
+      notes.push({ start: 60, duration: 4, pitch: 0, lyric: '<SP>', noteType: 1 });
+      for (let i = 64; i < 120; i++) notes.push({ start: i, duration: 1, pitch: 60, lyric: 'a' });
       const segments = seg.buildVocalSegments(notes, 60);
+      expect(segments.length).to.be.greaterThan(1);
       for (let i = 1; i < segments.length; i++) {
-        // overlap 2s → 下一段 startBeat 应在 [prev.endBeat - 2 - epsilon, prev.endBeat]
-        expect(segments[i].startBeat).to.be.at.most(segments[i - 1].endBeat);
-        expect(segments[i].startBeat).to.be.at.least(segments[i - 1].endBeat - 3); // overlap ≤ 2 + tolerance
+        // 分数级分段**绝不重叠**（旧的 2s 重叠会让同一批音符被唱两遍）。
+        // 但长休止的中心会被裁掉（省算力、避免在静音里幻觉），
+        // 所以相邻段之间允许存在**位于休止内**的空隙。
+        expect(segments[i].startBeat).to.be.at.least(segments[i - 1].endBeat);
+        const gapStart = segments[i - 1].endBeat;
+        const gapEnd = segments[i].startBeat;
+        if (gapEnd > gapStart) {
+          const rest = notes.find(n => n.lyric === '<SP>'
+            && gapStart >= n.start - 1e-6 && gapEnd <= n.start + n.duration + 1e-6);
+          expect(rest, '段间空隙必须落在长休止内').to.not.equal(undefined);
+        }
       }
     });
 

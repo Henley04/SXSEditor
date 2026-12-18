@@ -43,12 +43,29 @@ export async function runVocoder({ xtData, totalFrames, floatType, npuVocoderBat
     let vocChunkCount = 0, vocInferTotal = 0, vocPrepTotal = 0, vocPostTotal = 0;
 
     const effectiveVocChunk = (vocoderChunkFrames && vocoderChunkFrames > 0) ? vocoderChunkFrames : VOCODER_CHUNK_FRAMES;
-    const vocSeqLen = useStaticShapes ? NPU_VOCODER_SEQ_LEN : totalFrames;
     const maxSingleChunk = useStaticShapes ? NPU_VOCODER_SEQ_LEN : effectiveVocChunk;
 
-    if (totalFrames <= maxSingleChunk) {
+    // Static NPU shape pads to NPU_VOCODER_SEQ_LEN and loses 480 tail samples;
+    // at exactly the full length use the segmented path so the tail is covered.
+    if (useStaticShapes ? totalFrames < NPU_VOCODER_SEQ_LEN : totalFrames <= maxSingleChunk) {
         const tVocPrep = performance.now();
-        const paddedMel = useStaticShapes ? padToLength(xtData, vocSeqLen * MEL_DIM) : xtData;
+        // Dynamic vocoder output is seq_len*HOP - 480 samples (ISTFT trim).
+        // Feed one extra right-context frame (repeat last frame) so the output
+        // still covers the full totalFrames*HOP timeline without a 20 ms tail gap.
+        const vocSeqLen = useStaticShapes
+            ? NPU_VOCODER_SEQ_LEN
+            : (totalFrames > 0 ? totalFrames + 1 : 0);
+        let paddedMel;
+        if (useStaticShapes) {
+            paddedMel = padToLength(xtData, vocSeqLen * MEL_DIM);
+        } else {
+            paddedMel = new Float32Array(vocSeqLen * MEL_DIM);
+            paddedMel.set(xtData.subarray(0, totalFrames * MEL_DIM), 0);
+            if (totalFrames > 0) {
+                const lastOff = (totalFrames - 1) * MEL_DIM;
+                paddedMel.set(xtData.subarray(lastOff, lastOff + MEL_DIM), totalFrames * MEL_DIM);
+            }
+        }
         const melTensor = createFloatTensor(floatType, paddedMel, [1, vocSeqLen, MEL_DIM]);
         const vocPrepMs = performance.now() - tVocPrep;
 
@@ -64,10 +81,12 @@ export async function runVocoder({ xtData, totalFrames, floatType, npuVocoderBat
             const waveformRaw = vocoderResults['waveform'];
             const waveform = outputToFloat32(waveformRaw);
             // Vocoder ISTFT Conv + Slice 产生略少于 seq_len*HOP_SIZE 的样本
-            // 实际输出 = seq_len*HOP_SIZE - VOCODER_OUTPUT_TRIM_SAMPLES
-            const trimmed = waveform.subarray(0, Math.min(waveform.length, totalSamples));
-            // float32 输出下 waveform 是张量数据视图，slice() 取独立副本后即可释放张量
-            audioData = trimmed.slice(); // TypedArray.slice() 比 Array.from() 快得多
+            // 实际输出 = seq_len*HOP_SIZE - VOCODER_OUTPUT_TRIM_SAMPLES。
+            // 始终返回完整 totalSamples 长度（不足部分零填充，避免 waveform
+            // 视图越界产生 NaN 或段尾缩短）。
+            const copyLen = Math.min(waveform.length, totalSamples);
+            audioData = new Float32Array(totalSamples);
+            if (copyLen > 0) audioData.set(waveform.subarray(0, copyLen), 0);
             const vocPostMs = performance.now() - tVocPost;
 
             vocChunkCount = 1;

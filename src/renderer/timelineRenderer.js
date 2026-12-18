@@ -1470,7 +1470,7 @@ export function renderSingerList() {
   if (renderSingerList._cacheKey === cacheKey && dom.singerListEl.childElementCount > 0) return;
   renderSingerList._cacheKey = cacheKey;
 
-  dom.singerListEl.innerHTML = '';
+  dom.singerListEl.replaceChildren();
   // 空工程时左栏只有一个入口：把虚线 CTA 放大，同时收起标题栏的 +。
   // 两个按钮做同一件事却并排放着，用户要先判断"点哪个"，而这时根本没有内容
   // 需要管理，多出来的入口只增加决策成本。有歌手后 + 自动回来。
@@ -1581,7 +1581,7 @@ export function renderSingerList() {
       }
 
       input.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') {
+        if (e.key === 'Enter' && !e.isComposing) {
           commitTrackNameEdit(singer, input.value.trim());
           state.editingTrackNameId = null;
           renderSingerList();

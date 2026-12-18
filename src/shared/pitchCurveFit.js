@@ -232,7 +232,7 @@ export function anchorFitError(anchors, reference) {
   if (!anchors || anchors.length === 0 || !reference || reference.length === 0) {
     return { maxErrCents: 0, rmsCents: 0 };
   }
-  const sorted = anchors.slice().sort((a, b) => a.time - b.time);
+  const sorted = anchors.toSorted((a, b) => a.time - b.time);
   const eff = buildEffectiveValues(sorted, 'pitch');
   let maxErr = 0, sumSq = 0, cnt = 0;
   for (const f of reference) {

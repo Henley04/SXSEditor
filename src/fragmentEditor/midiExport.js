@@ -57,7 +57,7 @@ export function encodeFragmentMidi(notes, bpm, trackName = 'Fragment', timeSigna
     }
     const stepTicks = Math.max(1, Math.round(PPQ / 4));
     const lastTick = Math.round(lastBeat * PPQ);
-    const sorted = notes.slice().sort((a, b) => a.start - b.start);
+    const sorted = notes.toSorted((a, b) => a.start - b.start);
     for (let tick = 0; tick <= lastTick; tick += stepTicks) {
       const beat = tick / PPQ;
       let pitch;

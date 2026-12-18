@@ -92,9 +92,10 @@ let _activeFragmentStreamId = null;
 const _fragmentStreamTasks = new Map();
 function _withSynthMutex(fn, cancellable) {
   const prev = _synthMutex;
-  let release;
   _synthBusy++;
-  _synthMutex = new Promise((r) => { release = r; });
+  const mutex = Promise.withResolvers();
+  const release = mutex.resolve;
+  _synthMutex = mutex.promise;
   const p = prev.then(async () => {
     if (cancellable) _activeCancellable = cancellable;
     try {

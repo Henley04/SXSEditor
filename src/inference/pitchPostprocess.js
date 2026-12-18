@@ -27,7 +27,7 @@ function midiToHz(midi) {
 
 function medianOf(arr) {
   if (arr.length === 0) return 0;
-  const s = arr.slice().sort((a, b) => a - b);
+  const s = arr.toSorted((a, b) => a - b);
   const m = s.length >> 1;
   return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
 }

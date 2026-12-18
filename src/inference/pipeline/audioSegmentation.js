@@ -1,4 +1,4 @@
-const { LONG_AUDIO_THRESHOLD_SEC, SEGMENT_MIN_SEC, SEGMENT_MAX_SEC, SEGMENT_OVERLAP_SEC } = require('./constants');
+const { REGION_MAX_SEC } = require('./constants');
 // 哈希算法与渲染层签名共用一份（src/shared/hashSignature.js）。
 // 这里保留 hashArray 方法名：调用点遍布本文件与 index.js，改名没有收益。
 const { hashNumberArray } = require('../../shared/hashSignature.js');
@@ -10,6 +10,24 @@ const { computePromptCondSignature } = require('../../shared/promptCondSignature
 // buildVocalSegments() and splitLongRestRegions().
 const LONG_REST_SEC = 1.5;
 const REST_CONTEXT_SEC = 0.15;
+
+// 最短显式休止时长：对齐官方 preprocess/tools/midi_parser.py 的
+// SILENCE_THRESHOLD_SEC = 0.2 s。官方 midi2notes 只有间隙 > 0.2 s 才生成
+// 显式 <SP> 休止音符；<= 0.2 s 的间隙（含 88 BPM 下 0.012 拍=8.2 ms 的微小
+// 空隙）一律并入前一个音符的时值，不生成 <SP>。这样既对齐官方训练分布，
+// 也避免累积取整把 sub-frame 休止随机占成 1 帧、挤占下一音符帧位。
+const SILENCE_THRESHOLD_SEC = 0.2;
+const MIN_GAP_BEATS = 0.01;
+
+/**
+ * 判定间隙是否生成显式 <SP> 休止的拍阈值（对齐官方 0.2 s）。
+ * - 已知 bpm 时取 max(0.01 拍, 0.2 s 对应拍数)；
+ * - 未提供 bpm 时退回旧下限 0.01 拍（兼容直接调用）。
+ */
+function minRestGapBeats(bpm) {
+    if (!(Number.isFinite(bpm) && bpm > 0)) return MIN_GAP_BEATS;
+    return Math.max(MIN_GAP_BEATS, (SILENCE_THRESHOLD_SEC * bpm) / 60);
+}
 
 /**
  * 唯一休止判据（rest = 不参与演唱内容的音符）。
@@ -52,37 +70,76 @@ function isRestNote(note) {
  */
 class AudioSegmentation {
     /**
-     * Fill gaps between notes with rest notes
+     * Fill gaps between notes with rest notes.
+     *
+     * 对齐官方 midi_parser.SILENCE_THRESHOLD_SEC = 0.2 s：
+     * - 间隙 > 0.2 s：插入显式 `<SP>` 休止音符（pitch=0 / noteType=1）；
+     * - 间隙 <= 0.2 s：并入前一个音符的时值，不生成 `<SP>`（包括 88 BPM 下
+     *   0.012 拍=8.2 ms 的微小空隙）。
+     * 连续休止音符按官方 DataProcessor.merge_phoneme() 的规则合并为一个。
+     *
+     * @param {Array} notes
+     * @param {number} [bpm] - 提供时按官方 0.2 s 阈值判定；缺省退回 0.01 拍下限。
      */
-    fillNoteGaps(notes) {
+    fillNoteGaps(notes, bpm) {
         if (!notes || notes.length <= 1) return notes;
 
-        const sorted = [...notes].sort((a, b) => a.start - b.start);
+        const sorted = notes.toSorted((a, b) => a.start - b.start);
+        const gapThreshold = minRestGapBeats(bpm);
         const result = [sorted[0]];
         let currentTime = sorted[0].start + sorted[0].duration;
 
         for (let i = 1; i < sorted.length; i++) {
             const note = sorted[i];
             const gap = note.start - currentTime;
-            if (gap > 0.01) {
-                // Preserve the complete score timeline. Long rests must remain
-                // represented here so sequence duration and following note
-                // positions are not compressed. buildVocalSegments() is the
-                // layer responsible for excluding long rests from inference.
-                result.push({
-                    lyric: '<SP>',
-                    pitch: 0,
-                    noteType: 1,
-                    isGeneratedRest: true,
-                    start: currentTime,
-                    duration: gap,
-                });
+            if (gap > 0) {
+                if (gap > gapThreshold) {
+                    // Preserve the complete score timeline. Long rests must remain
+                    // represented here so sequence duration and following note
+                    // positions are not compressed. buildVocalSegments() is the
+                    // layer responsible for excluding long rests from inference.
+                    result.push({
+                        lyric: '<SP>',
+                        pitch: 0,
+                        noteType: 1,
+                        isGeneratedRest: true,
+                        start: currentTime,
+                        duration: gap,
+                    });
+                } else {
+                    // 微小间隙并入前音符，时间轴既不压缩也不产生 <SP> 帧。
+                    const prev = result[result.length - 1];
+                    if (prev && prev.start + prev.duration <= note.start + 1e-9) {
+                        result[result.length - 1] = {
+                            ...prev,
+                            duration: note.start - prev.start,
+                        };
+                        currentTime = note.start;
+                    }
+                }
             }
             result.push(note);
             currentTime = Math.max(currentTime, note.start + note.duration);
         }
 
-        return result;
+        // 对齐官方 DataProcessor.merge_phoneme()：连续休止合并为一个 <SP> 音符，
+        // 避免连续 SP 音符各自产生 BOW/SP/EOW 序列。
+        const merged = [];
+        for (const note of result) {
+            const prev = merged[merged.length - 1];
+            if (prev && this._isRestNote(prev) && this._isRestNote(note)
+                && note.start <= prev.start + prev.duration + 1e-9) {
+                const prevEnd = prev.start + prev.duration;
+                const noteEnd = note.start + note.duration;
+                merged[merged.length - 1] = {
+                    ...prev,
+                    duration: Math.max(prevEnd, noteEnd) - prev.start,
+                };
+            } else {
+                merged.push(note);
+            }
+        }
+        return merged;
     }
 
     /**
@@ -129,7 +186,7 @@ class AudioSegmentation {
         const restContextBeats = REST_CONTEXT_SEC / secondsPerBeat;
         const isRest = (note) => this._isRestNote(note);
 
-        const sorted = [...notes].sort((a, b) => a.start - b.start);
+        const sorted = notes.toSorted((a, b) => a.start - b.start);
         for (const note of sorted) {
             if (!Number.isFinite(note.start) || !Number.isFinite(note.duration) || note.duration <= 0) {
                 throw new RangeError('notes must have finite start and positive duration');
@@ -139,7 +196,9 @@ class AudioSegmentation {
         const hasLongRest = sorted.some(note => isRest(note) && note.duration >= longRestBeats);
         if (!hasLongRest) {
             const end = sorted[sorted.length - 1].start + sorted[sorted.length - 1].duration;
-            return [{ notes: sorted, startBeat: 0, endBeat: end }];
+            // 单个长 region 也必须走预算切分（下面是同一个循环），否则 5 分钟无休止
+            // 的曲子会一次性编码全部帧。
+            return this._applyRegionBudget([{ notes: sorted, startBeat: 0, endBeat: end }], bpm);
         }
 
         const regions = [];
@@ -172,11 +231,70 @@ class AudioSegmentation {
             current.push(note);
         }
         flush();
-        return regions;
+
+        // 预算切分见 _applyRegionBudget（与单 region 分支共用同一实现）。
+        return this._applyRegionBudget(regions, bpm);
     }
 
     /**
-     * Build vocal segments for long audio
+     * 把超过 REGION_MAX_SEC 的 region 按静音切开（绝对 nota 起点、不重叠）。
+     *
+     * 流式路径要求绝对起点（见 splitLongRestRegions 注释），这里只裁区间、
+     * 不 re-base。目的：让 encoder 的输入长度有上界（cond 数组 = frames×1024×4B），
+     * 否则一首 5 分钟、没有长休止的曲子会一次性编码 15000 帧。
+     *
+     * @param {Array<{notes:Array, startBeat:number, endBeat:number}>} regions
+     * @param {number} bpm
+     * @returns {Array<{notes:Array, startBeat:number, endBeat:number}>}
+     */
+    _applyRegionBudget(regions, bpm) {
+        const secondsPerBeat = 60 / bpm;
+        const isRest = (note) => this._isRestNote(note);
+        const out = [];
+        for (const region of regions) {
+            const regionSec = (region.endBeat - region.startBeat) * secondsPerBeat;
+            if (regionSec <= REGION_MAX_SEC) {
+                out.push(region);
+                continue;
+            }
+            const pieces = this._splitRegionByBudget(region.notes, region.startBeat, region.endBeat, bpm);
+            for (const piece of pieces) {
+                const pieceNotes = [];
+                for (const n of region.notes) {
+                    const noteEnd = n.start + n.duration;
+                    if (!(n.start < piece.end && noteEnd > piece.start)) continue;
+                    const clippedStart = Math.max(n.start, piece.start);
+                    const clippedEnd = Math.min(noteEnd, piece.end);
+                    pieceNotes.push({
+                        ...n,
+                        // 绝对起点（不减去 piece.start）：流式混音按 firstNoteStartBeat 定位
+                        start: clippedStart,
+                        duration: Math.max(0.01, clippedEnd - clippedStart),
+                    });
+                }
+                if (!pieceNotes.some(n => !isRest(n))) continue;
+                out.push({ notes: pieceNotes, startBeat: piece.start, endBeat: piece.end });
+            }
+        }
+        return out;
+    }
+
+    /**
+     * 分数级分段：只做两件事
+     *   1) 把长休止（≥1.5 s）的中心从推理里去掉（保留两侧 150 ms 上下文）；
+     *   2) 把单个 region 按 REGION_MAX_SEC 预算切开，**切点必须落在静音里**。
+     *
+     * 不再做 20 s/2 s 重叠细分 —— 那会让相邻段各自独立演唱同一批音符，叠加区
+     * 50/50 混合后是"双重咬字"（WER 飙升的直接来源）。长序列的切分统一交给
+     * 帧级分块引擎（chunkPlan + 上文条件续接），分数级分段只在"确实需要换一次
+     * encoder 输入"时发生，且切在休止/音符边界上。
+     *
+     * 返回的 segments 之间**不重叠**（startBeat 严格递增、首位相接），因此下游
+     * 混音不需要交叉淡入淡出，也不需要 weightSum 归一。
+     *
+     * @param {Array} notes
+     * @param {number} bpm
+     * @returns {Array<{notes, startBeat, endBeat}>}
      */
     buildVocalSegments(notes, bpm) {
         if (!notes || notes.length === 0) return [{ notes, startBeat: 0, endBeat: 0 }];
@@ -184,7 +302,7 @@ class AudioSegmentation {
             throw new RangeError('bpm must be a positive finite number');
         }
 
-        const sorted = [...notes].sort((a, b) => a.start - b.start);
+        const sorted = notes.toSorted((a, b) => a.start - b.start);
         for (const note of sorted) {
             if (!Number.isFinite(note.start) || !Number.isFinite(note.duration) || note.duration <= 0) {
                 throw new RangeError('notes must have finite start and positive duration');
@@ -192,147 +310,142 @@ class AudioSegmentation {
         }
 
         const secondsPerBeat = 60 / bpm;
-        // Conservative scheduling: only gaps >= 1.5 seconds are removed from
-        // model input. Keep 150 ms of rest context on both sides so consonant
-        // releases and the following attack still see an <SP>-like boundary.
-        const longRestBeats = LONG_REST_SEC / secondsPerBeat;
-        const restContextBeats = REST_CONTEXT_SEC / secondsPerBeat;
-        const isRest = (note) => this._isRestNote(note);
-
         const timelineEnd = sorted[sorted.length - 1].start + sorted[sorted.length - 1].duration;
         const timelineSec = timelineEnd * secondsPerBeat;
-        const hasLongRest = sorted.some(note => isRest(note) && note.duration >= longRestBeats);
-        // Preserve the established short-clip path exactly when there is no
-        // expensive long rest to remove.
-        if (!hasLongRest && timelineSec <= LONG_AUDIO_THRESHOLD_SEC) {
+        const longRestBeats = LONG_REST_SEC / secondsPerBeat;
+        const hasLongRest = sorted.some(note => this._isRestNote(note) && note.duration >= longRestBeats);
+
+        // 短片段保持既有单段路径（notes 原引用，避免无谓拷贝，也保持旧行为）。
+        if (!hasLongRest && timelineSec <= REGION_MAX_SEC) {
             return [{ notes, startBeat: 0, endBeat: timelineEnd }];
         }
 
-        // Split the score into active inference regions. The central part of a
-        // long rest is intentionally absent, so diffusion and Vocos never run
-        // for it. Short rests stay in-region as model timing context.
-        const regions = [];
-        let current = [];
-        let pendingHeadRest = null;
-        let skippedLongRest = false;
-        const flush = () => {
-            if (current.some(n => !isRest(n))) regions.push(current);
-            current = [];
-        };
-        for (const note of sorted) {
-            if (isRest(note) && note.duration >= longRestBeats) {
-                skippedLongRest = true;
-                const pad = Math.min(restContextBeats, note.duration / 3);
-                if (pad > 0) current.push({ ...note, duration: pad });
-                flush();
-                pendingHeadRest = pad > 0
-                    ? { ...note, start: note.start + note.duration - pad, duration: pad }
-                    : null;
-                continue;
-            }
-            if (pendingHeadRest) {
-                current.push(pendingHeadRest);
-                pendingHeadRest = null;
-            }
-            current.push(note);
-        }
-        flush();
+        // 1) 长休止切 region（与流式路径同一实现，绝对 nota 起点）
+        const regions = this.splitLongRestRegions(sorted, bpm);
 
-        if (regions.length === 0) return [];
-
-        const overlapBeats = (SEGMENT_OVERLAP_SEC / 60) * bpm;
-        const minBeats = (SEGMENT_MIN_SEC / 60) * bpm;
-        const maxBeats = (SEGMENT_MAX_SEC / 60) * bpm;
+        // 2) 每个 region 按预算切（无重叠），再 re-base + clip
         const segments = [];
-
-        const segmentRegion = (regionNotes) => {
-            const regionStart = regionNotes[0].start;
-            const regionEnd = regionNotes[regionNotes.length - 1].start
-                + regionNotes[regionNotes.length - 1].duration;
+        for (const region of regions) {
+            const regionNotes = region.notes;
+            if (!regionNotes || regionNotes.length === 0) continue;
+            const regionStart = region.startBeat;
+            const regionEnd = region.endBeat;
             const regionSec = (regionEnd - regionStart) * secondsPerBeat;
-            if (regionSec <= LONG_AUDIO_THRESHOLD_SEC) {
-                const preserveLegacySingle = regions.length === 1 && !skippedLongRest;
-                segments.push({
-                    notes: preserveLegacySingle
-                        ? regionNotes
-                        : regionNotes.map(n => ({ ...n, start: n.start - regionStart })),
-                    startBeat: preserveLegacySingle ? 0 : regionStart,
-                    endBeat: regionEnd,
-                });
-                return;
-            }
+            const pieces = regionSec <= REGION_MAX_SEC
+                ? [{ start: regionStart, end: regionEnd }]
+                : this._splitRegionByBudget(regionNotes, regionStart, regionEnd, bpm);
 
-            const restBoundaries = [regionStart];
-            const noteEndBoundaries = [];
-            for (const note of regionNotes) {
-                if (isRest(note)) restBoundaries.push(note.start + note.duration / 2);
-                else noteEndBoundaries.push(note.start + note.duration);
-            }
-            restBoundaries.push(regionEnd);
-            restBoundaries.sort((a, b) => a - b);
-            noteEndBoundaries.sort((a, b) => a - b);
-
-            let segStart = regionStart;
-            while (segStart < regionEnd - 0.01) {
-                let segEnd = segStart + maxBeats;
-                let reachedEnd = false;
-                if (segEnd >= regionEnd - 0.01) {
-                    segEnd = regionEnd;
-                    reachedEnd = true;
-                } else {
-                    const target = segStart + (maxBeats + minBeats) / 2;
-                    const upper = Math.min(regionEnd, segStart + maxBeats + overlapBeats);
-                    const pickNearest = (candidates) => {
-                        let best = null;
-                        let distance = Infinity;
-                        for (const boundary of candidates) {
-                            if (boundary <= segStart + minBeats) continue;
-                            if (boundary >= upper) break;
-                            const candidateDistance = Math.abs(boundary - target);
-                            if (candidateDistance < distance) {
-                                best = boundary;
-                                distance = candidateDistance;
-                            }
-                        }
-                        return best;
-                    };
-                    segEnd = pickNearest(restBoundaries)
-                        ?? pickNearest(noteEndBoundaries)
-                        ?? segEnd;
-                }
-
-                // 单趟循环替代 filter + map 两趟，少一次中间数组分配。
-                // 等价性：判定条件逐字相同、遍历顺序同为下标升序、map 保序，
-                // 故结果数组逐元素且顺序完全一致（下游依赖数组序，不重排）。
-                // noteEnd 提到局部变量只在判定与裁剪中各用一次，数值不变。
+            for (const piece of pieces) {
                 const segNotes = [];
                 for (const n of regionNotes) {
                     const noteEnd = n.start + n.duration;
-                    if (!(n.start < segEnd && noteEnd > segStart)) continue;
-                    const clippedStart = Math.max(n.start, segStart);
-                    const clippedEnd = Math.min(noteEnd, segEnd);
+                    if (!(n.start < piece.end && noteEnd > piece.start)) continue;
+                    const clippedStart = Math.max(n.start, piece.start);
+                    const clippedEnd = Math.min(noteEnd, piece.end);
                     segNotes.push({
                         ...n,
-                        start: clippedStart - segStart,
+                        start: clippedStart - piece.start,
                         duration: Math.max(0.01, clippedEnd - clippedStart),
                     });
                 }
-                if (segNotes.some(n => !isRest(n))) {
-                    segments.push({ notes: segNotes, startBeat: segStart, endBeat: segEnd });
-                }
-                if (reachedEnd) break;
-                const nextStart = segEnd - overlapBeats;
-                if (nextStart <= segStart + 0.01) break;
-                segStart = nextStart;
+                if (!segNotes.some(n => !this._isRestNote(n))) continue;
+                segments.push({ notes: segNotes, startBeat: piece.start, endBeat: piece.end });
             }
-        };
+        }
 
-        for (const region of regions) segmentRegion(region);
-        const totalSec = (sorted[sorted.length - 1].start + sorted[sorted.length - 1].duration) * secondsPerBeat;
-        if (segments.length > 1 || regions.length > 1) {
-            console.log(`[OnnxSVSPipeline] Scheduled ${segments.length} inference segments across ${regions.length} active regions (${totalSec.toFixed(1)}s timeline); long rests skipped`);
+        if (segments.length > 1) {
+            console.log(
+                `[OnnxSVSPipeline] Scheduled ${segments.length} score segments across ${regions.length} active regions ` +
+                `(${timelineSec.toFixed(1)}s timeline); long rests skipped, budget=${REGION_MAX_SEC}s, no overlap`
+            );
         }
         return segments;
+    }
+
+    /**
+     * 把一个超预算 region 切成若干**首尾相接**的片段，切点优先落在静音里。
+     *
+     * 之所以只切静音：片段之间没有重叠、也没有声学上下文可以传下去，切在演唱
+     * 中间就是一个硬接缝（元音被截断 + 下一段重新起音）。静音处的硬切听不出来。
+     * 找不到静音时退到音符边界；再退到预算点（并把该情况记进日志，便于定位）。
+     *
+     * @param {Array} regionNotes - 绝对起点音符
+     * @param {number} regionStart - 绝对拍
+     * @param {number} regionEnd - 绝对拍
+     * @param {number} bpm
+     * @returns {Array<{start:number,end:number}>}
+     */
+    _splitRegionByBudget(regionNotes, regionStart, regionEnd, bpm, maxSec = REGION_MAX_SEC) {
+        const secondsPerBeat = 60 / bpm;
+        const maxBeats = maxSec / secondsPerBeat;
+        // 允许切点前后浮动 ±15%，避免为了凑静音把片段拉得过长。
+        const minBeats = maxBeats * 0.85;
+
+        // 候选静音中点：只收 duration ≥ 0.2 s 的休止（太短的休止切进去仍会截到拖音）
+        const silenceMids = [];
+        const noteEnds = [];
+        for (const n of regionNotes) {
+            const isRest = this._isRestNote(n);
+            if (isRest) {
+                if (n.duration * secondsPerBeat >= 0.2) silenceMids.push(n.start + n.duration / 2);
+            } else {
+                noteEnds.push(n.start + n.duration);
+            }
+        }
+        silenceMids.sort((a, b) => a - b);
+        noteEnds.sort((a, b) => a - b);
+
+        const pickNearest = (candidates, lo, hi) => {
+            let best = null;
+            let bestDist = Infinity;
+            for (const c of candidates) {
+                if (c < lo) continue;
+                if (c > hi) break;
+                const d = Math.abs(c - hi);
+                if (d < bestDist) {
+                    bestDist = d;
+                    best = c;
+                }
+            }
+            return best;
+        };
+
+        const pieces = [];
+        let cur = regionStart;
+        let guard = 0;
+        while (cur < regionEnd - 1e-6) {
+            if (++guard > 512) {
+                console.error(`[OnnxSVSPipeline] _splitRegionByBudget guard tripped at ${cur} (region [${regionStart},${regionEnd}])`);
+                pieces.push({ start: cur, end: regionEnd });
+                break;
+            }
+            const target = cur + maxBeats;
+            if (target >= regionEnd - 1e-6) {
+                pieces.push({ start: cur, end: regionEnd });
+                break;
+            }
+            const lo = cur + minBeats;
+            const hi = target;
+            // 优先静音中点，其次音符尾（不会截断音符内部），最后硬切预算点。
+            let cut = pickNearest(silenceMids, lo, hi);
+            let boundaryType = 'silence';
+            if (cut === null) {
+                cut = pickNearest(noteEnds, lo, hi);
+                boundaryType = 'noteEnd';
+            }
+            if (cut === null) {
+                cut = target;
+                boundaryType = 'hardBudget';
+                console.warn(
+                    `[OnnxSVSPipeline] SAFETY_FALLBACK_HARD_CUT: no silence in ` +
+                    `[${lo.toFixed(2)},${hi.toFixed(2)}] beats; hard cut at ${cut.toFixed(2)} ` +
+                    `(may clip a note; 仅在超过 REGION_MAX_SEC 安全阀时发生)`
+                );
+            }
+            pieces.push({ start: cur, end: cut, boundaryType });
+            cur = cut;
+        }
+        return pieces;
     }
 
     /**
@@ -497,6 +610,18 @@ class AudioSegmentation {
         // 无法区分 —— 不纳入键的话切模式会直接命中上一模式的 mel。
         const pitchControl = options.pitchControl === 'score' ? 'score' : 'manual';
 
+        // 输出链路开关（全局设置或导出对话框选项）：直接改写最终波形或声码器
+        // 分块拼接，必须进缓存键，否则同输入切换这些设置会命中旧音频。
+        // japaneseVocalization 可能由 pipeline 实例注入（默认 en-phonemes）。
+        const japaneseVocalization = options.japaneseVocalization
+            || this.japaneseVocalization || 'en-phonemes';
+        const loudnormFlag = options.enableLoudnormFinal !== false ? 1 : 0;
+        const antiAliasingFlag = options.enableAntiAliasing === true ? 1 : 0;
+        const vocoderChunkFrames = Number.isFinite(options.vocoderChunkFrames)
+            ? Math.floor(options.vocoderChunkFrames) : 0;
+        const vocoderOverlapFrames = Number.isFinite(options.vocoderOverlapFrames)
+            ? Math.floor(options.vocoderOverlapFrames) : 0;
+
         // 日语歌词走 en_ 音素合成，音素序列由「假名 → 英语 ARPAbet」映射表决定，
         // 而映射表不属于 notes/bpm 等任何已入键字段。改动映射（例如 い段去 Y、
         // ら行 R→L、お段 OW1→AO1、ん 部位同化）后歌词一个字符都没变，缓存键完全
@@ -506,13 +631,18 @@ class AudioSegmentation {
         // v5：JP 音符不再逐 mora 加 <SEP>、独立 ー 改按延音(noteType 3)、
         //     帧分配从「朗读统计表加权」改为「音符内每音素等分」。
         const jpMapVersion = 5;
+        // fillNoteGaps 阈值版本：v3 起对齐官方 SILENCE_THRESHOLD_SEC=0.2 s
+        // （<=0.2 s 间隙并入前音符、不生成 <SP>；连续休止合并）；旧缓存产出的
+        // 音符序列/音频与新算法不同，必须让所有旧键失配（含分片与 chunk 缓存，
+        // 它们都基于 optionPart）。
+        const gapFillVersion = 3;
 
         // 两个来源必须同时进键：
         //   · p<promptSignature> —— prompt 条件（singerData / midiNotes / f0Data），
         //     见 shared/promptCondSignature.js；
         //   · _pm/_be —— 权重集合（fp32/fp16/int8）与推理后端，同一输入换权重
         //     输出音频不同；_rt<n> 是「重新合成」注入的一次性 nonce。
-        return `_${bpm}_${f0EnvHash}_${f0Hash}_${refHash}_p${promptSignature}_${totalSteps}_${cfgStrength}_${cfgRescale}_${autoShift}_${pitchShift}_${language || 'base'}_${singerId || 'noid'}_dc${diffStepChunk}_${diffStepChunkFrames}_${diffStepOverlapFrames}_ss${options.smartSegmentation ? 1 : 0}_pc${pitchControl}_pm${modelPrecision}_be${inferBackend}_jpm${jpMapVersion}${retakeSuffix}`;
+        return `_${bpm}_${f0EnvHash}_${f0Hash}_${refHash}_p${promptSignature}_${totalSteps}_${cfgStrength}_${cfgRescale}_${autoShift}_${pitchShift}_${language || 'base'}_${singerId || 'noid'}_dc${diffStepChunk}_${diffStepChunkFrames}_${diffStepOverlapFrames}_ss${options.smartSegmentation ? 1 : 0}_pc${pitchControl}_pm${modelPrecision}_be${inferBackend}_jpm${jpMapVersion}_jp${japaneseVocalization}_gf${gapFillVersion}_ln${loudnormFlag}_aa${antiAliasingFlag}_vcf${vocoderChunkFrames}_vof${vocoderOverlapFrames}${retakeSuffix}`;
     }
 
     /**
@@ -593,10 +723,10 @@ class AudioSegmentation {
      */
     median(arr) {
         if (!arr || arr.length === 0) return 0;
-        const sorted = [...arr].sort((a, b) => a - b);
+        const sorted = arr.toSorted((a, b) => a - b);
         const mid = Math.floor(sorted.length / 2);
         return sorted.length % 2 !== 0 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
     }
 }
 
-module.exports = { AudioSegmentation, isRestNote };
+module.exports = { AudioSegmentation, isRestNote, minRestGapBeats, SILENCE_THRESHOLD_SEC };

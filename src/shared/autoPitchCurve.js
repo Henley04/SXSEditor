@@ -1140,7 +1140,7 @@ export function createPitchResolver(ctx) {
   const bpm = ctx.bpm;
   const auto = ctx.auto || (pc.auto ? pc.auto : null);
   const sortedNotes = ctx.sortedNotes
-    || (ctx.notes ? ctx.notes.slice().sort((a, b) => a.start - b.start || b.duration - a.duration) : []);
+    || (ctx.notes ? ctx.notes.toSorted((a, b) => a.start - b.start || b.duration - a.duration) : []);
   const ranges = ctx.ranges || null;
 
   // 锚点预排序 + 强度有效值（只算一次）

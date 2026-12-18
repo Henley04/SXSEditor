@@ -73,7 +73,7 @@ export function evaluatePitchCurveFrames({
 }) {
   if (!Array.isArray(notes) || notes.length === 0 || !(bpm > 0)) return new Float32Array(0);
   const pc = normalizePitchCurve(pitchCurve);
-  const sortedNotes = notes.slice().sort((a, b) => a.start - b.start || b.duration - a.duration);
+  const sortedNotes = notes.toSorted((a, b) => a.start - b.start || b.duration - a.duration);
   // F2：总时长取 max(start+duration)，不取数组末元素
   const totalBeats = Math.min(lastNoteEnd(sortedNotes), durationBeats);
   const totalSeconds = (totalBeats / bpm) * 60;

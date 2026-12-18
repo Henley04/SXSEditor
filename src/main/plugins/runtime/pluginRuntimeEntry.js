@@ -664,9 +664,10 @@ function startModelStream(req, handlers = {}) {
     throw Object.assign(new Error('models.invoke 需要请求对象'), { code: 'INVALID_REQUEST' });
   }
   const streamKey = `ms${++modelStreamSeq}`;
-  let resolveDone;
-  let rejectDone;
-  const done = new Promise((resolve, reject) => { resolveDone = resolve; rejectDone = reject; });
+  const doneDeferred = Promise.withResolvers();
+  const done = doneDeferred.promise;
+  const resolveDone = doneDeferred.resolve;
+  const rejectDone = doneDeferred.reject;
   const entry = {
     handlers: handlers || {},
     chunks: [],

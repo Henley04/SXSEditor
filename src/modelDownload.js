@@ -21,8 +21,9 @@ let i18nReady = false;
 // 'model-download:precision'. Used to make refreshVersionInfo() wait for the
 // real precision instead of falling back to the 'fp16' default — otherwise
 // an FP32 install would briefly display the FP16 version number on open.
-let resolveInitialPrecision;
-const initialPrecisionReady = new Promise((resolve) => { resolveInitialPrecision = resolve; });
+const initialPrecisionDeferred = Promise.withResolvers();
+let resolveInitialPrecision = initialPrecisionDeferred.resolve;
+const initialPrecisionReady = initialPrecisionDeferred.promise;
 
 function createIconSvg(status) {
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -231,7 +232,7 @@ async function refreshVersionSelector() {
   const select = document.getElementById('versionSelect');
   if (!select) return;
   select.disabled = true;
-  select.innerHTML = '';
+  select.replaceChildren();
   try {
     const result = await window.electronAPI.modelDownloadListVersions(currentPrecision);
     availableTags = (result && result.tags) || [];

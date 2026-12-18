@@ -181,7 +181,7 @@ function _createEnvCursor(envelope) {
   }
   let kfs = raw;
   if (!sorted) {
-    kfs = raw.slice().sort((a, b) => a.time - b.time);
+    kfs = raw.toSorted((a, b) => a.time - b.time);
     hasDup = false;
     for (let i = 1; i < kfs.length; i++) {
       if (kfs[i].time === kfs[i - 1].time) { hasDup = true; break; }

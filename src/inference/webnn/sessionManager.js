@@ -335,8 +335,9 @@ const RUN_LOCK_DEFAULT_TIMEOUT_MS = 30 * 60 * 1000;
 export async function withRunLock(task, options = {}) {
     const timeoutMs = options.timeoutMs ?? RUN_LOCK_DEFAULT_TIMEOUT_MS;
     const prev = _runLock;
-    let release;
-    _runLock = new Promise((r) => { release = r; });
+    const runLock = Promise.withResolvers();
+    const release = runLock.resolve;
+    _runLock = runLock.promise;
     await prev;
     // Acquired. Arm a timeout that releases the lock and rejects the task so
     // a hung NPU inference can't permanently block every subsequent caller.

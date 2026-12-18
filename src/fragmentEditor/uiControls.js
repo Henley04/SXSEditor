@@ -498,7 +498,7 @@ function _buildParamSubtabs() {
   const host = document.getElementById('param-subtabs');
   if (!host || host.dataset.built === '1') return;
   host.dataset.built = '1';
-  host.innerHTML = '';
+  host.replaceChildren();
   for (const group of POSTPROCESS_GROUPS) {
     const label = document.createElement('span');
     label.className = 'pp-group-label';
@@ -530,7 +530,7 @@ function _buildInspectorRows() {
   const host = document.getElementById('pp-inspector-rows');
   if (!host || host.dataset.built === '1') return;
   host.dataset.built = '1';
-  host.innerHTML = '';
+  host.replaceChildren();
 
   for (const group of POSTPROCESS_GROUPS) {
     const title = document.createElement('div');
@@ -634,7 +634,7 @@ export function setupPostprocessUi() {
   const presetSelect = document.getElementById('pp-preset-select');
   if (presetSelect && presetSelect.dataset.built !== '1') {
     presetSelect.dataset.built = '1';
-    presetSelect.innerHTML = '';
+    presetSelect.replaceChildren();
     for (const preset of POSTPROCESS_PRESETS) {
       const opt = document.createElement('option');
       opt.value = preset.id;
@@ -954,7 +954,7 @@ export function setupNaturalnessUi() {
       row.append(label, value, target);
       frag.appendChild(row);
     }
-    rows.innerHTML = '';
+    rows.replaceChildren();
     rows.appendChild(frag);
   };
 

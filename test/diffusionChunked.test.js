@@ -75,7 +75,34 @@ describe('Diffusion.runDiffusionLoopChunked - 分块扩散推理测试', () => {
     expect(xt.data.length).to.equal(totalFrames * MEL_DIM);
   });
 
-  it('totalFrames = 2 * chunkFrames, overlap > 0 时产生 3 个分块', async () => {
+  it('committed 链断裂时立即抛错（不把噪声当上下文）', async () => {
+    const xt = diffusion.randomNoise(200, MEL_DIM);
+    const ctx = {
+      sessions: makeSessions(),
+      xt,
+      ptMelData: new Float32Array(10 * MEL_DIM).fill(0.1),
+      ptFrameCount: 10,
+      combinedCond: new Float32Array((10 + 200) * COND_DIM).fill(0.1),
+      totalSteps: 1,
+      cfgStrength: 0,
+      cfgRescale: 0.75,
+      isFP16: false,
+      useStaticShapes: false,
+      overlap: 20,
+      // 已提交 100 帧，但本块要从 150 开始 → 中间 50 帧从未生成
+      committedFrames: 100,
+    };
+    let err = null;
+    try {
+      await diffusion._runSingleDiffusionChunk(
+        ctx, { chunkStart: 130, commitStart: 150, chunkEnd: 200, isFirst: false }, () => {}, 0, 50
+      );
+    } catch (e) { err = e; }
+    expect(err, '必须抛错而不是静默用噪声当上下文').to.not.equal(null);
+    expect(err.message).to.contain('committed');
+  });
+
+  it('totalFrames = 2 * chunkFrames 时产生 2 个分块（chunkFrames 是提交长度）', async () => {
     const totalFrames = 200;
     const ptFrameCount = 10;
     const chunkFrames = 100;
@@ -93,10 +120,10 @@ describe('Diffusion.runDiffusionLoopChunked - 分块扩散推理测试', () => {
       () => {}, 0, 100, false, chunkFrames, overlapFrames
     );
 
-    // 步长 = chunkFrames - overlap = 80
-    // chunk 0: [0,100), chunk 1: [80,180), chunk 2: [160,200) → 3 chunks
-    // 3 chunks × 2 steps × 1 run (cfg=0) = 6 runs
-    expect(runCalls).to.have.lengthOf(6);
+    // 新契约：chunkFrames 是**每块提交**的帧数（不含上文），提交区间首尾相接。
+    // chunk 0: commit [0,100), chunk 1: commit [100,200) → 2 chunks
+    // 2 chunks × 2 steps × 1 run (cfg=0) = 4 runs
+    expect(runCalls).to.have.lengthOf(4);
     expect(xt.data.length).to.equal(totalFrames * MEL_DIM);
     // 输出不应包含 NaN
     let nanCount = 0;
@@ -171,19 +198,16 @@ describe('Diffusion.runDiffusionLoopChunked - 分块扩散推理测试', () => {
       () => {}, 0, 100, false, chunkFrames, overlapFrames
     );
 
-    // chunk 0: [0,100), chunk 1: [80,180), chunk 2: [160,250) → 3 chunks
-    // 末尾 chunk 仅 90 帧 < chunkFrames=100
+    // commit: [0,100), [100,200), [200,250) → 3 chunks，末块只提交 50 帧
     expect(runCalls).to.have.lengthOf(3);
-    // 验证每次 run 的 seqLen = ptFrameCount + chunkFrames（末尾更小）
-    // cond 分支：seqLen = pt + chunkFrames; uncond 分支：seqLen = chunkFrames
-    // cfg=0 时只有 cond 分支
+    // seqLen = ptFrameCount + 上文 + 本块提交帧数；首块无上文
     expect(runCalls[0].seqLen).to.equal(ptFrameCount + 100);
-    expect(runCalls[1].seqLen).to.equal(ptFrameCount + 100);
-    expect(runCalls[2].seqLen).to.equal(ptFrameCount + 90); // 末尾截断
+    expect(runCalls[1].seqLen).to.equal(ptFrameCount + overlapFrames + 100);
+    expect(runCalls[2].seqLen).to.equal(ptFrameCount + overlapFrames + 50); // 末尾截断
     expect(xt.data.length).to.equal(totalFrames * MEL_DIM);
   });
 
-  it('overlap >= chunkFrames 时自动限制为 chunkFrames/2', async () => {
+  it('overlap >= chunkFrames 时自动收敛为 chunkFrames/2', async () => {
     const totalFrames = 300;
     const ptFrameCount = 10;
     const chunkFrames = 100;
@@ -201,10 +225,11 @@ describe('Diffusion.runDiffusionLoopChunked - 分块扩散推理测试', () => {
       () => {}, 0, 100, false, chunkFrames, overlapFrames
     );
 
-    // overlap 被限制为 50，步长 = 100 - 50 = 50
-    // chunk 0: [0,100), chunk 1: [50,150), chunk 2: [100,200), chunk 3: [150,250), chunk 4: [200,300)
-    // → 5 chunks
-    expect(runCalls).to.have.lengthOf(5);
+    // overlap 收敛为 50；提交区间不受影响：commit [0,100), [100,200), [200,300) → 3 chunks
+    expect(runCalls).to.have.lengthOf(3);
+    // 首块无上文；后续块 seqLen = pt + 50 + 100
+    expect(runCalls[0].seqLen).to.equal(ptFrameCount + 100);
+    expect(runCalls[1].seqLen).to.equal(ptFrameCount + 50 + 100);
     expect(xt.data.length).to.equal(totalFrames * MEL_DIM);
     let nanCount = 0;
     for (let i = 0; i < xt.data.length; i++) {
@@ -312,8 +337,8 @@ describe('Diffusion.runDiffusionLoopChunked - 分块扩散推理测试', () => {
         () => {}, 0, 100, false, chunkFrames, overlapFrames
       );
 
-      // 仍然 3 chunks × 1 step × 1 run = 3 runs
-      expect(runCalls).to.have.lengthOf(3);
+      // 2 chunks × 1 step × 1 run = 2 runs（提交区间 [0,100) + [100,200)）
+      expect(runCalls).to.have.lengthOf(2);
     });
   });
 });

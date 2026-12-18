@@ -43,6 +43,35 @@ const NUMERIC_SETTINGS = {
 };
 
 /** Normalize persisted and IPC-provided settings at the trust boundary. */
+/**
+ * 分块几何迁移（chunkGeometryVersion 2）。
+ *
+ * v1: `diffStepChunkFrames` 是**窗口总长**（含 overlap），每块实际新生成
+ *     `chunkFrames - overlap` 帧。
+ * v2: 它是**每块提交帧数**（不含上文），上文另加 50~100 帧（吸附音符起点）。
+ *
+ * 直接沿用旧值会让块间隔放大约 `overlap/commit`（50/450 ≈ 11%），用户看到
+ * 的数字与实际产出的音频长度也不再对应。这里按「保持提交长度大致不变」折算，
+ * 并写入版本号防止重复折算（迁移是幂等的）。
+ *
+ * 注：吸附到音符起点后无法精确保持原步长，迁移目标是量级一致，不是逐帧等价。
+ */
+function migrateChunkGeometry(settings) {
+  if (!settings || typeof settings !== 'object') return settings;
+  if (Number.isFinite(settings.chunkGeometryVersion) && settings.chunkGeometryVersion >= 2) {
+    return settings;
+  }
+  const legacyChunk = settings.previewDiffStepChunkFrames;
+  if (Number.isFinite(legacyChunk) && legacyChunk > 0) {
+    const overlap = Number.isFinite(settings.previewDiffStepOverlapFrames)
+      ? settings.previewDiffStepOverlapFrames
+      : 50;
+    settings.previewDiffStepChunkFrames = Math.max(100, Math.round(legacyChunk - overlap));
+  }
+  settings.chunkGeometryVersion = 2;
+  return settings;
+}
+
 function normalizeSettings(settings) {
   const out = { ...(settings && typeof settings === 'object' && !Array.isArray(settings) ? settings : {}) };
   for (const [key, allowed] of Object.entries(ENUM_SETTINGS)) {
@@ -465,6 +494,7 @@ function loadSettings() {
     _settingsCache.lastUpdateCheckTime = null;
   }
 
+  _settingsCache = migrateChunkGeometry(_settingsCache);
   _settingsCache = normalizeSettings(_settingsCache);
   return _settingsCache;
 }
@@ -597,6 +627,7 @@ module.exports = {
   ALLOWED_SETTINGS_KEYS,
   updateLocaleSetting,
   normalizeSettings,
+  migrateChunkGeometry,
   DEFAULT_THEME,
   DEFAULT_THEME_PER_WINDOW,
   DEFAULT_SESSION_RELEASE_SETTINGS,

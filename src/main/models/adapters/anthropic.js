@@ -14,7 +14,13 @@ function createGate() {
   let resolve = null;
   let promise = null;
   return {
-    pause() { if (!promise) promise = new Promise((r) => { resolve = r; }); },
+    pause() {
+      if (!promise) {
+        const deferred = Promise.withResolvers();
+        promise = deferred.promise;
+        resolve = deferred.resolve;
+      }
+    },
     resume() {
       if (promise) {
         const r = resolve;

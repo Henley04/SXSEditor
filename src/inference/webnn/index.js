@@ -229,6 +229,7 @@ async function _runSynthesisBatchUnlocked(paramsArray) {
         const pitchIds = new BigInt64Array(combinedTokenCount);
         const typeIds = new BigInt64Array(combinedTokenCount);
         const f0IdsArr = new BigInt64Array(combinedFrames);
+        const scoreMode = params.scoreMode === true;
 
         if (hasPrompt) {
             for (let i = 0; i < ptTokenCount; i++) {
@@ -236,8 +237,10 @@ async function _runSynthesisBatchUnlocked(paramsArray) {
                 pitchIds[i] = BigInt(batchPromptSeq.notePitchSeq[i]);
                 typeIds[i] = BigInt(batchPromptSeq.noteTypeSeq[i]);
             }
-            for (let i = 0; i < ptFrameCount; i++) {
-                f0IdsArr[i] = BigInt(batchPromptSeq.f0Ids[i]);
+            if (!scoreMode) {
+                for (let i = 0; i < ptFrameCount; i++) {
+                    f0IdsArr[i] = BigInt(batchPromptSeq.f0Ids[i]);
+                }
             }
         }
         for (let i = 0; i < tokenCount; i++) {
@@ -245,8 +248,12 @@ async function _runSynthesisBatchUnlocked(paramsArray) {
             pitchIds[ptTokenCount + i] = BigInt(sequences.notePitchSeq[i]);
             typeIds[ptTokenCount + i] = BigInt(sequences.noteTypeSeq[i]);
         }
-        for (let i = 0; i < totalFrames; i++) {
-            f0IdsArr[ptFrameCount + i] = BigInt(sequences.f0Ids[i]);
+        if (!scoreMode) {
+            for (let i = 0; i < totalFrames; i++) {
+                f0IdsArr[ptFrameCount + i] = BigInt(sequences.f0Ids[i]);
+            }
+            // 与 DML / 单段 WebNN 路径一致：manual(melody) 只保留 F0 条件。
+            pitchIds.fill(0n);
         }
 
         const bEncSeqLen = useStaticShapes ? NPU_STATIC_SEQ_LEN : combinedTokenCount;
@@ -382,17 +389,38 @@ async function _runSynthesisBatchUnlocked(paramsArray) {
 
         const effectiveVocChunk = (vocoderChunkFrames && vocoderChunkFrames > 0) ? vocoderChunkFrames : VOCODER_CHUNK_FRAMES;
         const maxVocChunk = useStaticShapes ? NPU_VOCODER_SEQ_LEN : effectiveVocChunk;
-        if (s.totalFrames <= maxVocChunk) {
-            const bVocSeqLen = useStaticShapes ? NPU_VOCODER_SEQ_LEN : s.totalFrames;
-            const paddedMel = useStaticShapes ? padToLength(xt, bVocSeqLen * MEL_DIM) : xt;
+        if (useStaticShapes ? s.totalFrames < NPU_VOCODER_SEQ_LEN : s.totalFrames <= maxVocChunk) {
+            const bVocSeqLen = useStaticShapes
+                ? NPU_VOCODER_SEQ_LEN
+                : (s.totalFrames > 0 ? s.totalFrames + 1 : 0);
+            let paddedMel;
+            if (useStaticShapes) {
+                paddedMel = padToLength(xt, bVocSeqLen * MEL_DIM);
+            } else {
+                paddedMel = new Float32Array(bVocSeqLen * MEL_DIM);
+                paddedMel.set(xt.subarray(0, s.totalFrames * MEL_DIM), 0);
+                if (s.totalFrames > 0) {
+                    const lastOff = (s.totalFrames - 1) * MEL_DIM;
+                    paddedMel.set(xt.subarray(lastOff, lastOff + MEL_DIM), s.totalFrames * MEL_DIM);
+                }
+            }
             const melTensor = createFloatTensor(vocoderFloatType, paddedMel, [1, bVocSeqLen, MEL_DIM]);
-            const vocoderResults = await runSession('vocoder', { mel: melTensor });
-            const waveformRaw = vocoderResults['waveform'];
-            const waveform = outputToFloat32(waveformRaw);
-            audioData = Array.from(waveform.subarray(0, Math.min(waveform.length, totalSamples)));
-            // 释放 vocoder 输入和输出张量
-            disposeTensor(melTensor);
-            disposeTensor(waveformRaw);
+            let vocoderResults = null;
+            try {
+                vocoderResults = await runSession('vocoder', { mel: melTensor });
+                const waveformRaw = vocoderResults['waveform'];
+                const waveform = outputToFloat32(waveformRaw);
+                // 始终返回完整 totalSamples 长度（不足部分零填充），避免段尾缩短
+                audioData = new Array(totalSamples).fill(0);
+                const copyLen = Math.min(waveform.length, totalSamples);
+                for (let i = 0; i < copyLen; i++) audioData[i] = waveform[i];
+            } finally {
+                // 释放 vocoder 输入和输出张量
+                disposeTensor(melTensor);
+                if (vocoderResults && vocoderResults['waveform']) {
+                    disposeTensor(vocoderResults['waveform']);
+                }
+            }
             // Peak 归一化（与 runVocoder 单 chunk 路径一致，确保 batch 段间响度匹配 DML）
             normalizePeakTo(audioData);
         } else {

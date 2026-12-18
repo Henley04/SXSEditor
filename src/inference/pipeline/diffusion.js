@@ -4,7 +4,7 @@ const { lazyOrt: ort } = require('../ortRuntime.js');
 const { MEL_DIM, COND_DIM, NPU_STATIC_SEQ_LEN, HOP_SIZE, SAMPLE_RATE } = require('./constants');
 const { createFloatTensor, outputToFloat32, outputToFloat32Into, disposeTensor, gpuDrainAdaptive, float32ToFloat16, batchFloat32ToFloat16, throwIfCancelled } = require('./utils');
 const { createSampler, DEFAULT_SOLVER } = require('./samplers');
-const { wsolaCrossfadeMel } = require('./wsola');
+const { planOverlapChunks } = require('./chunkPlan');
 const { resolveCfgAtStep, applyDynamicThreshold } = require('./cfgSchedule');
 const { resolveQDrift, buildQDriftCtx, readQDriftEnabled: _readQDriftEnabled } = require('./qdrift');
 const { summarizeXt, formatXtStats, findNonFiniteIndex } = require('./diffusionStats.js');
@@ -1280,276 +1280,186 @@ class Diffusion {
     }
 
     /**
-     * 分块扩散推理：将目标帧分块，每块独立运行完整扩散循环后交叉淡入淡出拼接。
+     * 分块规划（委托给 chunkPlan.planOverlapChunks —— 全仓库唯一的分块判据）。
      *
-     * 注意力复杂度 O(n²)，分块后总计算量 N×(pt+chunk)² 通常小于 (pt+total)²，
-     * 对长片段预览有显著加速；代价是块边界处可能产生轻微伪影（由 overlap 交叉淡入淡出缓解）。
-     * 每块均以 prompt mel 为前缀，保证音色/风格上下文一致。
-     *
-     * 仅用于预览路径（由 _runDiffusionLoop 在 previewDiffStepChunkEnabled 时调用）。
-     * useStaticShapes（NPU 固定形状）路径不适用分块（每块仍 pad 到 NPU_STATIC_SEQ_LEN，
-     * 无计算量收益），调用方应在该路径下跳过分块。
-     *
-     * @param {Object} sessions
-     * @param {{data: Float32Array, dims: number[]}} xt - 噪声容器，分块结果最终写回 xt.data
-     * @param {number} totalFrames - 目标帧数（不含 prompt）
-     * @param {Float32Array} ptMelData - prompt mel 数据
-     * @param {number} ptFrameCount - prompt 帧数
-     * @param {Float32Array} combinedCond - 完整条件向量 (ptFrameCount+totalFrames)*COND_DIM
-     * @param {number} totalSteps
-     * @param {number} cfgStrength
-     * @param {number} cfgRescale
-     * @param {boolean} isFP16
-     * @param {Function} onProgress
-     * @param {number} progressStart
-     * @param {number} progressRange
-     * @param {boolean} useStaticShapes
-     * @param {number} chunkFrames - 分块大小（帧）
-     * @param {number} overlapFrames - 分块间重叠（帧）
-     * @param {Function} [onChunkMel] - 流式回调：每块完成且 mel 已确定后调用，用于立即运行 vocoder
-     *   签名: async ({chunkIndex, frameStart, frameEnd, melData, isLast}) => {}
-     *   frameStart/frameEnd 为已确定帧在完整 mel 中的绝对位置；melData 为该段 mel 副本
-     */
-
-    /**
-     * 计算分块边界与 Hann 窗。
      * 返回 null 表示无需分块（chunkFrames >= totalFrames 或 totalFrames <= 0）。
      *
-     * Task 15: 当提供 f0Slope（每帧 F0 斜率数组）时，在安全重叠区
-     *   [chunkStart + minBeats, chunkStart + maxBeats]
-     * 内选择 |f0Slope[boundary]| 最小的位置作为 chunkEnd，避开 F0 斜率突变处
-     * （颤音起止、音符转换）切分，减少边界伪影（RDSinger arXiv:2410.21641 启发）。
-     * f0Slope 为 null/undefined 或长度不足（out-of-range）时回退到固定 safeChunk
-     * 逻辑，行为与改造前完全一致。
+     * planCtx（可选）提供“音乐上安全的边界”候选：
+     *   { phraseOnsetFrames, noteOnsetFrames, tokenStarts, mel2token, restRanges }
+     * 旧实现用 |f0Slope| 最小挑边界，会在带颤音的持续音上系统性地切到颤音极值
+     * （= 元音正中间），等于把一个持续元音劈成两段各自重新起音。见 chunkPlan.js。
+     *
+     * 兼容：第 4 参传入旧签名的 Float32Array（f0Slope）时按“无候选”处理，
+     * 退化为固定步长分块；该参数已无意义，仅为不破坏既有调用点保留。
      *
      * @param {number} totalFrames
      * @param {number} chunkFrames
-     * @param {number} overlapFrames
-     * @param {Float32Array|number[]|null} [f0Slope=null] - per-frame F0 slope (f0[i+1]-f0[i])
+     * @param {number} overlapFrames - 上文字段长度（不再是被重复生成的内容）
+     * @param {Object|null} [planCtx=null]
      * @returns {{specs: Array, overlap: number}|null}
      */
-    _planChunks(totalFrames, chunkFrames, overlapFrames, f0Slope = null) {
-        // 防御：totalFrames <= 0 时直接返回 null，由调用方短路处理
-        if (!Number.isFinite(totalFrames) || totalFrames <= 0) return null;
-        const safeChunk = Math.max(50, Math.floor(chunkFrames));
-        let safeOverlap = Math.max(0, Math.floor(overlapFrames));
-        if (safeOverlap >= safeChunk) safeOverlap = Math.floor(safeChunk / 2);
-        // 防死循环钳制：overlap ≥ 0.75×chunk 时，F0 边界搜索下界
-        // lo = chunkStart + max(0.75·chunk, chunk − overlap) ≤ framePos，
-        // 边界可被选为 framePos 本身 → 状态不变 → while 死循环挂死主进程。
-        // 将 overlap 压到 chunk 的 1/4 以下即可结构性地排除该区间。
-        if (safeOverlap * 4 >= safeChunk * 3) safeOverlap = Math.floor(safeChunk / 4);
-        if (safeChunk >= totalFrames) return null;
-        // safeOverlap === 0 时无交叉淡入淡出
-        if (safeOverlap < 1) safeOverlap = 0;
-
-        // Task 15: F0-aware boundary selection setup.
-        // hasF0 requires f0Slope to cover the full totalFrames range so every
-        // candidate boundary index is in-range; otherwise fall back to fixed
-        // safeChunk (no behavior change).
-        const hasF0 = !!(f0Slope && f0Slope.length >= totalFrames);
-        // Safe overlap zone: chunk size may vary by up to ±safeOverlap around
-        // safeChunk (clamped to [75%, 125%] of safeChunk to avoid degenerate
-        // chunks). When safeOverlap = 0 the zone collapses and no search runs.
-        const minBeats = hasF0
-            ? Math.max(Math.floor(safeChunk * 0.75), safeChunk - safeOverlap)
-            : safeChunk;
-        const maxBeats = hasF0
-            ? Math.min(safeChunk + safeOverlap, Math.floor(safeChunk * 1.25))
-            : safeChunk;
-        const canSearch = hasF0 && maxBeats > minBeats;
-
-        const specs = [];
-        let framePos = 0;
-        let chunkIdx = 0;
-        // 兜底：正常情况下每轮 framePos 严格前进。最小前进量：
-        //   非 F0 路径 = safeChunk - safeOverlap（固定步长）
-        //   F0 搜索路径 ≥ minBeats - safeOverlap（边界下界 chunkStart+minBeats）
-        // 超限说明规划异常，强制退出而不是挂死主进程。
-        const minAdvance = Math.max(1,
-            (canSearch
-                ? Math.max(Math.floor(safeChunk * 0.75), safeChunk - safeOverlap)
-                : safeChunk) - safeOverlap);
-        const maxIters = Math.ceil(totalFrames / minAdvance) + 8;
-        let iterCount = 0;
-        while (framePos < totalFrames) {
-            if (++iterCount > maxIters) {
-                console.error(`[DiffusionChunk] _planChunks exceeded maxIters=${maxIters}, aborting plan (totalFrames=${totalFrames}, chunk=${safeChunk}, overlap=${safeOverlap})`);
-                break;
-            }
-            const isFirst = chunkIdx === 0;
-            const chunkStart = isFirst ? 0 : Math.max(0, framePos - safeOverlap);
-            const defaultChunkEnd = Math.min(chunkStart + safeChunk, totalFrames);
-            const isLast = defaultChunkEnd >= totalFrames;
-            let chunkEnd;
-            if (isLast) {
-                chunkEnd = totalFrames;
-            } else if (canSearch) {
-                // Task 15: search [chunkStart + minBeats, chunkStart + maxBeats]
-                // for the boundary with smallest |f0Slope[boundary]|.
-                // 结构保证：下界必须严格大于当前进度 framePos，否则边界可能
-                // 被选为 framePos 本身 → framePos 不前进 → while 死循环。
-                const lo = Math.max(chunkStart + minBeats, chunkStart + 1, framePos + 1);
-                const hi = Math.min(chunkStart + maxBeats, totalFrames - 1);
-                let bestBoundary = defaultChunkEnd;
-                let bestSlope = Infinity;
-                for (let b = lo; b <= hi; b++) {
-                    if (b < 0 || b >= f0Slope.length) continue;
-                    const s = Math.abs(f0Slope[b]);
-                    if (s < bestSlope) {
-                        bestSlope = s;
-                        bestBoundary = b;
-                    }
-                }
-                // lo > hi（搜索区塌缩）时回退到默认边界，保证 chunkEnd > framePos。
-                chunkEnd = (lo <= hi) ? bestBoundary : defaultChunkEnd;
-            } else {
-                chunkEnd = defaultChunkEnd;
-            }
-            const currentChunkFrames = chunkEnd - chunkStart;
-            const finalIsLast = chunkEnd >= totalFrames;
-            specs.push({ chunkStart, chunkEnd, currentChunkFrames, isFirst, isLast: finalIsLast });
-            if (finalIsLast) break;
-            framePos = chunkEnd;
-            chunkIdx++;
-        }
-
-        return { specs, overlap: safeOverlap };
+    _planChunks(totalFrames, chunkFrames, overlapFrames, planCtx = null, shapeOpts = null) {
+        const ctx = (planCtx && typeof planCtx === 'object' && !ArrayBuffer.isView(planCtx) && !Array.isArray(planCtx))
+            ? planCtx
+            : null;
+        const shape = (shapeOpts && typeof shapeOpts === 'object') ? shapeOpts : {};
+        return planOverlapChunks({
+            totalFrames,
+            chunkFrames,
+            overlapFrames: overlapFrames || 0,
+            // 首块可单独缩短（预览压低首音延迟）；0 = 与稳态一致。
+            firstChunkFrames: Number.isFinite(shape.firstChunkFrames) ? shape.firstChunkFrames : 0,
+            // 上文长度上限（吸附音符起点后的最大回溯量），0 = 等于下限。
+            contextMaxFrames: Number.isFinite(shape.contextMaxFrames) ? shape.contextMaxFrames : 0,
+            planCtx: ctx,
+        });
     }
 
     /**
-     * 执行单个分块的扩散推理（提取噪声 → 完整扩散循环 → Hann 交叉淡入淡出写回）。
-     * 可独立调用，供多分片时间交错流式编排器按时间顺序逐块调用。
+     * 执行单个分块的扩散推理（上文条件 → 完整扩散循环 → 精确提交）。
      *
-     * @param {Object} ctx - 分块上下文（由调用方持有，跨块共享 xt.data 状态）
+     * 核心变化（统一后的唯一分块执行方式）：
+     *
+     * 1. **上文是真实音频，不是重叠区重新生成的内容。**
+     *    [chunkStart, commitStart) 的 mel 是上一块已提交的最终结果，这里把它拼到
+     *    pt prompt 之后、目标段之前，一起作为模型的 prompt：
+     *        mel  = [歌手参考 prompt | 上一块尾部 context | 本块目标]
+     *        cond = [歌手参考 cond   | context cond      | 本块 cond]
+     *    runDiffusionLoop 只对最后一段积分，prompt（含 context）每步都是真实 mel
+     *    （xtInputBuf 用 ptMelData 刷新、采样器只更新 target），所以模型在**每一步**
+     *    都能看到前 0.5~1 s 的真实声学上下文，不会在块首重新起音。
+     *
+     * 2. **不再重噪、不再交叉淡入淡出。**
+     *    旧实现把 overlap 区当 t=0 输入再生成一次，然后用 mel 域 WSOLA 与前块混合；
+     *    这既让模型在噪声时刻收到干净信号（OOD），又会在准周期素材上把对齐落到
+     *    非恒等峰（实测偏移 0~240ms、50 帧里 30 帧重复），产生"错位叠加"。
+     *    现在 overlap 区只作为条件，提交区间严格首尾相接。
+     *
+     * 3. **提交区间 = [commitStart, chunkEnd)**，绝对帧号返回给调用方做 vocoder。
+     *    调用方用 contextStart 把上文 mel 一并喂给 vocoder（见 index.js
+     *    _runVocoderChunkedWithContext），消除逐次 vocode 的左缘空白。
+     *
+     * @param {Object} ctx - 分块上下文（跨块共享 xt.data 状态）
      *   { sessions, xt, totalFrames, ptMelData, ptFrameCount, combinedCond,
      *     totalSteps, cfgStrength, cfgRescale, isFP16, useStaticShapes, overlap }
-     *   chunkOverlapNoiseLevel?: number - 非首块 overlap 前缀的重噪强度 t0 ∈ [0,1]，
-     *     默认 0（纯高斯，与整段推理初值一致）；>0 时按 SDEdit 保留部分前块 mel。
-     * @param {Object} spec - 分块规格 { chunkStart, chunkEnd, currentChunkFrames, isFirst, isLast }
-     * @param {Function} onProgress
-     * @param {number} progressStart
-     * @param {number} progressRange
-     * @returns {Promise<{newCommitted: number}>} 本块完成后新确定的帧数（不含重叠区，末尾块为 chunkEnd）
+     * @param {Object} spec - 分块规格
+     *   { chunkStart, chunkEnd, commitStart, isFirst, isLast }
+     * @returns {Promise<{newCommitted:number, contextStart:number}>}
+     *   newCommitted = 本块已确定的最后一帧（绝对，开区间）；contextStart = 上文起点
      */
     async _runSingleDiffusionChunk(ctx, spec, onProgress, progressStart, progressRange) {
-        const { sessions, xt, ptMelData, ptFrameCount, combinedCond, totalSteps, cfgStrength, cfgRescale, isFP16, useStaticShapes, overlap, cfgScheduleOpts, dynamicThresholdOpts, abortSignal, suppressDoneLog } = ctx;
-        const { chunkStart, chunkEnd, currentChunkFrames, isFirst, isLast } = spec;
+        const {
+            sessions, xt, ptMelData, ptFrameCount, combinedCond,
+            totalSteps, cfgStrength, cfgRescale, isFP16, useStaticShapes,
+            cfgScheduleOpts, dynamicThresholdOpts, abortSignal, suppressDoneLog,
+        } = ctx;
+        const { chunkStart, chunkEnd, isFirst } = spec;
+        const overlap = Math.max(0, Math.floor(ctx.overlap || 0));
+        const commitStart = Number.isFinite(spec.commitStart)
+            ? spec.commitStart
+            : (isFirst ? 0 : chunkStart + overlap);
+        const contextFrames = commitStart - chunkStart;
+        const genFrames = chunkEnd - commitStart;
         const xtOut = xt.data;
 
-        // 协作式取消检查点：进入分块体前检查（runDiffusionLoop 内部每步也会检查）。
-        throwIfCancelled(abortSignal);
-
-        // 1. 提取当前块的噪声
-        const chunkNoise = new Float32Array(currentChunkFrames * MEL_DIM);
-        chunkNoise.set(xtOut.subarray(chunkStart * MEL_DIM, chunkEnd * MEL_DIM));
-        // --- 非首块 overlap 前缀重噪（F-04）---
-        // 为什么必须重噪：runDiffusionLoop 从 t=0 起积分（sampler 的 tVal=(step+0.5)/totalSteps，
-        // step 0 ≈ 0），rectified flow 的 t=0 边界条件是标准高斯噪声（整段推理的初值就是
-        // randomNoise()）。而非首块的 chunkStart 落在上一块已提交区域内（_planChunks:
-        // chunkStart = framePos - overlap），这块区域在上一块第 4 步写回时已经被替换成
-        // 「去噪完成 + WSOLA 交叉淡入淡出后的干净 mel」。把干净 mel 当 t=0 的输入是 OOD：
-        // 模型在噪声时刻收到干净信号，速度场预测失真。
-        //
-        // 更关键的是 CFG 双分支共用同一份 xt：evalDiffStep 里 cond 行
-        // `xtInputBuf.set(xtData, ptFrameCount*MEL_DIM)` 与 uncond 行
-        // `cfgBatchBuf.set(xtData.subarray(0, totalFrames*MEL_DIM), row1Off)` 都取自
-        // subXt.data，因此污染会同时进入两条分支，CFG 无法抑制反而放大偏差。
-        // 所以重噪必须作用在**共享来源** chunkNoise 上（这里做），而不是某一分支。
-        //
-        // 做法（SDEdit 式，rectified flow 线性路径）：xt = (1-t0)·eps + t0·x_prev。
-        // 注意不能用 DDPM/VP 的 √(1-t0)/√t0：本模型是 Flow Matching，t=0 是噪声、
-        // 权重随 t 线性变化，开方会把噪声占比系统性放大（t0=0.3 时 0.55 vs 0.30）。
-        // eps 为本仓库 randomNoise() 生成的标准高斯（内部走 this._rng || Math.random，
-        // setNoiseSeed 的确定性仍然生效）。
-        // t0 = 0（默认）即纯高斯，与整段推理的初始条件完全一致；t0 ∈ (0,0.3] 时保留少量
-        // 前块信息以减小块间跳变，代价是仍轻微偏离 t=0 流形。
-        if (!isFirst) {
-            const renoiseOv = Math.min(overlap, currentChunkFrames);
-            if (renoiseOv > 0) {
-                const t0 = Number.isFinite(ctx.chunkOverlapNoiseLevel)
-                    ? Math.min(1, Math.max(0, ctx.chunkOverlapNoiseLevel))
-                    : 0;
-                const ovNoise = this.randomNoise(renoiseOv, MEL_DIM);
-                const ovEnd = renoiseOv * MEL_DIM;
-                for (let i = 0; i < ovEnd; i++) {
-                    chunkNoise[i] = (1 - t0) * ovNoise.data[i] + t0 * chunkNoise[i];
-                }
-            }
-        }
-        const subXt = { data: chunkNoise, dims: [1, currentChunkFrames, MEL_DIM] };
-
-        // 2. 构建当前块的条件向量
-        const promptCondBytes = ptFrameCount * COND_DIM;
-        const chunkTargetCondBytes = currentChunkFrames * COND_DIM;
-        const chunkCondStart = (ptFrameCount + chunkStart) * COND_DIM;
-        const chunkCondEnd = chunkCondStart + chunkTargetCondBytes;
-        const chunkCond = new Float32Array(promptCondBytes + chunkTargetCondBytes);
-        chunkCond.set(combinedCond.subarray(0, promptCondBytes), 0);
-        chunkCond.set(combinedCond.subarray(chunkCondStart, chunkCondEnd), promptCondBytes);
-
-        // 3. 运行完整扩散循环
-        // 子进度直接透传：onProgress 已被外层映射到本 chunk 的 [progressStart, progressStart+progressRange] 区间，
-        // 分块调用传 progressCap=100，不截断到 90，避免 32 步 diffusion 期间进度条停滞。
-        const chunkOnProgress = (p) => {
-            if (onProgress) onProgress(Math.round(p));
-        };
-        await this.runDiffusionLoop(
-            sessions, subXt, currentChunkFrames, ptMelData, ptFrameCount,
-            chunkCond, totalSteps, cfgStrength, cfgRescale, isFP16,
-            chunkOnProgress, progressStart, progressRange, useStaticShapes, ctx.samplerName, cfgScheduleOpts, dynamicThresholdOpts, abortSignal, suppressDoneLog, 100
-        );
-
-        // 4. WSOLA mel 域交叉淡入淡出写回（取代对称 Hann 加权混合）
-        if (isFirst) {
-            // 首 chunk：无前序数据，直接整段 memcpy
-            xtOut.set(subXt.data.subarray(0, currentChunkFrames * MEL_DIM), chunkStart * MEL_DIM);
-        } else {
-            // WSOLA mel 域交叉淡入淡出：prevTailMel 为已提交的前一 chunk 尾部 mel，
-            // currHeadMel 为当前 chunk 头部 mel，按帧用余弦相似度对齐后 Hann OLA，
-            // 消除有音高信号在 chunk 边界的 flanging/梳状滤波。
-            const actualOv = Math.min(overlap, currentChunkFrames);
-            if (actualOv > 0) {
-                const prevTailMel = xtOut.subarray(chunkStart * MEL_DIM, (chunkStart + actualOv) * MEL_DIM);
-                const currHeadMel = subXt.data.subarray(0, actualOv * MEL_DIM);
-                const wsolaMel = wsolaCrossfadeMel(prevTailMel, currHeadMel, actualOv, MEL_DIM);
-                xtOut.set(wsolaMel, chunkStart * MEL_DIM);
-            }
-            // 非重叠区：用 TypedArray.set 走 memcpy，比逐元素快 2-3 倍
-            const nonOverlapStart = actualOv * MEL_DIM;
-            const nonOverlapLen = (currentChunkFrames - actualOv) * MEL_DIM;
-            if (nonOverlapLen > 0) {
-                xtOut.set(
-                    subXt.data.subarray(nonOverlapStart, nonOverlapStart + nonOverlapLen),
-                    (chunkStart + actualOv) * MEL_DIM
+        // 防御：上文必须是**已提交的真实 mel**。调用方若传了 committedFrames，
+        // 就要求 commitStart 与它完全一致（首块必须为 0）。不一致说明 committed
+        // 链断了 —— 此时 xt 里那块还是初始化噪声，当上下文喂进去会得到"块首发闷/
+        // 发噪"，听感问题极难定位（不像崩溃那样有栈）。
+        if (Number.isFinite(ctx.committedFrames)) {
+            const expected = isFirst ? 0 : ctx.committedFrames;
+            if (commitStart !== expected) {
+                throw new Error(
+                    `[DiffusionChunk] committed 链断裂: commitStart=${commitStart} ` +
+                    `但期望=${expected}(isFirst=${!!isFirst}, chunkStart=${chunkStart})`
                 );
             }
         }
 
+        // 协作式取消检查点：进入分块体前检查（runDiffusionLoop 内部每步也会检查）。
+        throwIfCancelled(abortSignal);
+
+        if (genFrames <= 0) {
+            // 规划器保证不会发生；兜底避免把空张量送进模型。
+            return { newCommitted: commitStart, contextStart: chunkStart };
+        }
+
+        // ---- 1. 组装 prompt：歌手参考 prompt + 上一块尾部 context ----
+        const promptCondBytes = ptFrameCount * COND_DIM;
+        const ctxCondBytes = contextFrames * COND_DIM;
+        const genCondBytes = genFrames * COND_DIM;
+        const chunkCond = new Float32Array(promptCondBytes + ctxCondBytes + genCondBytes);
+        // 歌手参考 cond（音色/风格）永远在最前面。
+        chunkCond.set(combinedCond.subarray(0, promptCondBytes), 0);
+
+        let promptMel = ptMelData;
+        let promptFrames = ptFrameCount;
+
+        if (contextFrames > 0) {
+            // 上文 cond 取目标段的对应切片（同一套 token/音高条件，位置连续）。
+            const ctxCondSrc = (ptFrameCount + chunkStart) * COND_DIM;
+            chunkCond.set(
+                combinedCond.subarray(ctxCondSrc, ctxCondSrc + ctxCondBytes),
+                promptCondBytes
+            );
+            // 上文 mel 取 xtOut 中已提交的最终结果（上一块写回的就是最终 mel）。
+            promptMel = new Float32Array((ptFrameCount + contextFrames) * MEL_DIM);
+            if (ptFrameCount > 0 && ptMelData) {
+                promptMel.set(ptMelData.subarray(0, ptFrameCount * MEL_DIM), 0);
+            }
+            promptMel.set(
+                xtOut.subarray(chunkStart * MEL_DIM, commitStart * MEL_DIM),
+                ptFrameCount * MEL_DIM
+            );
+            promptFrames = ptFrameCount + contextFrames;
+        }
+
+        // 本块目标 cond 切片。
+        const genCondSrc = (ptFrameCount + commitStart) * COND_DIM;
+        chunkCond.set(
+            combinedCond.subarray(genCondSrc, genCondSrc + genCondBytes),
+            promptCondBytes + ctxCondBytes
+        );
+
+        // ---- 2. 目标段初值：纯标准高斯（与整段推理 t=0 边界条件一致）----
+        // 声学上文已经在 prompt 里，不需要（也不应该）把干净 mel 当噪声用。
+        const chunkNoise = this.randomNoise(genFrames, MEL_DIM);
+        const subXt = { data: chunkNoise.data, dims: [1, genFrames, MEL_DIM] };
+
+        // ---- 3. 完整扩散循环（只对目标段积分）----
+        const chunkOnProgress = (p) => {
+            if (onProgress) onProgress(Math.round(p));
+        };
+        await this.runDiffusionLoop(
+            sessions, subXt, genFrames, promptMel, promptFrames,
+            chunkCond, totalSteps, cfgStrength, cfgRescale, isFP16,
+            chunkOnProgress, progressStart, progressRange, useStaticShapes,
+            ctx.samplerName, cfgScheduleOpts, dynamicThresholdOpts, abortSignal,
+            suppressDoneLog, 100
+        );
+
+        // ---- 4. 精确提交：只写目标段，overlap/context 区保持上一块的结果 ----
+        xtOut.set(subXt.data, commitStart * MEL_DIM);
+
         // 5. GPU 排空（仅 setImmediate 让出一轮事件循环，不做墙钟等待）
         await gpuDrainAdaptive();
 
-        // 6. 计算 committed 帧数
-        const newCommitted = isLast ? chunkEnd : Math.max(0, chunkEnd - overlap);
-        return { newCommitted };
+        return { newCommitted: chunkEnd, contextStart: chunkStart };
     }
 
-    async runDiffusionLoopChunked(sessions, xt, totalFrames, ptMelData, ptFrameCount, combinedCond, totalSteps, cfgStrength, cfgRescale, isFP16, onProgress, progressStart, progressRange, useStaticShapes, chunkFrames, overlapFrames, onChunkMel = null, samplerName = DEFAULT_SOLVER, pitchCurveF0 = null, cfgScheduleOpts = null, dynamicThresholdOpts = null, abortSignal = null) {
-        // Task 15: compute per-frame F0 slope from pitchCurveF0 for F0-aware
-        // chunk boundary selection. f0Slope[i] = f0[i+1] - f0[i], with 0 at the
-        // last index. When pitchCurveF0 is null/undefined or too short, f0Slope
-        // is null and _planChunks falls back to fixed safeChunk (no change).
-        let f0Slope = null;
-        if (pitchCurveF0 && pitchCurveF0.length >= 2) {
-            f0Slope = new Float32Array(pitchCurveF0.length);
-            for (let i = 0; i < pitchCurveF0.length - 1; i++) {
-                f0Slope[i] = pitchCurveF0[i + 1] - pitchCurveF0[i];
-            }
-            f0Slope[pitchCurveF0.length - 1] = 0;
-        }
+    /**
+     * 分块扩散推理（全仓库唯一的"长序列怎么切"执行入口）。
+     *
+     * 每一块：以上一块已提交的 overlap 帧作为上文 prompt，只生成 [commitStart, chunkEnd)。
+     * 边界由 chunkPlan.planOverlapChunks 决定（乐句起点 > 音符起点 > 音素起点 > 休止中点）。
+     *
+     * @param {Object|null} [planCtx=null] - 边界候选 { phraseOnsetFrames, noteOnsetFrames, tokenStarts, mel2token, restRanges }
+     * @param {Float32Array|null} [pitchCurveF0] - 保留旧签名位；边界判据已改为 token/音符吸附
+     */
+    async runDiffusionLoopChunked(sessions, xt, totalFrames, ptMelData, ptFrameCount, combinedCond, totalSteps, cfgStrength, cfgRescale, isFP16, onProgress, progressStart, progressRange, useStaticShapes, chunkFrames, overlapFrames, onChunkMel = null, samplerName = DEFAULT_SOLVER, pitchCurveF0 = null, cfgScheduleOpts = null, dynamicThresholdOpts = null, abortSignal = null, planCtx = null, chunkShapeOpts = null) {
+        void pitchCurveF0; // 旧版用它算 f0Slope 挑边界；边界判据已迁移到 chunkPlan.js
 
-        // 分块规划
-        const plan = this._planChunks(totalFrames, chunkFrames, overlapFrames, f0Slope);
+        const plan = this._planChunks(totalFrames, chunkFrames, overlapFrames, planCtx, chunkShapeOpts);
         if (!plan) {
             // 无需分块，直接整段推理
             return this.runDiffusionLoop(sessions, xt, totalFrames, ptMelData, ptFrameCount, combinedCond, totalSteps, cfgStrength, cfgRescale, isFP16, onProgress, progressStart, progressRange, useStaticShapes, samplerName, cfgScheduleOpts, dynamicThresholdOpts, abortSignal);
@@ -1557,10 +1467,20 @@ class Diffusion {
 
         const { specs, overlap } = plan;
         const totalChunks = specs.length;
-        console.log(`[DiffusionChunk] Chunked diffusion: totalFrames=${totalFrames}, ptFrameCount=${ptFrameCount}, chunkFrames=${chunkFrames}, overlap=${overlap}, steps=${totalSteps}, chunks=${totalChunks}, sampler=${samplerName}`);
+        const tierNames = ['phrase', 'note', 'token', 'rest', 'fallback'];
+        console.log(
+            `[DiffusionChunk] Chunked diffusion: totalFrames=${totalFrames}, ptFrameCount=${ptFrameCount}, ` +
+            `chunkFrames=${chunkFrames}, context=${overlap}, steps=${totalSteps}, chunks=${totalChunks}, sampler=${samplerName}, ` +
+            `boundaries=${specs.map(s => `${s.chunkEnd}(${tierNames[s.boundaryTier] || '-'})`).join(',')}`
+        );
         const _chunkedT0 = performance.now();
 
-        const ctx = { sessions, xt, ptMelData, ptFrameCount, combinedCond, totalSteps, cfgStrength, cfgRescale, isFP16, useStaticShapes, overlap, samplerName, cfgScheduleOpts, dynamicThresholdOpts, abortSignal, suppressDoneLog: true };
+        const ctx = {
+            sessions, xt, ptMelData, ptFrameCount, combinedCond,
+            totalSteps, cfgStrength, cfgRescale, isFP16, useStaticShapes,
+            overlap, samplerName, cfgScheduleOpts, dynamicThresholdOpts, abortSignal,
+            suppressDoneLog: true,
+        };
         const progressPerChunk = progressRange / totalChunks;
         let committedFrames = 0;
 
@@ -1569,15 +1489,47 @@ class Diffusion {
                 // 协作式取消检查点：块间检查，取消后立即退出分块循环。
                 throwIfCancelled(abortSignal);
                 const spec = specs[ci];
-                console.log(`[DiffusionChunk] chunk ${ci}/${totalChunks}: frames[${spec.chunkStart},${spec.chunkEnd})=${spec.currentChunkFrames}frames`);
-                crashLog.step('diff.chunk', { chunk: ci, totalChunks, frames: spec.currentChunkFrames, start: spec.chunkStart, end: spec.chunkEnd, steps: totalSteps });
+                console.log(
+                    `[DiffusionChunk] chunk ${ci}/${totalChunks}: gen[${spec.commitStart},${spec.chunkEnd})=${spec.commitFrames}frames ` +
+                    `context=[${spec.chunkStart},${spec.commitStart})=${spec.contextFrames}frames`
+                );
+                crashLog.step('diff.chunk', {
+                    chunk: ci, totalChunks, frames: spec.commitFrames,
+                    start: spec.commitStart, end: spec.chunkEnd,
+                    context: spec.contextFrames, steps: totalSteps,
+                });
 
                 const { newCommitted } = await this._runSingleDiffusionChunk(
                     ctx, spec, onProgress,
                     progressStart + ci * progressPerChunk, progressPerChunk
                 );
 
-                // 流式回调：推送已确定的 mel 片段
+                // 流式回调：推送已确定的 mel 片段（含 contextStart，供 vocoder 取左邻上下文）
+                // 接缝连续性诊断：比较接缝两侧相邻 mel 帧的余弦相似度。
+                // 统一引擎下两侧来自同一条条件续接链，正常应接近 1；明显偏低
+                // 说明边界吸附失败（切进了音素中间）或上下文没进 prompt。
+                if (newCommitted > committedFrames && committedFrames > 0) {
+                    const seam = committedFrames;
+                    let dot = 0, na = 0, nb = 0;
+                    const aBase = (seam - 1) * MEL_DIM;
+                    const bBase = seam * MEL_DIM;
+                    for (let d = 0; d < MEL_DIM; d++) {
+                        const a = xt.data[aBase + d];
+                        const b = xt.data[bBase + d];
+                        dot += a * b; na += a * a; nb += b * b;
+                    }
+                    const seamCos = (na > 1e-8 && nb > 1e-8) ? dot / Math.sqrt(na * nb) : 0;
+                    if (seamCos < 0.5) {
+                        console.warn(
+                            `[DiffusionChunk] low seam continuity at frame ${seam} (cos=${seamCos.toFixed(3)}, ` +
+                            `tier=${tierNames[spec.boundaryTier] || '-'}) — boundary may be inside a phoneme`
+                        );
+                    } else {
+                        console.debug(`[DiffusionChunk] seam frame=${seam} cos=${seamCos.toFixed(4)}`);
+                    }
+                }
+
+                // 流式回调：推送已确定的 mel 片段（含 contextStart，供 vocoder 取左邻上下文）
                 if (onChunkMel && newCommitted > committedFrames) {
                     const melStart = committedFrames;
                     const melEnd = newCommitted;
@@ -1590,6 +1542,7 @@ class Diffusion {
                         chunkIndex: ci,
                         frameStart: melStart,
                         frameEnd: melEnd,
+                        contextStart: spec.chunkStart,
                         melData,
                         isLast: spec.isLast,
                     });
@@ -1612,7 +1565,25 @@ class Diffusion {
 
         const _elapsed = performance.now() - _chunkedT0;
         const _rtf = (totalFrames * HOP_SIZE / SAMPLE_RATE) / (_elapsed / 1000);
-        console.log(`[DiffusionChunk] Chunked diffusion complete: ${totalChunks} chunks, ${totalFrames} frames, ${_elapsed.toFixed(0)}ms, ${_rtf.toFixed(2)}x RTF, ${(totalFrames / (_elapsed/1000)).toFixed(0)} frames/s`);
+        console.log(
+            `[DiffusionChunk] Chunked diffusion complete: ${totalChunks} chunks, ${totalFrames} frames, ` +
+            `${_elapsed.toFixed(0)}ms, ${_rtf.toFixed(2)}x RTF, ${(totalFrames / (_elapsed / 1000)).toFixed(0)} frames/s`
+        );
+    }
+
+    /**
+     * Advance the deterministic RNG by the same number of draws that
+     * randomNoise(frameLen, melDim) would consume. Used when a cached chunk
+     * skips its diffusion pass so fixed-seed partial cache hits consume the
+     * exact same noise stream as a full recompute (later chunks stay bit-identical).
+     */
+    advanceNoise(frameLen, melDim) {
+        if (!this._rng) return;
+        const frames = Math.max(0, Math.floor(frameLen || 0));
+        const dim = Math.max(0, Math.floor(melDim || 0));
+        const values = frames * dim;
+        const calls = (values & 1) === 0 ? values : values + 1;
+        for (let i = 0; i < calls; i++) this._rng();
     }
 
     /**

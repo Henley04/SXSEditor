@@ -39,6 +39,22 @@ function _readEnableLoudnormFinal() {
 }
 
 /**
+ * Final output gain applied ONCE to the complete audio of a synthesis:
+ * peak normalization (+ optional −14 LUFS loudnorm + −1 dBTP limiter).
+ * Per-chunk/segment vocoder calls pass skipLoudnorm=true and defer this to the
+ * assembled result so loudness is not rewritten independently at every seam.
+ * @param {Float32Array} audio - modified in place
+ * @param {number} [sampleRate=SAMPLE_RATE]
+ * @returns {Float32Array} audio
+ */
+function applyFinalOutputGain(audio, sampleRate = SAMPLE_RATE) {
+    if (!audio || audio.length === 0) return audio;
+    normalizePeakTo(audio, audio.length);
+    if (_readEnableLoudnormFinal()) loudnormFinal(audio, sampleRate);
+    return audio;
+}
+
+/**
  * Read enableAntiAliasing flag lazily from settings. Returns false (the spec
  * default — anti-aliasing is opt-in to avoid changing default output
  * characteristics) if settings cannot be loaded.
@@ -812,39 +828,206 @@ function melToHz(mel) {
     return 700 * (Math.pow(10, mel / 2595) - 1);
 }
 
+// Slaney mel scale (librosa.filters.mel default htk=False), used by the exported
+// ONNX mel_transform mel_basis. The exported HTK helpers above are kept for the
+// public conversion API; the filterbank must match the model's basis exactly.
+function _hzToMelSlaney(hz) {
+    const fMin = 0;
+    const fSp = 200 / 3;
+    const minLogHz = 1000;
+    const logStep = Math.log(6.4) / 27;
+    const minLogMel = (minLogHz - fMin) / fSp;
+    if (hz >= minLogHz) return minLogMel + Math.log(hz / minLogHz) / logStep;
+    return (hz - fMin) / fSp;
+}
+
+function _melToHzSlaney(mel) {
+    const fMin = 0;
+    const fSp = 200 / 3;
+    const minLogHz = 1000;
+    const logStep = Math.log(6.4) / 27;
+    const minLogMel = (minLogHz - fMin) / fSp;
+    if (mel >= minLogMel) return minLogHz * Math.exp(logStep * (mel - minLogMel));
+    return fMin + fSp * mel;
+}
+
 function createMelFilterbank(numBands, fftSize, sampleRate, fmin, fmax) {
     const numFftBins = fftSize / 2 + 1;
-    const melMin = hzToMel(fmin);
-    const melMax = hzToMel(fmax);
-    const melPoints = new Float32Array(numBands + 2);
-    for (let i = 0; i < melPoints.length; i++) {
-        melPoints[i] = melMin + (melMax - melMin) * i / (melPoints.length - 1);
+    // Same geometry as librosa.filters.mel(..., htk=False, norm='slaney'):
+    // continuous-frequency triangular filters with area normalization.
+    const fftFreqs = new Float64Array(numFftBins);
+    for (let k = 0; k < numFftBins; k++) {
+        fftFreqs[k] = (k * sampleRate) / fftSize;
     }
-
-    const binPoints = new Float32Array(melPoints.length);
+    const melMin = _hzToMelSlaney(fmin);
+    const melMax = _hzToMelSlaney(fmax);
+    const melPoints = new Float64Array(numBands + 2);
     for (let i = 0; i < melPoints.length; i++) {
-        binPoints[i] = Math.floor((fftSize + 1) * melToHz(melPoints[i]) / sampleRate);
+        melPoints[i] = _melToHzSlaney(melMin + (melMax - melMin) * i / (numBands + 1));
     }
+    const fdiff = new Float64Array(numBands + 1);
+    for (let i = 0; i <= numBands; i++) fdiff[i] = melPoints[i + 1] - melPoints[i];
 
-    const filterbank = new Float32Array(numBands * numFftBins);
+    const filterbank = new Float32Array(numBands * numFftBins); // zero-initialized
     for (let m = 0; m < numBands; m++) {
-        const fLeft = binPoints[m];
-        const fCenter = binPoints[m + 1];
-        const fRight = binPoints[m + 2];
-
-        for (let k = fLeft; k < fCenter; k++) {
-            if (k >= 0 && k < numFftBins) {
-                filterbank[m * numFftBins + k] = (k - fLeft) / Math.max(fCenter - fLeft, 1);
-            }
+        const lowerStep = fdiff[m];
+        const upperStep = fdiff[m + 1];
+        const norm = 2 / (melPoints[m + 2] - melPoints[m]);
+        const offset = m * numFftBins;
+        for (let k = 0; k < numFftBins; k++) {
+            const f = fftFreqs[k];
+            const lower = (f - melPoints[m]) / lowerStep;
+            const upper = (melPoints[m + 2] - f) / upperStep;
+            const w = Math.min(lower, upper);
+            if (w > 0) filterbank[offset + k] = w * norm;
         }
-        for (let k = fCenter; k < fRight; k++) {
-            if (k >= 0 && k < numFftBins) {
-                filterbank[m * numFftBins + k] = (fRight - k) / Math.max(fRight - fCenter, 1);
+    }
+    return filterbank;
+}
+
+// Periodic Hann window (torch.hann_window default periodic=True), matching the
+// window constant embedded in mel_transform.onnx. The exported symmetric
+// HANN_WINDOW in constants.js is still used by the legacy ISTFT helper.
+const MEL_HANN_WINDOW = new Float32Array(N_FFT);
+for (let i = 0; i < N_FFT; i++) {
+    MEL_HANN_WINDOW[i] = 0.5 * (1 - Math.cos(2 * Math.PI * i / N_FFT));
+}
+
+// 1920-point real-input FFT plan: N_FFT = 128 * 15. Radix-2 (existing FFT is
+// only valid for powers of two) is used on the 128 axis after a 15-point DFT on
+// the other axis. Tables/scratches are reused across frames.
+let _melFftPlan = null;
+function _getMelFftPlan() {
+    if (_melFftPlan) return _melFftPlan;
+    const N1 = 128;
+    const N2 = N_FFT / N1; // 15
+    const dftR = new Float64Array(N2 * N2);
+    const dftI = new Float64Array(N2 * N2);
+    for (let k2 = 0; k2 < N2; k2++) {
+        const off = k2 * N2;
+        for (let n2 = 0; n2 < N2; n2++) {
+            const theta = -2 * Math.PI * n2 * k2 / N2;
+            dftR[off + n2] = Math.cos(theta);
+            dftI[off + n2] = Math.sin(theta);
+        }
+    }
+    const twR = new Float64Array(N1 * N2);
+    const twI = new Float64Array(N1 * N2);
+    for (let n1 = 0; n1 < N1; n1++) {
+        for (let k2 = 0; k2 < N2; k2++) {
+            const theta = -2 * Math.PI * n1 * k2 / N_FFT;
+            const idx = n1 * N2 + k2;
+            twR[idx] = Math.cos(theta);
+            twI[idx] = Math.sin(theta);
+        }
+    }
+    const fftTwR = new Float64Array(N1 / 2);
+    const fftTwI = new Float64Array(N1 / 2);
+    for (let j = 0; j < N1 / 2; j++) {
+        const theta = -2 * Math.PI * j / N1;
+        fftTwR[j] = Math.cos(theta);
+        fftTwI[j] = Math.sin(theta);
+    }
+    const bitRev = new Int32Array(N1);
+    for (let i = 0; i < N1; i++) {
+        let x = i;
+        let r = 0;
+        for (let b = 0; b < 7; b++) { r = (r << 1) | (x & 1); x >>= 1; }
+        bitRev[i] = r;
+    }
+    _melFftPlan = {
+        N1, N2, dftR, dftI, twR, twI, fftTwR, fftTwI, bitRev,
+        re: new Float64Array(N1),
+        im: new Float64Array(N1),
+        ar: new Float64Array(N_FFT),
+        ai: new Float64Array(N_FFT),
+        samples: new Float64Array(N2),
+        frame: new Float64Array(N_FFT),
+    };
+    return _melFftPlan;
+}
+
+function _fftRadix2_128(re, im, plan) {
+    const N1 = plan.N1;
+    const br = plan.bitRev;
+    for (let i = 0; i < N1; i++) {
+        const j = br[i];
+        if (j > i) {
+            const tr = re[i]; re[i] = re[j]; re[j] = tr;
+            const ti = im[i]; im[i] = im[j]; im[j] = ti;
+        }
+    }
+    const twR = plan.fftTwR;
+    const twI = plan.fftTwI;
+    for (let len = 2; len <= N1; len <<= 1) {
+        const half = len >> 1;
+        const step = N1 / len;
+        for (let i = 0; i < N1; i += len) {
+            for (let j = 0; j < half; j++) {
+                const tw = j * step;
+                const wr = twR[tw];
+                const wi = twI[tw];
+                const idx1 = i + j;
+                const idx2 = idx1 + half;
+                const uR = re[idx2];
+                const uI = im[idx2];
+                const vR = wr * uR - wi * uI;
+                const vI = wr * uI + wi * uR;
+                const tR = re[idx1];
+                const tI = im[idx1];
+                re[idx1] = tR + vR;
+                im[idx1] = tI + vI;
+                re[idx2] = tR - vR;
+                im[idx2] = tI - vI;
             }
         }
     }
+}
 
-    return filterbank;
+/**
+ * Compute one-sided STFT magnitude spectrum (961 bins) of a 1920-sample real
+ * frame using a 128×15 mixed-radix FFT. Writes sqrt(re²+im²+1e-9) into out.
+ */
+function _melFrameMagnitude(frame, plan, out, outOffset) {
+    const { N1, N2, dftR, dftI, twR, twI, ar, ai, re, im, samples } = plan;
+    for (let n1 = 0; n1 < N1; n1++) {
+        for (let n2 = 0; n2 < N2; n2++) samples[n2] = frame[n1 + N1 * n2];
+        for (let k2 = 0; k2 < N2; k2++) {
+            const off = k2 * N2;
+            let sr = 0;
+            let si = 0;
+            for (let n2 = 0; n2 < N2; n2++) {
+                const x = samples[n2];
+                sr += x * dftR[off + n2];
+                si += x * dftI[off + n2];
+            }
+            const dst = k2 * N1 + n1;
+            ar[dst] = sr;
+            ai[dst] = si;
+        }
+    }
+    const numFreqBins = N_FFT / 2 + 1;
+    for (let k2 = 0; k2 < N2; k2++) {
+        const base = k2 * N1;
+        for (let n1 = 0; n1 < N1; n1++) {
+            const aR = ar[base + n1];
+            const aI = ai[base + n1];
+            const tw = n1 * N2 + k2;
+            const wr = twR[tw];
+            const wi = twI[tw];
+            re[n1] = aR * wr - aI * wi;
+            im[n1] = aR * wi + aI * wr;
+        }
+        _fftRadix2_128(re, im, plan);
+        for (let k1 = 0; k1 < N1; k1++) {
+            const k = k2 + N2 * k1;
+            if (k < numFreqBins) {
+                const r = re[k1];
+                const i = im[k1];
+                out[outOffset + k] = Math.sqrt(r * r + i * i + 1e-9);
+            }
+        }
+    }
 }
 
 let _cachedMelFilterbankSr = 0;
@@ -905,24 +1088,15 @@ function extractMelSpectrogram(audioFloat, sr) {
     const melBands = NUM_MELS;
     const numFreqBins = N_FFT / 2 + 1;
 
-    // Reuse FFT buffers across frames (pool allocation)
-    const real = new Float32Array(N_FFT);
-    const imag = new Float32Array(N_FFT);
-    const powerSpec = new Float32Array(numFrames * numFreqBins);
-
+    // Magnitude spectrum on the exact same 1920/480 STFT grid as mel_transform:
+    // periodic Hann, sqrt(re² + im² + 1e-9), 128×15 mixed-radix FFT.
+    const plan = _getMelFftPlan();
+    const magSpec = new Float32Array(numFrames * numFreqBins);
     for (let f = 0; f < numFrames; f++) {
         const start = f * HOP_SIZE;
-        const specOffset = f * numFreqBins;
-        for (let i = 0; i < N_FFT; i++) {
-            real[i] = padded[start + i] * HANN_WINDOW[i];
-            imag[i] = 0;
-        }
-
-        fftRadix2(real, imag);
-
-        for (let i = 0; i < numFreqBins; i++) {
-            powerSpec[specOffset + i] = real[i] * real[i] + imag[i] * imag[i];
-        }
+        const frame = plan.frame;
+        for (let i = 0; i < N_FFT; i++) frame[i] = padded[start + i] * MEL_HANN_WINDOW[i];
+        _melFrameMagnitude(frame, plan, magSpec, f * numFreqBins);
     }
 
     // Use cached mel filterbank CSR (recompute only if sample rate changed).
@@ -943,9 +1117,9 @@ function extractMelSpectrogram(audioFloat, sr) {
             const rowStart = melCsr.rowPtr[m];
             const rowEnd = melCsr.rowPtr[m + 1];
             for (let idx = rowStart; idx < rowEnd; idx++) {
-                sum += powerSpec[specOffset + melCsr.colIdx[idx]] * melCsr.values[idx];
+                sum += magSpec[specOffset + melCsr.colIdx[idx]] * melCsr.values[idx];
             }
-            melSpec[f * melBands + m] = Math.log(Math.max(sum, 1e-10));
+            melSpec[f * melBands + m] = Math.log(Math.max(sum, 1e-5));
         }
     }
 
@@ -978,23 +1152,13 @@ async function extractMelSpectrogramAsync(audioFloat, sr) {
     const melBands = NUM_MELS;
     const numFreqBins = N_FFT / 2 + 1;
 
-    const real = new Float32Array(N_FFT);
-    const imag = new Float32Array(N_FFT);
-    const powerSpec = new Float32Array(numFrames * numFreqBins);
-
+    const plan = _getMelFftPlan();
+    const magSpec = new Float32Array(numFrames * numFreqBins);
     for (let f = 0; f < numFrames; f++) {
         const start = f * HOP_SIZE;
-        const specOffset = f * numFreqBins;
-        for (let i = 0; i < N_FFT; i++) {
-            real[i] = padded[start + i] * HANN_WINDOW[i];
-            imag[i] = 0;
-        }
-
-        fftRadix2(real, imag);
-
-        for (let i = 0; i < numFreqBins; i++) {
-            powerSpec[specOffset + i] = real[i] * real[i] + imag[i] * imag[i];
-        }
+        const frame = plan.frame;
+        for (let i = 0; i < N_FFT; i++) frame[i] = padded[start + i] * MEL_HANN_WINDOW[i];
+        _melFrameMagnitude(frame, plan, magSpec, f * numFreqBins);
 
         if ((f % EXTRACT_MEL_YIELD_EVERY) === 0 && f > 0) {
             await new Promise(r => setImmediate(r));
@@ -1017,9 +1181,9 @@ async function extractMelSpectrogramAsync(audioFloat, sr) {
             const rowStart = melCsr.rowPtr[m];
             const rowEnd = melCsr.rowPtr[m + 1];
             for (let idx = rowStart; idx < rowEnd; idx++) {
-                sum += powerSpec[specOffset + melCsr.colIdx[idx]] * melCsr.values[idx];
+                sum += magSpec[specOffset + melCsr.colIdx[idx]] * melCsr.values[idx];
             }
-            melSpec[f * melBands + m] = Math.log(Math.max(sum, 1e-10));
+            melSpec[f * melBands + m] = Math.log(Math.max(sum, 1e-5));
         }
         if ((f % EXTRACT_MEL_YIELD_EVERY) === 0 && f > 0) {
             await new Promise(r => setImmediate(r));
@@ -1280,7 +1444,7 @@ class Postprocessing {
      *        chunkInfo = { chunkIndex, sampleOffset, sampleEnd, audio: Float32Array, totalSamples, isLast }
      *        audio 为该 chunk 贡献的"已确定"音频段（weightSum=1，可直接播放），按顺序拼接即得完整音频。
      */
-    async runVocoderChunked(sessions, melData, totalFrames, isFP16, useStaticShapes = false, vocoderType = 'default', f0Data = null, _sifiganStatsMissing = false, onChunkComplete = null, chunkFrames = 0, overlapFramesOverride = 0) {
+    async runVocoderChunked(sessions, melData, totalFrames, isFP16, useStaticShapes = false, vocoderType = 'default', f0Data = null, _sifiganStatsMissing = false, onChunkComplete = null, chunkFrames = 0, overlapFramesOverride = 0, skipLoudnorm = false) {
         const _vocoderStartMs = performance.now();
         if (!sessions || !sessions.vocoder) {
             console.error(`[VocoderDiag] CRITICAL: sessions.vocoder is ${sessions ? (sessions.vocoder === undefined ? 'undefined' : 'null') : 'sessions is null'}! Vocoder will throw. sessionEPs=${JSON.stringify(sessions ? Object.keys(sessions) : [])}`);
@@ -1558,7 +1722,9 @@ class Postprocessing {
             // 受 enableLoudnormFinal 设置控制（默认 true）；关闭时仅走上面的
             // normalizePeakTo(0.95) 峰值归一化（旧行为）。单 chunk 路径在
             // onChunkComplete 推送后统一应用，与多 chunk 路径保持一致。
-            if (_readEnableLoudnormFinal()) {
+            // skipLoudnorm=true：由 pipeline 在最终成品上统一执行一次，避免
+            // 逐 chunk/segment 独立测响度把整体动态抹平。
+            if (!skipLoudnorm && _readEnableLoudnormFinal()) {
                 loudnormFinal(output, SAMPLE_RATE);
             }
             if (_readDiagnosticMode()) {
@@ -1802,7 +1968,8 @@ class Postprocessing {
         // 受 enableLoudnormFinal 设置控制（默认 true）；关闭时仅走上面的
         // normalizePeakTo(0.95) 峰值归一化（旧行为）。多 chunk 路径在所有
         // chunk 合并归一化后统一应用，避免逐 chunk 响度跳变。
-        if (_readEnableLoudnormFinal()) {
+        // skipLoudnorm=true：由调用方在整曲/整分片混音完成后统一应用一次。
+        if (!skipLoudnorm && _readEnableLoudnormFinal()) {
             loudnormFinal(output, SAMPLE_RATE);
         }
 
@@ -1997,6 +2164,7 @@ module.exports = {
     isSilentMel,
     isVramOOMError,
     guardMelFinite,
+    applyFinalOutputGain,
     __test: {
         countNonFinite: _countNonFinite,
         melTransformInputRank: _melTransformInputRank,

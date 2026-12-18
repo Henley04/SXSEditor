@@ -84,15 +84,48 @@ describe('inference/pipeline/audioSegmentation', () => {
       expect(out[0].notes).to.equal(notes);
     });
 
-    it('should split into multiple segments for long audio', () => {
-      // build notes spanning > 30s at bpm=60 (1 beat/sec)
+    it('长音频在 REGION_MAX_SEC(60s) 以内不再做分数级细分（不再 20s 重叠切分）', () => {
+      // 40 拍 @60bpm = 40s：旧实现会切成 20s/2s 重叠的多段（叠加区双重咬字）。
+      // 新契约：单个 region 保持整段，长序列交给帧级分块引擎。
       const notes = [];
       for (let i = 0; i < 40; i++) notes.push({ start: i, duration: 1, lyric: 'a' });
       const out = seg.buildVocalSegments(notes, 60);
-      expect(out.length).to.be.greaterThan(1);
-      // segments should be contiguous (startBeat of next <= endBeat of prev)
-      for (let i = 1; i < out.length; i++) {
-        expect(out[i].startBeat).to.be.at.most(out[i - 1].endBeat);
+      expect(out.length).to.equal(1);
+      expect(out[0].startBeat).to.equal(0);
+      expect(out[0].endBeat).to.equal(40);
+    });
+
+    it('100s 连续乐句不再被时间预算切断（预算退化为 800s 安全阀）', () => {
+      // 每 10 拍插一个 1 拍的休止，但 100s 远低于安全阀 → 应保持单段：
+      // encoder 不按长度切，切分全部交给帧级分块引擎。
+      const notes = [];
+      for (let i = 0; i < 100; i++) {
+        if (i % 10 === 9) notes.push({ start: i, duration: 1, lyric: '' });
+        else notes.push({ start: i, duration: 1, lyric: 'a' });
+      }
+      const out = seg.buildVocalSegments(notes, 60);
+      expect(out.length).to.equal(1);
+      expect(out[0].endBeat).to.equal(100);
+    });
+
+    it('预算切分（显式 60s）按静音切成首尾相接的片段，无重叠', () => {
+      // 直接单测预算切分：即使预算被显式设成 60s，切点也必须落在休止内、
+      // 且片段严格首尾相接（不再有 2s 重叠 → 不再双重咬字）。
+      const notes = [];
+      for (let i = 0; i < 100; i++) {
+        if (i % 10 === 9) notes.push({ start: i, duration: 1, lyric: '' });
+        else notes.push({ start: i, duration: 1, lyric: 'a' });
+      }
+      const pieces = seg._splitRegionByBudget(notes, 0, 100, 60, 60);
+      expect(pieces.length).to.be.greaterThan(1);
+      for (let i = 1; i < pieces.length; i++) {
+        expect(pieces[i].start).to.equal(pieces[i - 1].end);
+      }
+      expect(pieces[pieces.length - 1].end).to.equal(100);
+      for (let i = 1; i < pieces.length; i++) {
+        const cut = pieces[i].start;
+        const rest = notes.find(n => n.lyric === '' && cut > n.start && cut < n.start + n.duration);
+        expect(rest, `切点 ${cut} 应落在休止内`).to.not.equal(undefined);
       }
     });
 
@@ -116,6 +149,10 @@ describe('inference/pipeline/audioSegmentation', () => {
       for (let i = 22; i < 42; i++) notes.push({ start: i, duration: 1, lyric: 'a' });
       const out = seg.buildVocalSegments(notes, 60);
       expect(out.length).to.be.greaterThan(1);
+      // 长休止切出的 region 之间不重叠
+      for (let i = 1; i < out.length; i++) {
+        expect(out[i].startBeat).to.be.at.least(out[i - 1].endBeat);
+      }
     });
   });
 

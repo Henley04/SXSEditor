@@ -706,7 +706,7 @@ function _setupPitchContextMenuListeners() {
   if (pitchInput) {
     // Enter 提交、Esc 放弃（与"改完就走"的肌肉记忆一致）
     pitchInput.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') { e.preventDefault(); applyPitchInput(); }
+      if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); applyPitchInput(); }
       else if (e.key === 'Escape') { e.preventDefault(); hidePitchContextMenu(); }
     });
     pitchInput.addEventListener('change', applyPitchInput);
@@ -3400,7 +3400,7 @@ export function setupEventListeners() {
             deletedIndices.push(idx);
           }
         }
-        const sortedForDelete = [...deletedIndices].sort((a, b) => b - a);
+        const sortedForDelete = deletedIndices.toSorted((a, b) => b - a);
         for (const idx of sortedForDelete) {
           notes.splice(idx, 1);
         }
