@@ -42,14 +42,14 @@ Multiple precisions can coexist — each has its own subdirectory.
 
 ### Which model precision should I choose?
 
-| Your hardware | Recommended precision |
-|---------------|----------------------|
-| Discrete GPU, 4GB+ VRAM | FP32 (recommended, highest quality) |
-| Discrete GPU, 8GB+ VRAM | FP32 (highest quality) |
+| Your backend / hardware | Recommended precision |
+|-------------------------|----------------------|
+| Windows ML | **FP16** (first choice — delivers a large speedup) |
+| DirectML | **FP32** (recommended, highest quality). FP16 brings almost no speedup — use it only when VRAM is insufficient. |
 | Integrated GPU / low VRAM | FP16 or INT8 |
 | NPU hardware | INT8-NPU |
 
-If unsure, start with **FP32** for the best quality. You can switch later without re-downloading.
+For better speed and reliability, upgrading to a compatible Windows version to enable Windows ML is recommended — DirectML has entered maintenance mode. If unsure, start with FP32 on DirectML or FP16 on Windows ML. You can switch precision later without re-downloading.
 
 ### Can I use custom models?
 

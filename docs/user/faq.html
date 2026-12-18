@@ -145,14 +145,14 @@
           </tr>
         </thead>
         <tbody>
-          <tr><td><span data-lang="en">Discrete GPU, 4GB+ VRAM</span><span data-lang="zh">独立显卡，4GB+ 显存</span></td><td><span data-lang="en">FP32 (recommended, highest quality)</span><span data-lang="zh">FP32（推荐，最高音质）</span></td></tr>
-          <tr><td><span data-lang="en">Discrete GPU, 8GB+ VRAM</span><span data-lang="zh">独立显卡，8GB+ 显存</span></td><td><span data-lang="en">FP32 (highest quality)</span><span data-lang="zh">FP32（最高音质）</span></td></tr>
+          <tr><td><span data-lang="en">Windows ML</span><span data-lang="zh">Windows ML</span></td><td><span data-lang="en"><strong>FP16</strong> (first choice — delivers a large speedup)</span><span data-lang="zh"><strong>FP16</strong>（首选——可带来大幅加速）</span></td></tr>
+          <tr><td><span data-lang="en">DirectML</span><span data-lang="zh">DirectML</span></td><td><span data-lang="en"><strong>FP32</strong> (recommended, highest quality). FP16 brings almost no speedup — use it only when VRAM is insufficient.</span><span data-lang="zh"><strong>FP32</strong>（推荐，最高音质）。FP16 几乎没有加速效果——仅在显存不足时使用。</span></td></tr>
           <tr><td><span data-lang="en">Integrated GPU / low VRAM</span><span data-lang="zh">集成显卡 / 低显存</span></td><td><span data-lang="en">FP16 or INT8</span><span data-lang="zh">FP16 或 INT8</span></td></tr>
           <tr><td><span data-lang="en">NPU hardware</span><span data-lang="zh">NPU 硬件</span></td><td><span data-lang="en">INT8-NPU</span><span data-lang="zh">INT8-NPU</span></td></tr>
         </tbody>
       </table>
-      <p data-lang="en">If unsure, start with <strong>FP32</strong> for the best quality. You can switch later without re-downloading.</p>
-      <p data-lang="zh">如不确定，请先选 <strong>FP32</strong> 以获得最佳音质。之后可切换而无需重新下载。</p>
+      <p data-lang="en">For better speed and reliability, upgrading to a compatible Windows version to enable Windows ML is recommended — DirectML has entered maintenance mode. If unsure, start with FP32 on DirectML or FP16 on Windows ML. You can switch precision later without re-downloading.</p>
+      <p data-lang="zh">为获得更好的速度与可靠性，建议升级到兼容的 Windows 版本以启用 Windows ML——DirectML 已进入维护阶段。如不确定，DirectML 下请先选 FP32，Windows ML 下请先选 FP16。之后可切换精度而无需重新下载。</p>
 
       <h3>
         <span data-lang="en">Can I use custom models?</span>
