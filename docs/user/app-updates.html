@@ -105,6 +105,7 @@
       </h3>
       <ul>
         <li><span data-lang="en">Settings gain a one-time <code>chunkGeometryVersion=2</code> migration that converts legacy window sizes to the new committed-chunk semantics (idempotent). Added regression suites for chunk planning, range-cover caching, chained invalidation, micro-gap rests, non-vocal clearing and settings migration. The full suite reports 3714 passing tests.</span><span data-lang="zh">设置新增一次性 <code>chunkGeometryVersion=2</code> 迁移，把旧窗口大小折算为新的提交块语义（幂等）。新增分块规划、范围覆盖缓存、链式失效、微间隙休止、非人声区清零与设置迁移的回归测试。完整测试套件 3714 项通过。</span></li>
+        <li><span data-lang="en"><strong>Backend-specific precision guidance</strong> — the precision recommendation table in the FAQ and wiki is now keyed to the inference backend instead of VRAM size: <strong>Windows ML → FP16</strong> (first choice, delivers a large speedup), <strong>DirectML → FP32</strong> (recommended, highest quality; FP16 brings almost no speedup there and is only for insufficient VRAM), integrated GPU / low VRAM → FP16 or INT8, NPU hardware → INT8-NPU. The docs also recommend upgrading to a Windows version that supports Windows ML, since DirectML has entered maintenance mode.</span><span data-lang="zh"><strong>精度建议按推理后端分流</strong>——FAQ 与 Wiki 的精度推荐表不再按显存大小划分，改为按推理后端给出：<strong>Windows ML → FP16</strong>（首选，可带来大幅加速）、<strong>DirectML → FP32</strong>（推荐，最高音质；FP16 在此路径几乎无加速，仅在显存不足时使用），集成显卡 / 低显存 → FP16 或 INT8，NPU 硬件 → INT8-NPU。文档同时建议升级到支持 Windows ML 的 Windows 版本，DirectML 已进入维护阶段。</span></li>
       </ul>
 
       <h2 id="v3-0-1">
