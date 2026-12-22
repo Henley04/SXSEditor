@@ -1219,7 +1219,7 @@ export function renderPianoRoll() {
       }
       if (pruned) nextKey.selection = new Set(pr.selected);
     }
-renderPianoRollChrome(fragment);
+    renderPianoRollChrome(fragment);
     renderPianoRollCanvas(fragment);
     // 记账必须放在绘制**之后**：renderPianoRollCanvas 里有几条早退（没有
     // canvas/container、getContext('2d') 返回 null —— GPU context lost 之后就是

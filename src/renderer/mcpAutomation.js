@@ -545,7 +545,7 @@ async function exportFragmentTo(p) {
   }
   await loadAudioSettings();
   const o = { ...getExportInferenceOptions(), ...(p.options || {}) };
-const bpm = normalizeBpm(state.project?.bpm);
+  const bpm = normalizeBpm(state.project?.bpm);
   // 与 playAll / runExportJob 走**同一条**构造路径（audioSignature.createFragmentPrep）：
   // 参与合成的音符集合、F0 曲线、mel 后处理载荷同源。原先这里自己拼三步，而且漏了
   // pitchControl —— 同一个分片在「播放」与「MCP 导出」两条路径上会得到不同的音高
@@ -580,7 +580,7 @@ const bpm = normalizeBpm(state.project?.bpm);
       cfgScheduleKeyframes: o.cfgScheduleKeyframes,
       dynamicThresholdEnabled: o.dynamicThresholdEnabled,
       dynamicThresholdPercentile: o.dynamicThresholdPercentile,
-melPostprocess: prepared.melPostprocess,
+      melPostprocess: prepared.melPostprocess,
       // 音高来源必须一起下发，否则管线会按默认路径解释 pitchCurveF0（见 playAll）
       pitchControl: prepared.pitchMode,
     },

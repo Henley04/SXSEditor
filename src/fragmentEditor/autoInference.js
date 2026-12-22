@@ -115,14 +115,8 @@ async function _tick() {
     if (!_isEnabled()) return;
     if (!getCurrentFragment()) return;
 
-    // 还没合成过任何预览音频（签名 === null）时，"有没有改动"这个判断没有意义：
-    // synthesizeFragmentInBackground() 自己就有 `lastSynth === null → 'skip'`
-    // 的守卫，_runPending 也会在看到 lastSynth === null 时直接返回。也就是说这条
-    // 路径此前做的全部工作 —— 算一遍完整签名（含 F0 逐帧求值 / WAV 哈希 /
-    // 后处理序列化）—— 结果一定是丢弃。先判空即语义等价：唯一的副产物是
-    // _pendingSignature，而它只在"已有合成音频"时才被消费（防抖去重用）。
-    // 注意：这里**不能**在 lastSynth === null 时提前返回。没有合成音频时
-    // getFragmentAudioDataSignature() 与刚算出的签名必然不等，原实现会继续
+    // 注意：**不能**在 lastSynth === null（从未合成过预览音频）时提前返回。
+    // 此时 getFragmentAudioDataSignature() 与刚算出的签名必然不等，原实现会继续
     // 走到防抖调度；提前返回等于把「从未合成过的分片」永久排除在自动推理之外。
     const lastSynth = getFragmentAudioDataSignature();
     const sig = computeFragmentAudioSignature();

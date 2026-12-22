@@ -389,7 +389,7 @@ function _getScratchPair(floats) {
 
 /**
  * 主入口。
-* @param {Float32Array} mel [frame, bin] 展平
+ * @param {Float32Array} mel [frame, bin] 展平
  * @param {number} frameCount 本次 vocoder 调用的 mel 帧数
  * @param {number} dim mel 维度
  * @param {object} options normalizeMelPostprocessOptions 的结果
@@ -483,7 +483,7 @@ function applyMelPostprocess(mel, frameCount, dim, options, frameOffset = 0, scr
  * 输出帧的所有模糊 tap 都落在真实数据上 —— 与整段处理逐位一致。镜像延拓只发生在
  * 完整 mel 的真实边界（frame 0 / totalFrames），与整段路径相同。
  *
-* 边界情况：
+ * 边界情况：
  *   - 左侧 context 会读入上一个 chunk 已提交的 mel（真实、最终）；右侧 context
  *     只有当调用方确认 chunk 右边的帧已是最终数据时才启用（最后一个 chunk / 非
  *     分块路径）。右侧不可用时窗口右缘截断在区间末端（镜像延拓，与旧行为一致）。
@@ -525,7 +525,7 @@ function applyMelPostprocessWindow(fullMel, totalFrames, dim, options, startFram
   const winFrames = winEnd - winStart;
   if (winFrames <= 0) return null;
 
-const win = fullMel.subarray(winStart * dim, winEnd * dim);
+  const win = fullMel.subarray(winStart * dim, winEnd * dim);
   // win.length 恒为 winFrames×dim，因此这里一定满足 scratch 的启用条件（除非窗口
   // 大到超过 _SCRATCH_MAX_FLOATS，那时 _getScratchPair 返回 null，退回逐次分配）。
   const processed = applyMelPostprocess(

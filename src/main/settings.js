@@ -42,7 +42,6 @@ const NUMERIC_SETTINGS = {
   fcpeMinNoteDuration: [0.01, 1, 0.05], fcpeBpm: [40, 240, 120],
 };
 
-/** Normalize persisted and IPC-provided settings at the trust boundary. */
 /**
  * 分块几何迁移（chunkGeometryVersion 2）。
  *
@@ -72,6 +71,7 @@ function migrateChunkGeometry(settings) {
   return settings;
 }
 
+/** Normalize persisted and IPC-provided settings at the trust boundary. */
 function normalizeSettings(settings) {
   const out = { ...(settings && typeof settings === 'object' && !Array.isArray(settings) ? settings : {}) };
   for (const [key, allowed] of Object.entries(ENUM_SETTINGS)) {
