@@ -68,6 +68,23 @@ export const pr = {
   inlineInput: null,
   inlineNoteId: null,
   lastFitFragmentId: null,
+  /**
+   * 音符内容的"代数"：原地改过任何音符（起点/长度/音高/歌词/增删）就 +1。
+   *
+   * 为什么需要它：主画布的跳过重绘判据（见 index.js 的 renderPianoRoll）要回答
+   * "内容变没变"，而 notes 数组常被原地改写 —— 每帧重扫上千音符算内容指纹，
+   * 等于把省下来的重绘时间又还回去。卷帘里每一处原地改动本来就已经收敛到
+   * touchNotesIndex / resetNotesIndex（命中与重叠判定依赖的同一套调用，漏了
+   * 索引也会坏），在这里顺带记一笔代数即可，零额外遍历。
+   * 绕过这两个函数的原地改动（例如歌词就地输入）必须自己调 touchNotesContent()，
+   * 否则门控会把"内容已变"当成"没变"而漏一次重绘。
+   */
+  notesVersion: 0,
+  /**
+   * 主画布 + 头部上一次真正重绘时的脏键快照（结构见 index.js 的 _pianoRollDirtyKey）。
+   * 为 null = 还没画过，下一次判键必然不等 → 全量画一遍。
+   */
+  renderKey: null,
 };
 
 /**
@@ -85,11 +102,24 @@ export function getNotesIndexFor(fragment) {
 /** 原地改动过 note.start/duration/pitch 之后必须调用，否则命中测试用的是旧排序。 */
 export function touchNotesIndex() {
   if (pr.index) markDirty(pr.index);
+  touchNotesContent();
 }
 
 export function resetNotesIndex() {
   pr.index = null;
   pr.indexRef = null;
+  touchNotesContent();
+}
+
+/**
+ * 声明"音符内容变了"（只递增代数，不碰索引）。
+ *
+ * 正常路径不必直接调：索引失效函数已经代劳。只有改了音符却不影响命中排序、
+ * 因而无需 markDirty 的场合（歌词就地输入）才显式调一次 —— 重绘门控看的是
+ * 内容而不是排序，漏了这一句，改完歌词画面还是旧字。
+ */
+export function touchNotesContent() {
+  pr.notesVersion++;
 }
 
 /** localStorage 读取（隐私模式/配额异常时静默回落）。 */

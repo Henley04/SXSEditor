@@ -5,7 +5,7 @@ import {
 } from './constants.js';
 import { t } from '../i18n/index.js';
 import { updateProjectSettings, saveProject, saveProjectAs, loadProject, showSingerSelectDialog, markDirty, addAccompanimentFromFile } from './projectManager.js';
-import { playAll, pausePlayback, stopPlayback, resynthesizePlayback, exportAll, getCurrentPlaybackSeconds, getPlaybackContentEndSeconds, startAudioPlayback, hasReusablePlaybackAudio } from './audioPlayback.js';
+import { playAll, pausePlayback, stopPlayback, resynthesizePlayback, exportAll, getCurrentPlaybackSeconds, getPlaybackContentEndSeconds, startAudioPlayback, hasReusablePlaybackAudio, invalidateAudioSettingsCache } from './audioPlayback.js';
 import { TRANSPORT, getTransportState } from './transport.js';
 import { formatTime } from './uiControls.js';
 import { getBeatWidth, renderFragmentTimeline, refreshAll, isExportAvailable, playbackTimeToX, xToPlaybackTime, PLAYHEAD_HIT_WIDTH, drawPausedPlayheadAt, markPlayheadFollowActivity, markPlayheadFollowViewportGesture, setPlayheadFollowPointerDown, clearPlayheadFollowPointerDown, markUserViewActivity, pauseFollow, resetFollowAnchor, getMaxFragmentScrollX } from './timelineRenderer.js';
@@ -1153,6 +1153,9 @@ if (window.electronAPI?.onMainMenuEnvCheckRequest) {
 // 可点击"继续"从暂停点恢复；后台流式合成不受影响，完成后可正常续播。
 if (window.electronAPI?.onSettingsWindowOpened) {
   const offSettingsPause = window.electronAPI.onSettingsWindowOpened(() => {
+    // 设置窗口是独立的渲染进程，保存不会回推本窗口。开窗即丢弃缓存，
+    // 关窗后的下一次播放/导出重新读取，保证拿到刚改的值。
+    invalidateAudioSettingsCache();
     // 无条件调用：pausePlayback 内部会兜底停掉可能残留的独占输出。
     // 回执超时时 state.isPlaying 已经是 false，旧的 `if (state.isPlaying)`
     // 守卫会让设置窗口打开时那路幽灵播放继续响。

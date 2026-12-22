@@ -776,46 +776,39 @@ class OnnxSVSPipeline {
         if (!(Number.isFinite(bpm) && bpm > 0)) return audio;
         const framesPerBeat = (60 / bpm) * (SAMPLE_RATE / HOP_SIZE);
 
-        const vocalRanges = [];
-        const restRanges = [];
-        for (const note of notes) {
-            if (!note) continue;
-            const startBeat = Number(note.start);
-            const endBeat = startBeat + Number(note.duration);
-            if (!Number.isFinite(startBeat) || !Number.isFinite(endBeat) || !(endBeat > startBeat)) continue;
-            const rawStart = Math.round((startBeat - bufferStartBeat) * framesPerBeat) * HOP_SIZE;
-            const rawEnd = Math.round((endBeat - bufferStartBeat) * framesPerBeat) * HOP_SIZE;
-            const start = Math.max(0, rawStart);
-            const end = Math.min(audio.length, rawEnd);
-            if (end <= start) continue;
-            if (this._isRestNote(note)) restRanges.push([start, end]);
-            else vocalRanges.push([start, end]);
-        }
-        if (restRanges.length === 0) return audio;
+        // 簇只依赖 notes 内容 + bpm（与音频缓冲、chunk 位置无关），因此集中计算并
+        // 记忆化；见 _getSilenceClusters 的失效条件。
+        const clusters = this._getSilenceClusters(notes, bpm);
+        if (clusters.restCount === 0) return audio;
 
-        const mergeRanges = (ranges) => {
-            if (ranges.length === 0) return [];
-            ranges.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
-            const out = [ranges[0].slice()];
-            for (let i = 1; i < ranges.length; i++) {
-                const prev = out[out.length - 1];
-                if (ranges[i][0] <= prev[1]) {
-                    if (ranges[i][1] > prev[1]) prev[1] = ranges[i][1];
-                } else {
-                    out.push(ranges[i].slice());
-                }
-            }
-            return out;
-        };
-        const rests = mergeRanges(restRanges);
-        const vocals = mergeRanges(vocalRanges);
+        const audioLen = audio.length;
+        // 拍 → 采样：表达式与旧实现逐字相同（先 round 到 mel 帧，再乘 HOP_SIZE），
+        // 所以簇边界的帧量化结果不变。
+        const beatToSample = (beat) => Math.round((beat - bufferStartBeat) * framesPerBeat) * HOP_SIZE;
+
+        const rests = clusters.rests;
+        const vocals = clusters.vocals;
+        const restCount = clusters.restCount;
+        const vocalCount = clusters.vocalCount;
 
         // 只清零休止区间；任何被非休止音符覆盖的采样点一律跳过，确保模型输出
         // 在演唱区间逐样本保持原样。
-        for (const [restStart, restEnd] of rests) {
+        //
+        // 内存化（2026-12，E 组）：休止簇按起点升序、演唱簇同理且各自互不重叠，
+        // 所以「跳过 vEnd<=cursor 的演唱簇」这个下标只增不减。旧实现对每个休止簇
+        // 都从下标 0 重扫（2000 音符的曲目约 44 万次比较/次调用），改成单调游标后
+        // 总比较次数回到 O(休止+演唱)。提前 break 的那个簇不推进游标 —— 它的
+        // vEnd 可能盖住后面的休止簇。
+        let vocalCursor = 0;
+        for (let r = 0; r < restCount; r++) {
+            const restStart = Math.max(0, beatToSample(rests[r * 2]));
+            const restEnd = Math.min(audioLen, beatToSample(rests[(r * 2) + 1]));
+            if (restEnd <= restStart) continue;
             let cursor = restStart;
-            for (const [vStart, vEnd] of vocals) {
-                if (vEnd <= cursor) continue;
+            while (vocalCursor < vocalCount) {
+                const vStart = Math.max(0, beatToSample(vocals[vocalCursor * 2]));
+                const vEnd = Math.min(audioLen, beatToSample(vocals[(vocalCursor * 2) + 1]));
+                if (vEnd <= cursor) { vocalCursor++; continue; }
                 if (vStart >= restEnd) break;
                 if (vStart > cursor) audio.fill(0, cursor, Math.min(vStart, restEnd));
                 if (vEnd > cursor) cursor = vEnd;
@@ -824,6 +817,138 @@ class OnnxSVSPipeline {
             if (cursor < restEnd) audio.fill(0, cursor, restEnd);
         }
         return audio;
+    }
+
+    /**
+     * notes + bpm → 「休止 / 演唱」区间簇（单位：拍，已排序、合并且两两不重叠）。
+     *
+     * 为什么要缓存：分块流式路径对**每个 vocoder chunk** 都要跑一次
+     * _silenceNonVocalRegions（共 10 处调用点），旧实现每次都把整张音符表重算一遍
+     * —— Number 转换 + isRestNote（内部 String/trim）+ 排序 + 聚簇 + 每音符 2 个临时
+     * 数组；而这段结果只依赖 notes 内容与 bpm。2000 音符（一段 5 分钟歌）单次约
+     * 0.5ms，一次合成要跑十几次到几十次，全是重复工作。
+     *
+* 缓存键：notes 数组引用（WeakMap）+ bpm（内层 Map），命中时再校验一份**内容
+     * 指纹** —— 全部音符的 start / duration / pitch / noteType / 歌词按 IEEE754 位模式
+     * 混成 64 位，任何一个音符被原地改写都会变，必然重算。
+     *
+     * 为什么不能只看 length + 首末 start：中间音符的 duration / 歌词被原地改写时
+     * 察觉不到，会按旧簇静音到**错误位置**（静默错音频）。当初靠「调用点的 notes
+     * 都来自 _fillNoteGaps / _buildVocalSegments、每次合成新建数组」这条跨模块隐式
+     * 约定兜底 —— 现在把键做实，不再依赖别人记住这个约定。
+     *
+     * 指纹刻意只覆盖**簇真正依赖的**三类输入：区间几何（start/duration）+ 休止判定
+     * 判据（lyric / pitch / noteType）。音符上别的字段（颤音、音素时长等）变化不触发
+     * 重算 —— 它们不影响簇的计算结果。2000 音符一轮约 0.1ms，相对省掉的整表重算
+     * （排序 + 聚簇 + 逐音符判据）仍是一个数量级的收益。
+     *  - 同一数组配到 ≥_SILENCE_CLUSTER_MAX_BPM 种 bpm 时整条丢弃（正常一次合成
+     *    只有一个 bpm，这里只是防内存无界增长）。
+     *  - WeakMap 以数组为键：数组被回收后缓存随之释放，不会跨合成常驻。
+     *
+     * 返回值是共享只读结构（Float64Array 扁平 [start0,end0,start1,end1,...]），
+     * 调用方不得写入。
+     *
+     * @param {Array} notes
+     * @param {number} bpm
+     * @returns {{rests:Float64Array, restCount:number, vocals:Float64Array, vocalCount:number}}
+     */
+    _getSilenceClusters(notes, bpm) {
+        // 长度 ≤1 不缓存：fillNoteGaps 在该情形会原样返回入参数组（可能是跨合成复用的
+        // 长期对象），缓存它等于赌它不被原地改写；而单个音符的聚簇开销测不出来。
+        if (notes.length <= 1) return this._buildSilenceClusters(notes);
+        if (!this._silenceClusterCache) this._silenceClusterCache = new WeakMap();
+// 命中校验用的内容指纹：见上方失效条件。buf/words 共用一块 8 字节内存，
+        // 写 double 再按两个 32 位字读出来 —— 位模式而非整数截断，1e-7 拍的差异
+        // 也必须区分开（`~~` 之类会把它们抹平，那样这次修复就白做了）。
+        const buf = this._silenceFpBuf || (this._silenceFpBuf = new Float64Array(1));
+        const words = this._silenceFpWords || (this._silenceFpWords = new Uint32Array(buf.buffer));
+        let h1 = 0x811c9dc5;
+        let h2 = 0x7f4a7c15;
+        for (let i = 0; i < notes.length; i++) {
+            const note = notes[i];
+            buf[0] = note ? Number(note.start) : NaN;
+            h1 = Math.imul(h1 ^ words[0], 0x01000193); h2 = Math.imul(h2 ^ words[1], 0x85ebca6b);
+            buf[0] = note ? Number(note.duration) : NaN;
+            h1 = Math.imul(h1 ^ words[0], 0x01000193); h2 = Math.imul(h2 ^ words[1], 0x85ebca6b);
+            buf[0] = note ? Number(note.pitch) : NaN;
+            h1 = Math.imul(h1 ^ words[0], 0x01000193); h2 = Math.imul(h2 ^ words[1], 0x85ebca6b);
+            buf[0] = note && note.noteType !== undefined ? Number(note.noteType) : NaN;
+            h1 = Math.imul(h1 ^ words[0], 0x01000193); h2 = Math.imul(h2 ^ words[1], 0x85ebca6b);
+            // 歌词进哈希：`<SP>` / 空白 / 空串都是休止判据的一部分，而它们不进上面的数值字段。
+            const lyric = note && typeof note.lyric === 'string' ? note.lyric : '';
+            for (let k = 0; k < lyric.length; k++) {
+                h1 = Math.imul(h1 ^ lyric.charCodeAt(k), 0x01000193);
+                h2 = Math.imul(h2 ^ (0x9e37 + k), 0x85ebca6b);
+            }
+        }
+        let byBpm = this._silenceClusterCache.get(notes);
+        if (!byBpm) {
+            byBpm = new Map();
+            this._silenceClusterCache.set(notes, byBpm);
+        } else {
+            const hit = byBpm.get(bpm);
+            if (hit && hit.notesLength === notes.length && hit.fp1 === h1 && hit.fp2 === h2) {
+                return hit;
+            }
+        }
+        const built = this._buildSilenceClusters(notes);
+        if (byBpm.size >= 4) byBpm.clear();
+        byBpm.set(bpm, { ...built, notesLength: notes.length, fp1: h1, fp2: h2 });
+        return built;
+    }
+
+    /**
+     * 单次聚簇计算（缓存未命中时才跑）。分类与判据完全沿用旧实现：
+     * 跳过 null / 非有限 / end<=start 的音符，其余按 _isRestNote 分成两组。
+     *
+     * 等价性：旧实现在**采样域**（各音符换算后再合并）聚簇，这里在**拍域**聚簇。
+     * round() 单调不减，所以「拍域相接/重叠」⇒「采样域相接/重叠」⇒ 两种域下合并
+     * 出来的**并集完全相同**（把两个相接/重叠的区间合并或分开，覆盖的样本集合不变）；
+     * 而静音处理只依赖并集（休止并集 − 演唱并集，再按缓冲裁剪），所以逐样本结果不变。
+     *
+     * @param {Array} notes
+     * @returns {{rests:Float64Array, restCount:number, vocals:Float64Array, vocalCount:number}}
+     */
+    _buildSilenceClusters(notes) {
+        const restPairs = [];
+        const vocalPairs = [];
+        for (const note of notes) {
+            if (!note) continue;
+            const startBeat = Number(note.start);
+            const endBeat = startBeat + Number(note.duration);
+            if (!Number.isFinite(startBeat) || !Number.isFinite(endBeat) || !(endBeat > startBeat)) continue;
+            (this._isRestNote(note) ? restPairs : vocalPairs).push([startBeat, endBeat]);
+        }
+        // 与旧 mergeRanges 同样的排序/合并规则，只是作用在拍域。
+        // 合并结果直接写进预分配的 Float64Array（subarray 视图，容量 2n 会随缓存一起
+        // 保留 —— 2 × 音符数 × 8B），避免再多一次中间数组拷贝：这条路径每次合成只跑
+        // 一次，但冷路径不该比旧实现慢。
+        const mergeBeats = (pairs) => {
+            if (pairs.length === 0) return { flat: new Float64Array(0), count: 0 };
+            pairs.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+            const flat = new Float64Array(pairs.length * 2);
+            let written = 0;
+            let curStart = pairs[0][0];
+            let curEnd = pairs[0][1];
+            for (let i = 1; i < pairs.length; i++) {
+                const s = pairs[i][0];
+                const e = pairs[i][1];
+                if (s <= curEnd) {
+                    if (e > curEnd) curEnd = e;
+                } else {
+                    flat[written++] = curStart;
+                    flat[written++] = curEnd;
+                    curStart = s;
+                    curEnd = e;
+                }
+            }
+            flat[written++] = curStart;
+            flat[written++] = curEnd;
+            return { flat: flat.subarray(0, written), count: written / 2 };
+        };
+        const rests = mergeBeats(restPairs);
+        const vocals = mergeBeats(vocalPairs);
+        return { rests: rests.flat, restCount: rests.count, vocals: vocals.flat, vocalCount: vocals.count };
     }
 
     /**

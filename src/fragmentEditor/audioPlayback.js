@@ -34,6 +34,7 @@ import {
   getCurrentFragment,
   getEnvelopes,
   getTrackBackend,
+  getTimbreVersion,
 } from './state.js';
 import { getClippedNotes, buildPitchCurveF0Data, isScorePitchMode, render, resetPlayheadFollow } from './canvasRenderer.js';
 import { firstNoteStart } from '../shared/activeNotes.js';
@@ -201,6 +202,81 @@ function _hashArrayFNV(arr) {
   return hashNumberArray(arr);
 }
 
+// ---- 签名分量缓存：让"内容没变"的签名计算接近 O(1) ----
+//
+// 为什么需要：computeFragmentAudioSignature 是编辑器最热的签名入口 —— 400ms
+// 自动推理轮询（autoInference._tick）每拍一次、每次播放一次、后台推理前中后
+// 各一次。它本身只是拼串，但四个分量每次都要重算：
+//   · pitchCurveF0 全量逐帧求值（长分片 7–15ms，见 canvasRenderer 里
+//     buildPitchCurveF0Data 的注释；现已在那边按内容记忆化）；
+//   · 参考 WAV 的 FNV 哈希（hashNumberArray 对 >2000 元素的数组是采样，仍要
+//     走 ~2000 次 DataView 写入 + 每次新分配两个 TypedArray）；
+//   · 后处理曲线序列化（每条锚点两次 toFixed + 拼串 + join）；
+//   · prompt cond 签名（歌手数据的 text/f0/time 全量拼串，f0 上千帧还要新建
+//     两条 Float32Array）。
+//
+// 各分量各自的失效键（逐一对应输入，不做"版本号猜覆盖"）：
+//   · f0Hash：按 F0 数组**实例**记忆化。buildPitchCurveF0Data 已保证"输入一致
+//     → 同一条数组"，且该数组只读（下游只做 hashNumberArray / 逐帧读 / IPC
+//     结构化克隆），所以数组实例就是内容身份。
+//   · refHash：WAV 缓冲**对象引用 + 字节长度**。WAV 由 IPC 整块下发（换文件必然
+//     是新对象），唯一的写入方是 setWavFileBuffer，没有原地改写的路径。
+//   · ppHash：getTimbreVersion()。后处理的每条改动路径（含拖拽锚点逐帧）都会
+//     invalidateTimbreCache() / setPostprocess()，版本号即内容代际 —— 与
+//     postprocessAccess.getTimbreCurveCache 的失效口径完全一致。
+//   · promptHash：singerData / midiNotes / f0Data 三个**引用**。singerAnnotation
+//     只会被 setSingerAnnotation() 整块替换，不会被原地改写（见 state.js）。
+//   · notesHash 刻意不缓存：它只是一次歌词/微调字段的线性遍历（微秒级），
+//     而能覆盖它的失效键（逐字段内容指纹）算起来和它一样贵，缓存没有净收益。
+const _f0HashCache = new WeakMap(); // Float32Array -> number
+let _refHashCache = { buffer: null, length: -1, result: 0 };
+let _ppSigCache = { version: -1, result: '' };
+let _promptHashCache = { singerData: null, midiNotes: null, f0Data: null, result: 0 };
+
+/** F0 数组的 FNV 哈希（按数组实例记忆化，见上面的失效键清单）。 */
+function _hashF0Cached(arr) {
+  const hit = _f0HashCache.get(arr);
+  if (hit !== undefined) return hit;
+  const result = _hashArrayFNV(arr);
+  _f0HashCache.set(arr, result);
+  return result;
+}
+
+/** 参考 WAV 的 FNV 哈希（按缓冲引用 + 字节长度记忆化）。 */
+function _hashRefAudioCached(buffer) {
+  if (!buffer) return 0;
+  // ArrayBuffer 与 Uint8Array 都取 byteLength：同一条 WAV 的两种视图会得到
+  // 同一个长度，且与原实现"转成 Uint8Array 再按长度采样"的口径一致。
+  const length = buffer.byteLength !== undefined ? buffer.byteLength : buffer.length;
+  const cached = _refHashCache;
+  if (cached.buffer === buffer && cached.length === length) return cached.result;
+  const refBytes = buffer instanceof ArrayBuffer ? new Uint8Array(buffer) : buffer;
+  const result = _hashArrayFNV(refBytes);
+  _refHashCache = { buffer, length, result };
+  return result;
+}
+
+/** 后处理曲线签名串（按 timbreVersion 记忆化）。 */
+function _ppSignatureCached() {
+  const version = getTimbreVersion();
+  const cached = _ppSigCache;
+  if (cached.version === version) return cached.result;
+  const result = serializePostprocessForSignature();
+  _ppSigCache = { version, result };
+  return result;
+}
+
+/** prompt cond 输入哈希（按三份输入对象的引用记忆化）。 */
+function _promptHashCached(singerData, midiNotes, f0Data) {
+  const cached = _promptHashCache;
+  if (cached.singerData === singerData && cached.midiNotes === midiNotes
+      && cached.f0Data === f0Data) return cached.result;
+  // maxPromptFrames 固定为 undefined（与改动前一致），因此不需要进键。
+  const result = hashString(computePromptCondSignature(singerData, midiNotes, f0Data, undefined));
+  _promptHashCache = { singerData, midiNotes, f0Data, result };
+  return result;
+}
+
 /**
  * 下发给管线的音高来源。
  * score 时 pitchCurveF0 已经是 null，这里再带一个显式标记 —— 否则管线分不清
@@ -214,6 +290,10 @@ function currentPitchControl() {
  * 计算当前 fragment 合成输入的签名（notes + 选项）。
  * 与服务端 computeSynthCacheKey 覆盖的字段一致。
  * 注意：签名不包含 playStartPosition — 起始位置变化不影响音频内容。
+ *
+ * 成本：拼串本身很便宜，四个重分量（F0 曲线 / WAV 哈希 / 后处理序列化 /
+ * prompt cond 签名）已各自记忆化，输入没变时整次调用只剩一次 O(音符数) 的
+ * notesHash 与若干次 O(1) 查表 —— 400ms 轮询因此不再持续吃主线程。
  */
 export function computeFragmentAudioSignature() {
   const notes = getClippedNotes();
@@ -249,31 +329,25 @@ export function computeFragmentAudioSignature() {
     }
   }
 
-  const f0Hash = pitchCurveF0 ? _hashArrayFNV(pitchCurveF0) : 0;
+  const f0Hash = pitchCurveF0 ? _hashF0Cached(pitchCurveF0) : 0;
 
   // 音色 / 后处理曲线 hash：频谱后处理不改变 F0，必须单独进签名。
   let ppHash = 0;
-  const ppSignature = serializePostprocessForSignature();
+  const ppSignature = _ppSignatureCached();
   for (let i = 0; i < ppSignature.length; i++) {
     ppHash = ((ppHash << 5) - ppHash + ppSignature.charCodeAt(i)) | 0;
   }
 
   // refAudioWavBuffer hash — FNV-1a 全量采样 + 长度折叠，与服务端一致。
-  let refHash = 0;
-  if (refAudioWavBuffer) {
-    const refBytes = refAudioWavBuffer instanceof ArrayBuffer
-      ? new Uint8Array(refAudioWavBuffer)
-      : refAudioWavBuffer;
-    refHash = _hashArrayFNV(refBytes);
-  }
+  // 缓冲引用没变时直接复用上次结果（见 _hashRefAudioCached 的失效键说明）。
+  const refHash = _hashRefAudioCached(refAudioWavBuffer);
 
   const singerAnn = getSingerAnnotation() || {};
-  const promptHash = hashString(computePromptCondSignature(
+  const promptHash = _promptHashCached(
     singerAnn.singerData,
     singerAnn.midiNotes,
     singerAnn.f0Data,
-    undefined
-  ));
+  );
 
   // 音高来源也必须进签名：manual 空曲线与 score 都产出 pitchCurveF0=null。
   const pitchControl = currentPitchControl();

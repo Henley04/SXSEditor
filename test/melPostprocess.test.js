@@ -294,6 +294,75 @@ describe('melPostprocess 窗口化处理与参数钳制', () => {
     expect(computeMelFrameOffset(null, 100, 50)).to.equal(0);
   });
 
+  it('复用缓冲（scratch）不改变输出：分块窗口与整段结果逐位一致，入参不被改写', () => {
+    // 回归保护：窗口化路径把中间数组换成模块级复用缓冲（省分配）后，算术与写入
+    // 范围必须完全不变。这里用「同一份 mel 上按 chunk 窗口逐个处理」与「整段处理」
+    // 逐位比较 —— 不是 closeTo，是真的 bit-exact。
+    const frames = 240;
+    const mel = makeVariedMel(frames, 16);
+    const opts = normalizeMelPostprocessOptions({
+      frames,
+      sigmaT: Float32Array.from({ length: frames }, (_, f) => 0.2 + (f % 7) * 0.4),
+      sigmaF: Float32Array.from({ length: frames }, (_, f) => 0.3 + (f % 5) * 0.3),
+      blend: new Float32Array(frames).fill(70),
+      boundaries: [3, 31, 32, 97, 150, 239],
+    });
+    const before = mel.slice();
+    const whole = applyMelPostprocess(mel, frames, 16, opts, 0);
+    const chunk = 40;
+    let cursor = 0;
+    let windowCalls = 0;
+    while (cursor < frames) {
+      const count = Math.min(chunk, frames - cursor);
+      const win = applyMelPostprocessWindow(mel, frames, 16, opts, cursor, count, { left: true, right: true }, 0);
+      expect(win).to.not.equal(null);
+      for (let i = 0; i < count * 16; i++) {
+        if (win[i] !== whole[(cursor * 16) + i]) {
+          expect.fail(`chunk [${cursor},${cursor + count}) 与整段结果不一致 @frame ${Math.floor(i / 16)} bin ${i % 16}`);
+        }
+      }
+      windowCalls++;
+      cursor += count;
+    }
+    expect(windowCalls).to.equal(6);
+    expect(Array.from(mel), '入参 mel 不得被窗口路径改写').to.deep.equal(Array.from(before));
+  });
+
+  it('窗口化返回值是独立数组：后续调用不会改写上一次的结果', () => {
+    // 复用缓冲一旦泄漏给调用方，上一次的返回值会被下一次调用覆盖。
+    const frames = 80;
+    const mel = makeVariedMel(frames, 16);
+    const opts = normalizeMelPostprocessOptions({
+      frames, sigmaT: new Float32Array(frames).fill(1.5), blend: new Float32Array(frames).fill(90),
+    });
+    const first = applyMelPostprocessWindow(mel, frames, 16, opts, 10, 20, { left: true, right: true }, 0);
+    const snapshot = Array.from(first);
+    const second = applyMelPostprocessWindow(mel, frames, 16, opts, 50, 25, { left: true, right: true }, 0);
+    expect(second).to.not.equal(first);
+    expect(Array.from(first), '第二次调用改写了第一次的返回值').to.deep.equal(snapshot);
+  });
+
+  it('窗口超过复用缓冲上限时回退到逐次分配，结果仍与整段一致', () => {
+    // dim×frames > 600k float 时 _getScratchPair 返回 null（不把峰值内存锁进常驻），
+    // 走原来的「每步 new 一份整窗数组」。这条路径必须同样 bit-exact。
+    const dim = 64;
+    const frames = 11000; // 704k float > 600k
+    const mel = new Float32Array(frames * dim);
+    for (let f = 0; f < frames; f++) {
+      const level = Math.sin(f * 0.013) * 2;
+      for (let b = 0; b < dim; b++) mel[(f * dim) + b] = level + b * 0.02;
+    }
+    const opts = normalizeMelPostprocessOptions({
+      frames, sigmaT: new Float32Array(frames).fill(0.5),
+    });
+    const whole = applyMelPostprocess(mel, frames, dim, opts, 0);
+    const win = applyMelPostprocessWindow(mel, frames, dim, opts, 9000, 500, { left: true, right: true }, 0);
+    expect(win).to.not.equal(null);
+    for (let i = 0; i < 500 * dim; i++) {
+      if (win[i] !== whole[(9000 * dim) + i]) expect.fail(`回退路径与整段结果不一致 @${i}`);
+    }
+  });
+
   it('computeMelFrameOffset：拍→秒方向正确（bpm=60 与 bpm=120 的对照）', () => {
     // 回归保护：拍→秒是 ×(60/bpm)，不是 ×(bpm/60)。
     // bpm=60 时两者数值相等，正是这个 bug 长期未被发现的原因，因此必须

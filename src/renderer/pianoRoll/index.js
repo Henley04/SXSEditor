@@ -22,11 +22,13 @@
 import { state, trackManager, history } from '../state.js';
 import { markDirty, autoSaveProject } from '../projectManager.js';
 import { refreshAll } from '../timelineRenderer.js';
-import { t } from '../../i18n/index.js';
+import { t, getLocale } from '../../i18n/index.js';
 import { announce } from '../../utils/a11yAnnounce.js';
 import { createPlayheadFollower } from '../../shared/playheadFollow.js';
 import { installAutoRelayout } from '../../shared/autoRelayout.js';
 import { tokenizeLyric } from '../../utils/cjkUtils.js';
+import { getCanvasColors } from '../../themes/canvasTheme.js';
+import { beatsPerMeasureOf } from '../../shared/timeSignature.js';
 import {
   findNoteAtBeat,
   hasOverlapAtPitch,
@@ -41,6 +43,7 @@ import {
   pr,
   getNotesIndexFor,
   touchNotesIndex,
+  touchNotesContent,
   resetNotesIndex,
   readPref,
   writePref,
@@ -68,6 +71,8 @@ import {
   getActiveFragment,
   getContentMetrics,
   getMaxScrollX,
+  measurePianoRollViewport,
+  clampPianoRollScroll,
   renderPianoRollCanvas,
   renderPianoRollOverlay,
   renderPianoRollChrome,
@@ -947,6 +952,10 @@ function _finishInlineLyric(cancel) {
       applyLyricValue(target, tokens[i]);
     }
   }
+  // 歌词是唯一"改了音符却不碰命中索引"的编辑（位置/长度/音高都没动），
+  // 因此没有 resetNotesIndex/touchNotesIndex 替你记这一笔 —— 得手动声明内容已变，
+  // 否则重绘门控会把"字改了"判成"没变"，音符条上还是旧字。
+  touchNotesContent();
   _commitNotes(fragment, before, beforeFp);
 }
 
@@ -1066,7 +1075,109 @@ function _quantizeSelection() {
 // 渲染入口 / 播放头 / 跟随（供 timelineRenderer 调用）
 // ---------------------------------------------------------------------------
 
-/** 全量重绘：分片切换时顺便把视口对到分片起点、音域居中。 */
+// ---------------------------------------------------------------------------
+// 主画布 + 头部的脏键（跳过重绘的判据）
+// ---------------------------------------------------------------------------
+// 为什么要门控：renderFragmentTimeline 末尾无条件调本模块的 renderPianoRoll
+// （它的设计前提是"卷帘不自己挂监听，时间轴是唯一重绘入口"）。但卷帘有**自己的**
+// 滚动与缩放（pr.scrollX/scrollY/beatWidth/rowHeight），主时间轴横向滚动、Ctrl+滚轮
+// 缩放、分页跟随每帧都会走一遍这个入口，而卷帘那幅画根本没变 —— 白清屏、白画
+// 网格、白画全部可见音符与琴键、白画标尺。主时间轴那边的网格条带/音符精灵/
+// 波形条带缓存解决的是"同一帧里怎么画得快"，这里解决的是"这一帧根本不用画"。
+//
+// 判据的完备性是硬要求：漏一个输入 = 该重画却没重画 = 肉眼可见的残留画面。
+// 因此下面逐条列出 renderPianoRollChrome / renderPianoRollCanvas 读到的
+// **全部**外部输入，而不是按"哪个手势改了什么"去推断：
+//
+//   分片    fragment.id / startTime / duration / color / name
+//   音符    notes 数组引用（加载、撤销重做、独立编辑器回写、MCP 改写都换新数组）
+//           + notesVersion 代数（原地改音符：拖动/改长度/量化/歌词/增删）
+//           + 音符条数（头部"共几个音符"与 culling 都看它）
+//   视口    scrollX / scrollY / beatWidth / rowHeight（卷帘自己的，与主时间轴无关）
+//           容器宽高 / DPR（画布位图尺寸、可见拍数与音高范围）
+//   选集    pr.selected 的**内容**（Set 原地改，所以逐成员比对，不比引用）
+//   工程    拍号（纵向网格线的疏密、小节号、头部"第 X-Y 小节"）
+//   主题    getCanvasColors() 的缓存对象引用 —— canvasTheme 自己就是主题版本：
+//           invalidateCanvasThemeCache 之后会换新对象，引用比内容更省也更严
+//   语言    getLocale()（标尺上的"小节"列标签、头部文案）
+//
+// 不在键里的东西（各自有更便宜的路）：播放头秒数 / 是否暂停 / 悬停音符 /
+// 框选矩形 —— 全部只画在 overlay 层，而 overlay 每次都会重画（见 renderPianoRoll）。
+//
+// 与主时间轴那套缓存的取舍不同：那边按"内容是否变"判（指纹），是因为它的键里
+// 必须携带精确几何；这里把几何逐项列进键反而更便宜（纯数值比较，零分配），
+// 只有音符内容用代数代替逐帧扫描。
+
+/** 选中集合按内容比对：Set 原地 add/delete，引用永远相同，只能看成员。 */
+function _sameSelection(a, b) {
+  if (a === b) return true;
+  if (!(a instanceof Set) || !(b instanceof Set)) return false;
+  if (a.size !== b.size) return false;
+  for (const id of a) {
+    if (!b.has(id)) return false;
+  }
+  return true;
+}
+
+/** 采集当前一帧的脏键快照（调用前必须已量测视口、钳制滚动）。 */
+function _pianoRollDirtyKey(fragment) {
+  const notes = fragment && Array.isArray(fragment.notes) ? fragment.notes : null;
+  return {
+    fragmentId: fragment ? fragment.id : null,
+    startTime: fragment ? fragment.startTime : 0,
+    duration: fragment ? fragment.duration : 0,
+    color: fragment ? fragment.color : '',
+    name: fragment ? fragment.name : '',
+    notes,
+    notesVersion: pr.notesVersion,
+    noteCount: notes ? notes.length : 0,
+    scrollX: pr.scrollX,
+    scrollY: pr.scrollY,
+    beatWidth: pr.beatWidth,
+    rowHeight: pr.rowHeight,
+    width: pr.width,
+    height: pr.height,
+    dpr: pr.dpr,
+    beatsPerBar: beatsPerMeasureOf(state.project.timeSignature),
+    locale: getLocale(),
+    colors: getCanvasColors(),
+    // 快照一份成员：下一帧拿来和当时的集合比，避免"画完之后集合又被改，
+    // 存下来的引用跟着变"导致键自己失效/永远命中。
+    selection: new Set(pr.selected),
+  };
+}
+
+/** 两个快照是否等价（逐项比，含义见上方输入清单）。 */
+function _sameDirtyKey(prev, next) {
+  if (!prev || !next) return false;
+  return prev.fragmentId === next.fragmentId
+    && prev.startTime === next.startTime
+    && prev.duration === next.duration
+    && prev.color === next.color
+    && prev.name === next.name
+    && prev.notes === next.notes
+    && prev.notesVersion === next.notesVersion
+    && prev.noteCount === next.noteCount
+    && prev.scrollX === next.scrollX
+    && prev.scrollY === next.scrollY
+    && prev.beatWidth === next.beatWidth
+    && prev.rowHeight === next.rowHeight
+    && prev.width === next.width
+    && prev.height === next.height
+    && prev.dpr === next.dpr
+    && prev.beatsPerBar === next.beatsPerBar
+    && prev.locale === next.locale
+    && prev.colors === next.colors
+    && _sameSelection(prev.selection, next.selection);
+}
+
+/**
+ * 重绘入口：分片切换时顺便把视口对到分片起点、音域居中。
+ *
+ * 主画布与头部只有脏键变化时才重画；overlay **无条件**重画 —— 播放头画在
+ * overlay 上（时间轴每帧调 drawPianoRollPlayhead），跳过主画布时若连 overlay
+ * 一起跳过，播放中播放头就会整帧钉在原地，看起来像"卷帘不跟播放"。
+ */
 export function renderPianoRoll() {
   if (!pr.initialized || !pr.dom) return;
   const fragment = getActiveFragment();
@@ -1083,15 +1194,41 @@ export function renderPianoRoll() {
     pr.hoverId = null;
   }
 
-  if (fragment && pr.selected.size > 0) {
-    const alive = new Set((fragment.notes || []).map((note) => note.id));
-    for (const id of [...pr.selected]) {
-      if (!alive.has(id)) pr.selected.delete(id);
+  // 量测与钳制必须先于判键：容器宽高/DPR 是键的一部分，钳制还会改写 scrollX/Y
+  // （尺寸或缩放变小后内容装不下时）。放在判键之后，键就永远比画出来的状态慢一步。
+  measurePianoRollViewport();
+  clampPianoRollScroll(fragment);
+
+  const nextKey = _pianoRollDirtyKey(fragment);
+  if (!_sameDirtyKey(pr.renderKey, nextKey)) {
+    // 剪掉"已经不存在的音符"的选择 id。放在判键**之后**是有意的：
+    // 键里含 notes 引用 / 内容代数 / 条数，键命中就意味着"和上一帧是同一份音符"，
+    // 上一帧的剪枝结果仍然成立 —— 这一跳省掉的是每次调用都遍历全部音符重建
+    // id 集合的 O(n) 分配（长分片上千音符、主时间轴每帧都在调这个入口时，
+    // 它并不比一次 overlay 绘制便宜）。
+    // 剪枝会改写选集，而选集本身是键的一部分：剪完要重新拍一份快照，否则下一帧
+    // 会拿"剪枝后的集合"和"剪枝前的快照"比对，白白多画一次。
+    if (fragment && pr.selected.size > 0) {
+      const alive = new Set((fragment.notes || []).map((note) => note.id));
+      let pruned = false;
+      for (const id of [...pr.selected]) {
+        if (!alive.has(id)) {
+          pr.selected.delete(id);
+          pruned = true;
+        }
+      }
+      if (pruned) nextKey.selection = new Set(pr.selected);
     }
+renderPianoRollChrome(fragment);
+    renderPianoRollCanvas(fragment);
+    // 记账必须放在绘制**之后**：renderPianoRollCanvas 里有几条早退（没有
+    // canvas/container、getContext('2d') 返回 null —— GPU context lost 之后就是
+    // 这一条）。先记键会把这些「没真正落笔」的帧记成「已经画好了」，此后每帧都判
+    // 「没变」，画布就空着或留着旧像素，直到别的输入变化才可能自愈；改动前每帧
+    // 无条件重绘、下一帧自然就好，这层自愈能力不能丢。
+    pr.renderKey = nextKey;
   }
 
-  renderPianoRollChrome(fragment);
-  renderPianoRollCanvas(fragment);
   renderPianoRollOverlay(fragment);
 }
 

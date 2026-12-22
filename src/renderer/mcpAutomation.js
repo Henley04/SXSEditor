@@ -1,9 +1,9 @@
 import { state, trackManager, history } from './state.js';
-import { SAMPLE_RATE, SVS_HOP_SIZE, PROJECT_APPLIED_EVENT } from './constants.js';
+import { SAMPLE_RATE, PROJECT_APPLIED_EVENT } from './constants.js';
 import { markDirty, markClean, loadAccompanimentFile, addSingerFromFile, serializeProject, saveProject, saveProjectAs, loadProject, syncProjectControls, buildProjectObject, BUILTIN_PROJECT_EXTENSIONS, syncRenderIntent, hydrateSingerPayload, carryOverSingerPayload } from './projectManager.js';
 import { refreshAll } from './timelineRenderer.js';
 import { openFragmentEditor } from './fragmentOperations.js';
-import { buildFragmentPitchCurveF0 } from './f0Utils.js';
+import { prepareFragmentForSynthesis } from './audioSignature.js';
 // F2/F3：MCP 导出与主窗口播放走同一套音符集合真源
 import { computeActiveClippedNotes } from '../shared/activeNotes.js';
 import { needsBuiltinForFragment } from '../shared/pipelineDecision.js';
@@ -12,7 +12,7 @@ import {
   normalizeAutoConfig, computeManualCoverage, paramsForPreset,
   sanitizeAutoParamPatch, AUTO_PITCH_PRESET_IDS,
 } from '../shared/autoPitchCurve.js';
-import { buildMelPostprocessPayload } from '../shared/postprocessCurves.js';
+
 import { buildProjectLrc, exportProjectLrc } from './lrcExport.js';
 import { resampleForExport } from './exportDialog.js';
 import {
@@ -545,10 +545,19 @@ async function exportFragmentTo(p) {
   }
   await loadAudioSettings();
   const o = { ...getExportInferenceOptions(), ...(p.options || {}) };
-  const clippedNotes = computeActiveClippedNotes(f, f.notes);
+const bpm = normalizeBpm(state.project?.bpm);
+  // 与 playAll / runExportJob 走**同一条**构造路径（audioSignature.createFragmentPrep）：
+  // 参与合成的音符集合、F0 曲线、mel 后处理载荷同源。原先这里自己拼三步，而且漏了
+  // pitchControl —— 同一个分片在「播放」与「MCP 导出」两条路径上会得到不同的音高
+  // 来源，属于既有不一致，顺手对齐。
+  const prepared = prepareFragmentForSynthesis(f, bpm);
+  const clippedNotes = prepared.clippedNotes;
   if (clippedNotes.length === 0) throw mcpError('PRECONDITION_FAILED', 'Fragment has no notes');
-  const bpm = normalizeBpm(state.project?.bpm);
-  const pitchCurveF0 = buildFragmentPitchCurveF0(f, clippedNotes, bpm);
+  // createFragmentPrep 把曲线/载荷的异常扣下来交给调用方按各自旧语义处理；
+  // 这条路径的旧语义是直接抛（导出失败要立刻让调用方知道），所以原样抛出去。
+  if (prepared.f0Error) throw prepared.f0Error;
+  if (prepared.melError) throw prepared.melError;
+  const pitchCurveF0 = prepared.pitchCurveF0;
   const audioData = await window.electronAPI.synthesizeSVS({
     notes: clippedNotes,
     bpm,
@@ -571,13 +580,9 @@ async function exportFragmentTo(p) {
       cfgScheduleKeyframes: o.cfgScheduleKeyframes,
       dynamicThresholdEnabled: o.dynamicThresholdEnabled,
       dynamicThresholdPercentile: o.dynamicThresholdPercentile,
-      melPostprocess: buildMelPostprocessPayload(
-        f.postprocess || null,
-        clippedNotes,
-        bpm,
-        SAMPLE_RATE,
-        SVS_HOP_SIZE,
-      ),
+melPostprocess: prepared.melPostprocess,
+      // 音高来源必须一起下发，否则管线会按默认路径解释 pitchCurveF0（见 playAll）
+      pitchControl: prepared.pitchMode,
     },
   });
   const { encodeWav } = require('../audio/wavEncoder.js');

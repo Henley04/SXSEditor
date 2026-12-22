@@ -2,8 +2,12 @@
  * 主窗口钢琴卷帘的绘制层。
  *
  * 两块 canvas：
- *   · `#piano-roll`        —— 键盘、网格、分片范围、音符、标尺（滚动/编辑时整块重绘）
+ *   · `#piano-roll`        —— 键盘、网格、分片范围、音符、标尺（脏键变化时才整块重绘）
  *   · `#piano-roll-overlay`—— 播放头、播放中高亮的音符与琴键、框选矩形（每帧重绘）
+ *
+ * 主画布是"全量重绘"型：内容与主时间轴的滚动/缩放无关，所以主时间轴动一下
+ * 不该把这里也画一遍。要不要画的判据在 index.js（脏键），本文件只负责"给定
+ * 状态画对"，不自己判断该不该画。
  *
  * 背板尺寸恒等于视口（CSS 像素 × dpr），滚动用 translate 表达，绝不把画布
  * 撑到内容尺寸 —— 与主时间轴、分片编辑器同一套做法，避免超长工程触到
@@ -76,6 +80,42 @@ export function getMaxScrollY() {
   return Math.max(0, 128 * pr.rowHeight - contentH);
 }
 
+/**
+ * 量测卷帘视口（CSS px）与 DPR，写进 pr.width / pr.height / pr.dpr。
+ *
+ * 为什么单独抽出来：这三个值是跳过重绘判据（index.js 的 _pianoRollDirtyKey）
+ * 的输入之一，必须在**判键之前**就位 —— 否则键里永远是上次画图时的尺寸，
+ * 容器变高/变宽/换屏（DPR 变）都判不出"该重画"。
+ *
+ * 先量尺寸再写头部文案是安全的：头部高度在 CSS 里固定 36px（min-height 也是
+ * 36px），文案长短只影响文本截断，不会反过来改变容器高度。
+ *
+ * @returns {boolean} dom 已就绪并完成量测时 true。
+ */
+export function measurePianoRollViewport() {
+  const { container } = pr.dom || {};
+  if (!container) return false;
+  pr.width = Math.max(1, container.clientWidth || 1);
+  pr.height = Math.max(1, container.clientHeight || 1);
+  pr.dpr = window.devicePixelRatio || 1;
+  return true;
+}
+
+/**
+ * 把滚动位置钳到内容范围内（内容比视口小时归零）。
+ *
+ * 原来这两行在 renderPianoRollCanvas 里；抽出来是因为它会**改写**
+ * pr.scrollX / pr.scrollY，而这两个值同样是脏键输入：必须在判键之前钳制。
+ * 否则键记的是钳制前的值、画出来的是钳制后的位置，下一帧必然判成"变了"
+ * 再白画一次（尺寸变小、缩放收窄、跟随器给出越界值时都会碰上）。
+ * 幂等：判键阶段先钳一次，绘制阶段不必重复。
+ */
+export function clampPianoRollScroll(fragment) {
+  const { contentW, contentH } = getContentMetrics();
+  pr.scrollX = clampScroll(pr.scrollX, _contentBeats(fragment) * pr.beatWidth, contentW);
+  pr.scrollY = clampScroll(pr.scrollY, 128 * pr.rowHeight, contentH);
+}
+
 function _ensureCanvasSize(canvas, w, h, dpr) {
   const pw = Math.max(1, Math.round(w * dpr));
   const ph = Math.max(1, Math.round(h * dpr));
@@ -132,8 +172,12 @@ export function renderPianoRollChrome(fragment) {
 }
 
 /**
- * 主画布重绘。传入的 fragment 由调用方给出（避免这里重复查表），
- * 但滚动钳制需要它，因此为空时也走一遍清屏。
+ * 主画布重绘。传入的 fragment 由调用方给出（避免这里重复查表）。
+ *
+ * 这个函数是"全量重绘"，只在脏键变化时被调用（见 index.js 的 renderPianoRoll）；
+ * 进来的前提是：视口已量测、滚动已钳制。两件前置都在门控里做，但这里仍然
+ * 各做一次 —— 函数自洽（单测/调试直接调用时也对），且用的是同一批源值
+ * （同一任务里中间没有布局改动），不会画出与键不一致的尺寸。
  */
 export function renderPianoRollCanvas(fragment) {
   const { dom } = pr;
@@ -141,13 +185,10 @@ export function renderPianoRollCanvas(fragment) {
   const { canvas, container } = dom;
   if (!canvas || !container) return;
 
-  const width = Math.max(1, container.clientWidth || 1);
-  const height = Math.max(1, container.clientHeight || 1);
-  pr.width = width;
-  pr.height = height;
-
-  const dpr = window.devicePixelRatio || 1;
-  pr.dpr = dpr;
+  measurePianoRollViewport();
+  const width = Math.max(1, pr.width || 1);
+  const height = Math.max(1, pr.height || 1);
+  const dpr = pr.dpr || 1;
   _ensureCanvasSize(canvas, width, height, dpr);
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
@@ -155,8 +196,7 @@ export function renderPianoRollCanvas(fragment) {
   const c = getCanvasColors();
   const { contentX, contentY, contentW, contentH } = getContentMetrics();
 
-  pr.scrollX = clampScroll(pr.scrollX, _contentBeats(fragment) * pr.beatWidth, contentW);
-  pr.scrollY = clampScroll(pr.scrollY, 128 * pr.rowHeight, contentH);
+  clampPianoRollScroll(fragment);
 
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, width, height);

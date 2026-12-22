@@ -1,17 +1,21 @@
 import { state, dom, trackManager, setTimeDisplay } from './state.js';
-import { SAMPLE_RATE, SVS_HOP_SIZE } from './constants.js';
-import { buildMelPostprocessPayload, hasF0PostprocessEffect } from '../shared/postprocessCurves.js';
+import { SAMPLE_RATE } from './constants.js';
 import { t } from '../i18n/index.js';
 import { TRANSPORT, getTransportState, setTransport, setTransportProgress, clearTransportStatus } from './transport.js';
 import { setLabel as _setLabel } from '../icons/iconHelper.js';
 import { showAlertDialog } from '../alertDialog.js';
 import { resolveQDriftDefault } from '../inference/pipeline/qdrift/defaults.js';
-import { buildFragmentPitchCurveF0 } from './f0Utils.js';
-import { computeProjectSignature } from './audioSignature.js';
+// F2/F3：主窗口参与合成的音符集合必须与分片编辑器同一套（过滤未激活重叠 +
+// 裁剪 + 排序）。这份构造连同上层的 pitchCurveF0 / melPostprocess 一起收敛到
+// audioSignature.prepareFragmentForSynthesis —— 签名与下发载荷必须同源，
+// 否则"签名说没变、实际下发内容变了"这类静默 bug 会重新长出来。
+import {
+  computeProjectSignature,
+  prepareFragmentForSynthesis,
+  clearFragmentPrepCache,
+} from './audioSignature.js';
 import { computeAudibility } from '../shared/trackAudibility.js';
-import { fragmentPitchMode } from '../shared/pitchControl.js';
-// F2/F3：主窗口参与合成的音符集合必须与分片编辑器同一套（过滤未激活重叠 + 排序）。
-import { computeActiveClippedNotes, firstNoteStart } from '../shared/activeNotes.js';
+import { firstNoteStart } from '../shared/activeNotes.js';
 import { formatTime } from './uiControls.js';
 import { drawPlayheadLine, drawPausedPlayheadAt, clearPlayheadLine, tickPlayheadFollow, resetPlayheadFollow, settlePlayheadFollow, resetFollowAnchor } from './timelineRenderer.js';
 import { StreamingScheduler } from '../shared/streamingScheduler.js';
@@ -91,7 +95,11 @@ function attachPluginBackend(options, singer) {
  */
 function getAccompanimentTracks({ includeInaudible = false } = {}) {
   const singers = trackManager.getSingers();
-  const audibility = computeAudibility(singers);
+  // audibility 唯一的读者是下面那句过滤：要"全部伴奏"时它算完就扔。
+  // 这个函数被 getAccompanimentMaxEndSample() 调用，而后者又在
+  // getPlaybackContentEndSeconds() 里 —— 独占播放头的 rAF / MCP 状态查询每帧
+  // 走一次，白算一遍全轨遍历没有意义。仅在真的需要过滤时才构建。
+  const audibility = includeInaudible ? null : computeAudibility(singers);
   return singers.filter(s => s.type === 'accompaniment'
     && (s.audioChannels?.length || s.audioBuffer)
     && (includeInaudible || audibility.audible(s)));
@@ -394,6 +402,97 @@ function _clearAccompanimentNodes() {
   // 增益表的清理统一放在 stopAudioSource()（真正停止/重新起播的入口）。
 }
 
+// ==================== 播放用 AudioBuffer 缓存 ====================
+//
+// createBuffer + 逐声道 getChannelData().set() 是纯主线程的同步拷贝（4 分钟
+// 立体声 ≈ 84 MB）。它对**每一轮起播**都发生一次：暂停后恢复、拖播放头、
+// 停止后再按 Play 都会重建同一份 PCM，而这段时间里源数据一个字节都没变 ——
+// 变的只是"谁在用它"。拷贝期间主线程被占，正是起播时首音起振被裁、界面卡
+// 一下的直接成本。
+//
+// 失效键 = 源对象引用 + 每个声道数组引用 + 声道数 + 帧数 + 采样率 + AudioContext。
+// 为什么可以按引用：这些数组全部由合成/解码路径**整块新建**后整体替换
+// （state.trackSegments、state.currentAudioChannels、singer.audioChannels /
+// audioBuffer 都是新数组赋值），没有哪条路径原地改写已有数组的元素 ——
+// 引用换了就是内容换了。AudioBuffer 又绑死在创建它的 AudioContext 上
+// （设备切换/context 关闭重建后不能再挂到新 context 的 source），所以
+// context 必须是键的一部分，否则会拿到一份"不可用"的 buffer。
+const _bufferCache = new Map(); // 源对象 → { context, sampleRate, length, arrays, buffer, bytes }
+const BUFFER_CACHE_MAX_ENTRIES = 32;
+// 上限按"一首 4 分钟立体声（≈84 MB）的整段混音 + 伴奏 + 分轨"估：
+// 超过就退回逐次新建（和改动前一样），绝不为了缓存把内存顶上去。
+// 注意记账口径是 buffer + 源 PCM（见 _playbackBuffer 里的 bytes），所以这里的
+// 96MB 对应"实际驻留 ≤96MB"，而不是只算 AudioBuffer 的 96MB。
+const BUFFER_CACHE_MAX_BYTES = 96 * 1024 * 1024;
+let _bufferCacheBytes = 0;
+
+function _dropBufferCacheEntry(key) {
+  const entry = _bufferCache.get(key);
+  if (!entry) return;
+  _bufferCache.delete(key);
+  _bufferCacheBytes -= entry.bytes;
+}
+
+/** 丢弃全部播放 buffer 缓存（换工程时尽早释放内存；不涉及任何正在播的 source）。 */
+function _clearPlaybackBufferCache() {
+  _bufferCache.clear();
+  _bufferCacheBytes = 0;
+}
+
+/**
+ * 取（或建）一份播放用 AudioBuffer。
+ *
+ * @param {AudioContext} ctx 当前输出 context（进键：重建后旧 buffer 不可用）
+ * @param {object} sourceKey 源数据的稳定标识（整块数组 / 声道数组 / 单条 PCM）
+ * @param {Float32Array[]} arrays 逐声道源数据（引用进键，逐个比对）
+ * @param {number} sampleRate 源采样率
+ * @returns {AudioBuffer}
+ */
+function _playbackBuffer(ctx, sourceKey, arrays, sampleRate) {
+  const length = arrays[0] ? arrays[0].length : 0;
+  const prev = _bufferCache.get(sourceKey);
+  if (prev && prev.context === ctx
+    && prev.sampleRate === sampleRate
+    && prev.length === length
+    && prev.arrays.length === arrays.length
+    && prev.arrays.every((a, i) => a === arrays[i])) {
+    // LRU：命中即刷新次序，一整首里最热的条目不该被后来的条目挤掉
+    _bufferCache.delete(sourceKey);
+    _bufferCache.set(sourceKey, prev);
+    return prev.buffer;
+  }
+  if (prev) _dropBufferCacheEntry(sourceKey);
+
+  const buffer = ctx.createBuffer(arrays.length, length, sampleRate);
+  for (let ch = 0; ch < arrays.length; ch++) {
+    buffer.getChannelData(ch).set(arrays[ch]);
+  }
+
+  // 记账口径 = AudioBuffer 自身字节 + **源 PCM 字节**：条目里的 `arrays.slice()`
+  // 只复制引用，源数组被这份缓存强引用着、不会因为播放结束被回收。只记 buffer
+  // 字节会把真实占用少算一半（上限 192MB 时最坏 ≈ 192MB buffer + ≤192MB 滞留源
+  // 数组）。上限相应收到 96MB —— 仍是项目自身基准（4 分钟立体声 ≈ 84MB）的同一
+  // 量级，够同时放整首伴奏 + 一条分轨。
+  const bytes = length * arrays.length * 4 * 2;
+  if (length > 0 && bytes <= BUFFER_CACHE_MAX_BYTES) {
+    while (_bufferCache.size > 0
+      && (_bufferCache.size >= BUFFER_CACHE_MAX_ENTRIES
+        || _bufferCacheBytes + bytes > BUFFER_CACHE_MAX_BYTES)) {
+      _dropBufferCacheEntry(_bufferCache.keys().next().value);
+    }
+    _bufferCache.set(sourceKey, {
+      context: ctx,
+      sampleRate,
+      length,
+      arrays: arrays.slice(),
+      buffer,
+      bytes,
+    });
+    _bufferCacheBytes += bytes;
+  }
+  return buffer;
+}
+
 /**
  * 播放期调度所有伴奏轨（独立 source，便于实时调音量）。
  *
@@ -412,8 +511,14 @@ function _scheduleAccompaniment(ctx, destination, baseCtxTime, offsetSec, maxDur
     const chans = track.audioChannels?.length ? track.audioChannels : (track.audioBuffer ? [track.audioBuffer] : []);
     if (!chans.length || !chans[0]?.length) continue;
 
-    const buf = ctx.createBuffer(chans.length, chans[0].length, track.audioSampleRate || SAMPLE_RATE);
-    for (let ch = 0; ch < chans.length; ch++) buf.getChannelData(ch).set(chans[ch]);
+    // 源标识用 audioChannels 本身（没有多声道数据时退到 audioBuffer）：
+    // 上面这句在单声道兜底时会临时造一个 [audioBuffer]，拿它当键会每次都不命中。
+    const buf = _playbackBuffer(
+      ctx,
+      track.audioChannels?.length ? track.audioChannels : track.audioBuffer,
+      chans,
+      track.audioSampleRate || SAMPLE_RATE,
+    );
 
     const src = ctx.createBufferSource();
     src.buffer = buf;
@@ -860,13 +965,21 @@ export async function playAll() {
       // 边推理边推送音频，实现多分片时间交错流式播放。
       // 示例：T1chunk1 → T2chunk1 → T1chunk2 → T2chunk2
       const multiFragments = [];
+      // 整轮 bpm 是不变量：循环里每个分片都要用它做拍→秒换算，别逐分片归一化。
+      const synthBpm = normalizeBpm(state.project?.bpm);
       for (const fragment of allFragments) {
         const singer = singerMap.get(fragment.singerId);
         if (!singer) continue;
-        // F2/F3：与分片编辑器 getClippedNotes 完全一致（inactive 过滤 + 排序 + 裁剪）
-        const clippedNotes = computeActiveClippedNotes(fragment, fragment.notes);
+        // F2/F3：与分片编辑器 getClippedNotes 完全一致（inactive 过滤 + 排序 + 裁剪）。
+        // 与签名共用同一份预处理：上面那次 computePlaybackSignature() 已经把
+        // 这批分片的音符集合/F0/后处理算过一遍，这里不再重算（见
+        // audioSignature.prepareFragmentForSynthesis 的失效键）。
+        const prepared = prepareFragmentForSynthesis(fragment, synthBpm);
+        // 旧语义：这两步都不吞异常 —— 曲线/载荷构建失败就走 "Synthesis failed"。
+        if (prepared.f0Error) throw prepared.f0Error;
+        if (prepared.melError) throw prepared.melError;
+        const clippedNotes = prepared.clippedNotes;
         if (clippedNotes.length === 0) continue;
-        const pitchCurveF0 = buildFragmentPitchCurveF0(fragment, clippedNotes, normalizeBpm(state.project?.bpm));
         multiFragments.push({
           notes: clippedNotes,
           startTimeBeat: fragment.startTime,
@@ -878,8 +991,8 @@ export async function playAll() {
           // 不能整批沿用第一个分片的。混合多后端会被引擎拒绝，属预期行为。
           options: attachPluginBackend({
             f0Envelope: null,
-            pitchCurveF0,
-            pitchControl: fragmentPitchMode(fragment, hasF0PostprocessEffect),
+            pitchCurveF0: prepared.pitchCurveF0,
+            pitchControl: prepared.pitchMode,
             refAudioWavBuffer: singer?.wavBuffer || null,
             refMidiNotes: singer?.midiNotes || null,
             refF0Data: singer?.f0Data || null,
@@ -901,13 +1014,7 @@ export async function playAll() {
             dynamicThresholdPercentile: inferenceOpts.dynamicThresholdPercentile,
             // 频谱后处理（音色 → 频谱曲线）：随该 fragment 的 postprocess 下发，
             // 主窗口播放/导出与分片编辑器听感一致（未启用时为 null，零开销）。
-            melPostprocess: buildMelPostprocessPayload(
-              fragment.postprocess || null,
-              clippedNotes,
-              normalizeBpm(state.project?.bpm),
-              SAMPLE_RATE,
-              SVS_HOP_SIZE,
-            ),
+            melPostprocess: prepared.melPostprocess,
           }, singer),
         });
       }
@@ -968,10 +1075,6 @@ export async function playAll() {
             // （兼容旧主进程）。
             let chunkGain = state.gainNode;
             if (chunkInfo.trackId) {
-              const currentSingers = trackManager.getSingers();
-              const currentAud = computeAudibility(currentSingers);
-              const currentSingersById = new Map(currentSingers.map(s => [s.id, s]));
-              const audible = _isTrackSegmentAudible(chunkInfo.trackId, currentSingersById, currentAud);
               chunkGain = getOrCreateTrackGain(
                 chunkInfo.trackId,
                 () => {
@@ -980,7 +1083,16 @@ export async function playAll() {
                   return g;
                 },
                 1,
-                audible,
+                // 惰性求值：只有该轨第一个 chunk 才需要真的建节点，而只有建节点
+                // 才需要这个初值。首 chunk 之后每个 chunk 都在这里白算一遍
+                // "遍历全轨 + 建 id→轨道 Map"（分块流式下 chunk 数 = 分片数 ×
+                // 块数，几十次起）。M/S 仍是播放期实时增益，走 GainNode，不变。
+                () => {
+                  const currentSingers = trackManager.getSingers();
+                  const currentAud = computeAudibility(currentSingers);
+                  const currentSingersById = new Map(currentSingers.map(s => [s.id, s]));
+                  return _isTrackSegmentAudible(chunkInfo.trackId, currentSingersById, currentAud);
+                },
               ) || state.gainNode;
             }
             source.connect(chunkGain);
@@ -1268,14 +1380,14 @@ export async function playAll() {
           for (const accTrack of allAccTracks) {
             const accChannels = accTrack.audioChannels?.length ? accTrack.audioChannels : [accTrack.audioBuffer];
             if (!accChannels || !accChannels[0] || accChannels[0].length === 0) continue;
-            const acBuffer = prepCtx.createBuffer(
-              accChannels.length,
-              accChannels[0].length,
+            // 与 _scheduleAccompaniment 共用同一份缓存：伴奏 PCM 在两次播放
+            // 之间不变，暂停/恢复/重播都不该再拷一遍 84 MB。
+            const acBuffer = _playbackBuffer(
+              prepCtx,
+              accTrack.audioChannels?.length ? accTrack.audioChannels : accTrack.audioBuffer,
+              accChannels,
               accTrack.audioSampleRate || SAMPLE_RATE,
             );
-            for (let ch = 0; ch < accChannels.length; ch++) {
-              acBuffer.getChannelData(ch).set(accChannels[ch]);
-            }
             preparedAccBuffers.push({ track: accTrack, buffer: acBuffer });
           }
         } catch (err) {
@@ -1384,20 +1496,23 @@ export async function playAll() {
         const singer = singerMap.get(fragment.singerId);
         if (!singer) { completedFrags++; continue; }
 
-        // clippedNotes：与分片编辑器 getClippedNotes 同一真源（F2/F3）
-        const clippedNotes = computeActiveClippedNotes(fragment, fragment.notes);
+        // clippedNotes：与分片编辑器 getClippedNotes 同一真源（F2/F3）；
+        // pitchCurveF0 与分片编辑器 buildPitchCurveF0Data 等价。
+        // 两者连同 mel 载荷都取自签名那次已经算好的预处理（同一失效键），
+        // 不再在这一轮里重算一遍全量 F0 求值。
+        const prepared = prepareFragmentForSynthesis(fragment, seqBpm);
+        if (prepared.f0Error) throw prepared.f0Error;
+        if (prepared.melError) throw prepared.melError;
+        const clippedNotes = prepared.clippedNotes;
         if (clippedNotes.length === 0) { completedFrags++; continue; }
-
-        // 该 fragment 的 pitchCurveF0（与分片编辑器 buildPitchCurveF0Data 等价）
-        const pitchCurveF0 = buildFragmentPitchCurveF0(fragment, clippedNotes, seqBpm);
 
         const audioData = await window.electronAPI.synthesizeSVS({
           notes: clippedNotes,
           bpm: seqBpm,
           options: attachPluginBackend({
             f0Envelope: null,
-            pitchCurveF0,
-            pitchControl: fragmentPitchMode(fragment, hasF0PostprocessEffect),
+            pitchCurveF0: prepared.pitchCurveF0,
+            pitchControl: prepared.pitchMode,
             refAudioWavBuffer: singer?.wavBuffer || null,
             refMidiNotes: singer?.midiNotes || null,
             refF0Data: singer?.f0Data || null,
@@ -1422,13 +1537,7 @@ export async function playAll() {
             dynamicThresholdPercentile: inferenceOpts.dynamicThresholdPercentile,
             // 频谱后处理（音色 → 频谱曲线）：随该 fragment 的 postprocess 下发，
             // 主窗口播放/导出与分片编辑器听感一致（未启用时为 null，零开销）。
-            melPostprocess: buildMelPostprocessPayload(
-              fragment.postprocess || null,
-              clippedNotes,
-              seqBpm,
-              SAMPLE_RATE,
-              SVS_HOP_SIZE,
-            ),
+            melPostprocess: prepared.melPostprocess,
           }, singer),
         });
 
@@ -1564,11 +1673,38 @@ export function getAudioContext() {
   return state.audioContext;
 }
 
-export async function loadAudioSettings() {
+// 设置窗口是独立渲染进程，保存后没有任何推送通道回到主窗口（主进程只有
+// settings.js 的 _settingsCache，省的是主进程侧的磁盘/解析，渲染侧每次仍要
+// 走一遍完整的 IPC 序列化/反序列化）。播放 / 导出 / 续播各调一次，工程越大
+// 越频繁。这里在渲染侧再缓存一层，并在设置窗口打开时失效 —— 用户改完设置
+// 关窗后的下一次播放必定重新读取，不会拿旧值。
+let _audioSettingsCache = null;
+// 记下产生这份缓存的 getSettings 函数。设置窗口/测试替身替换 API 时函数身份会变，
+// 缓存自然失效 —— 不必依赖每个调用点记得手动 invalidate。
+let _audioSettingsGetter = null;
+
+/** 设置窗口打开/关闭、或外部写入 settings.json 后调用，强制下次重新读取。 */
+export function invalidateAudioSettingsCache() {
+  _audioSettingsCache = null;
+  _audioSettingsGetter = null;
+}
+
+export async function loadAudioSettings(force = false) {
+  const getter = window.electronAPI?.getSettings;
+  if (!force && _audioSettingsCache && _audioSettingsGetter === getter) {
+    state.audioSettings = _audioSettingsCache;
+    state.useExclusiveMode = _audioSettingsCache?.audioOutputMode === 'exclusive';
+    return;
+  }
   try {
-    state.audioSettings = await window.electronAPI.getSettings();
-    state.useExclusiveMode = state.audioSettings?.audioOutputMode === 'exclusive';
+    const settings = (await getter()) || {};
+    _audioSettingsCache = settings;
+    _audioSettingsGetter = getter;
+    state.audioSettings = settings;
+    state.useExclusiveMode = settings.audioOutputMode === 'exclusive';
   } catch (_e) {
+    // 读取失败不写缓存：下一次仍要重试，否则一次瞬时 IPC 失败会让整场会话
+    // 都用空设置（导出精度/采样器全落默认值）。
     state.audioSettings = {};
   }
 }
@@ -1931,8 +2067,9 @@ export function startSharedPlayback(offset) {
       // 片段已 entirely 落在 offset 之前：跳过
       if (segEndSec <= offset) continue;
 
-      const audioBuffer = context.createBuffer(1, seg.audio.length, SAMPLE_RATE);
-      audioBuffer.getChannelData(0).set(seg.audio);
+      // 分片 PCM 在一次合成内不变：暂停→恢复、seek 都会重走这里，
+      // 缓存让每次起播只剩 source 调度，不再重复那一遍主线程拷贝。
+      const audioBuffer = _playbackBuffer(context, seg.audio, [seg.audio], SAMPLE_RATE);
       const source = context.createBufferSource();
       source.buffer = audioBuffer;
 
@@ -1981,8 +2118,14 @@ export function startSharedPlayback(offset) {
     const audioLen = channels[0]?.length || 0;
     const audioDurSec = audioLen / SAMPLE_RATE;
     if (offset < audioDurSec) {
-      const audioBuffer = context.createBuffer(channels.length, audioLen, SAMPLE_RATE);
-      for (let ch = 0; ch < channels.length; ch++) audioBuffer.getChannelData(ch).set(channels[ch]);
+      // 整段混音最容易吃亏：4 分钟立体声每次起播都要拷 84 MB。源引用进键，
+      // 新一轮合成会换掉 currentAudioChannels，键自然失效。
+      const audioBuffer = _playbackBuffer(
+        context,
+        state.currentAudioChannels?.length ? state.currentAudioChannels : state.currentAudioData,
+        channels,
+        SAMPLE_RATE,
+      );
       state.currentAudioBuffer = audioBuffer;
 
       const source = context.createBufferSource();
@@ -2423,6 +2566,12 @@ export function resetPlaybackForProject() {
   state.currentAudioSignature = null;
   state.trackSegments = [];
   state.trackSegmentsReady = false;
+  // 播放 buffer 缓存按源数组引用做键，旧工程的条目本就不可能再被命中；
+  // 这里主动丢掉只是为了及早把它们占的内存还给系统（一首歌可能是上百 MB）。
+  _clearPlaybackBufferCache();
+  // 预处理缓存同理：键里含 bpm / id / 内容，跨工程不会再命中，但 128 条满载
+  // 约 21MB，且条目里是旧工程的音符对象与 F0/mel 数组 —— 一并释放。
+  clearFragmentPrepCache();
 
   // 视口以 0 为锚点复位，播放头显示在 0 秒。
   resetFollowAnchor();
@@ -2818,11 +2967,15 @@ export async function runExportJob(opts) {
         continue;
       }
 
-      // clippedNotes：与分片编辑器 getClippedNotes 同一真源（F2/F3）
-      const clippedNotes = computeActiveClippedNotes(fragment, fragment.notes);
+      // clippedNotes：与分片编辑器 getClippedNotes 同一真源（F2/F3）。
+      // 与主窗口播放共用同一份预处理（同一失效键）：导出常常紧跟着一次播放，
+      // 输入没变时不必再逐帧求值一遍 F0 / 再采一遍 mel 载荷。
+      const prepared = prepareFragmentForSynthesis(fragment, exportBpm);
+      // 旧语义：曲线/载荷构建失败整轮导出失败，不降级。
+      if (prepared.f0Error) throw prepared.f0Error;
+      if (prepared.melError) throw prepared.melError;
+      const clippedNotes = prepared.clippedNotes;
       if (clippedNotes.length === 0) continue;
-
-      const pitchCurveF0 = buildFragmentPitchCurveF0(fragment, clippedNotes, exportBpm);
 
       const audioData = await window.electronAPI.synthesizeSVS({
         notes: clippedNotes,
@@ -2833,8 +2986,8 @@ export async function runExportJob(opts) {
           refF0Data: singer?.f0Data || null,
           refSingerData: singer?.singerData || null,
           singerId: singer?.id || null,
-          pitchCurveF0,
-          pitchControl: fragmentPitchMode(fragment, hasF0PostprocessEffect),
+          pitchCurveF0: prepared.pitchCurveF0,
+          pitchControl: prepared.pitchMode,
           autoShift,
           smartSegmentation,
           nSteps,
@@ -2861,13 +3014,7 @@ export async function runExportJob(opts) {
           // 频谱后处理（音色 → 频谱曲线）：必须与 playAll 的两处一致下发，
           // 否则「导出全部」会静默丢弃 specBlend / specSmoothT / specSmoothF，
           // 导出音频与主窗口播放、分片编辑器预览听感不一致。
-          melPostprocess: buildMelPostprocessPayload(
-            fragment.postprocess || null,
-            clippedNotes,
-            exportBpm,
-            SAMPLE_RATE,
-            SVS_HOP_SIZE,
-          ),
+          melPostprocess: prepared.melPostprocess,
         }, singer),
       });
 

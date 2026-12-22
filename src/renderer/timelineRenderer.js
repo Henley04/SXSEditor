@@ -1045,9 +1045,15 @@ export function renderFragmentTimeline() {
     if (state.isPlaying) drawPlayheadLine(playheadSeconds);
     else drawPausedPlayheadAt(playheadSeconds);
   }
-
-  // 底部钢琴卷帘跟着一起重绘：分片内容、选择、缩放的任何变化都经过
-  // refreshAll / renderFragmentTimeline，卷帘不需要自己再挂一堆监听。
+  // 底部钢琴卷帘跟着一起"过一遍"：分片内容、选择、缩放的任何变化都经过
+  // refreshAll / renderFragmentTimeline，卷帘不需要自己再挂一堆监听 —— 这条
+  // 设计前提保持不变。
+  //
+  // 但"过一遍"不等于"整块重画"：本函数在横向滚动 / Ctrl+滚轮缩放 / 分页跟随
+  // 时每帧都会跑到这里，而卷帘有自己独立的滚动与缩放，那幅画根本没变。卷帘
+  // 入口自己按脏键判断要不要重画主画布与头部（见 pianoRoll/index.js 的
+  // _pianoRollDirtyKey），overlay（播放头）仍每帧重画。所以这里可以继续无条件
+  // 调用，代价只剩一次判键 + 一次 overlay 绘制。
   renderPianoRoll();
 }
 

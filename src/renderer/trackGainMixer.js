@@ -89,20 +89,29 @@ export function registerTrackGain(trackId, gainNode, baseGain = 1, initialAudibl
 /**
  * 获取已注册的增益节点；不存在时可选地用 factory 创建并注册（流式 chunk 路由用）。
  *
+ * `initialAudible` 允许传函数（惰性求值），因为它的唯一读者是"新节点刚建出来"
+ * 那一刻 —— 节点已存在时传进去的值被直接丢掉。流式 chunk 回调里它意味着
+ * 「遍历全部轨道算一遍可听性 + 建一张 id→轨道 的 Map」，而首 chunk 之后每个
+ * chunk 都是命中已有节点：把计算留给真正需要的那个分支。
+ *
+ * 求值顺序刻意在 factory 之前：这样惰性函数抛错时还没有任何节点被创建，
+ * 与"调用方先把 audible 算好再调本函数"的旧语义完全一致。
+ *
  * @param {string} trackId
  * @param {() => GainNode} [factory] 创建函数（通常是 () => ctx.createGain()）
  * @param {number} [baseGain=1]
- * @param {boolean} [initialAudible=true]
+ * @param {boolean|(() => boolean)} [initialAudible=true] 布尔值或惰性求值函数
  * @returns {GainNode|null}
  */
 export function getOrCreateTrackGain(trackId, factory, baseGain = 1, initialAudible = true) {
   const existing = _gains.get(trackId);
   if (existing) return existing.gainNode;
   if (typeof factory !== 'function') return null;
+  const audible = typeof initialAudible === 'function' ? initialAudible() : initialAudible;
   let node = null;
   try { node = factory(); } catch (_) { return null; }
   if (!node) return null;
-  registerTrackGain(trackId, node, baseGain, initialAudible);
+  registerTrackGain(trackId, node, baseGain, audible);
   return node;
 }
 

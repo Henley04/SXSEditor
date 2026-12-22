@@ -641,14 +641,125 @@ export function _interpolateEnvelope(envelope, time) {
   return kfs[lo].value + (kfs[lo + 1].value - kfs[lo].value) * smoothT;
 }
 
+// ---- 缓存：getClippedNotes（参与合成的音符集合）----
+//
+// 为什么需要：computeActiveClippedNotes 每次调用都要重跑 computeInactiveNoteIds
+// （"同一时间点只允许一个音符发声"的重叠检测，最坏 O(n²)）+ filter + clip + sort。
+// 一次播放/预览里 audioPlayback 就调它 8 次（签名、预览载荷的 mel 载荷、下发管线
+// 的 notes、导出、后台推理前后…），playbackSession / uiControls / eventHandlers
+// 还各有几处 —— 数千音符的分片上单次可达数十毫秒，重复调用纯属白算。
+//
+// 失效键（必须覆盖这次计算的全部输入，缺一条就会把旧结果当成新结果用）：
+//   · notes 数组**引用**：setNotes() 会换成新数组，元素也可能是新克隆出来的等价
+//     对象 —— "元素还是不是同一批活引用"只能靠引用区分，光比内容会把旧元素
+//     留在返回值里。
+//   · notes 数组**内容指纹**：长度 + 逐元素 (id, start, duration) 的 64 位混合哈希。
+//     刻意不用 notesVersion：拖拽 move/resize 是**原地**改 start/duration 且只调
+//     _markNotesIndexDirty()、不 bump notesVersion（见 eventHandlers.applyNoteDrag
+//     的注释），版本号对这类变化完全不敏感。而 id/start/duration 恰好是
+//     computeInactiveNoteIds、clipNotesToDuration 与排序比较器的全部输入。
+//   · 分片时长 fragment.duration：决定裁剪边界，漏掉会把 4 拍分片的裁剪结果
+//     复用到 8 拍分片上。
+//   · 跨越分片末端的音符的**整条 JSON**：clipNotesToDuration 对它们做浅拷贝
+//     （duration 改写成 fragDuration - start），浅拷贝把 lyric/pitch/fadeIn 等
+//     其余字段冻结在拷贝那一刻；只靠上面的几何指纹察觉不到"被拷贝后又改了歌词"。
+//     这类音符通常 0~2 个，序列化成本可忽略。
+// 其余元素都是 notes 里的活引用，字段永远是最新值，不需要进键。
+//
+// 返回值约定：与 computeActiveClippedNotes 同源，只读。命中缓存时返回同一条数组
+// （元素对象也相同），调用方不得原地改 —— 现有调用方全部只读（拼载荷 / 逐音符
+// 读字段 / 交给 IPC 结构化克隆）。
+let _clippedNotesCache = { notesRef: null, key: null, result: null };
+
+// 指纹用共享缓冲：每次调用只改内容，不分配新 TypedArray（本函数在轮询里很热）。
+const _fpF64 = new Float64Array(1);
+const _fpU32 = new Uint32Array(_fpF64.buffer);
+
+/**
+ * 把一条音符整条序列化进失效键（只用于跨分片末端的音符，通常 0~2 条）。
+ *
+ * try/catch 是必要的：算缓存键绝不能变成渲染路径上的新崩溃点 —— 插件可以把
+ * 任意对象挂到 note 上（循环引用、BigInt、会抛错的 getter 都不受本模块控制）。
+ * 序列化失败就退化成"每次都不同"，等于这条分片永不命中：结果永远按最新内容
+ * 重算，只是白算，绝不会返回旧值。
+ */
+let _jsonKeyFailureSeq = 0;
+function _noteJsonForKey(n) {
+  try {
+    return JSON.stringify(n);
+  } catch (_) {
+    _jsonKeyFailureSeq += 1;
+    return `!unserializable:${_jsonKeyFailureSeq}`;
+  }
+}
+
+/**
+ * getClippedNotes 的失效键。
+ *
+ * 用两个 32 位累加器凑 64 位：单 32 位哈希在长期编辑里碰撞概率不再可忽略，
+ * 而碰撞的后果是"渲染/合成用了错的音符集合"（静默错音），代价远高于多一次 imul。
+ *
+ * @param {Array} notes
+ * @param {number} fragDuration 分片时长（拍）；0 = 不裁剪
+ * @returns {string}
+ */
+function _clippedNotesKey(notes, fragDuration) {
+  let h1 = 0x811c9dc5 | 0;
+  let h2 = 0x9e3779b9 | 0;
+  // 浮点按 IEEE754 位模式入哈希：位运算是整数语义，直接 `h ^ start` 会把
+  // 1e-7 级的拍位置差异抹平成同一个值（历史签名踩过同类坑）。
+  const mix = (x) => {
+    _fpF64[0] = x;
+    h1 = Math.imul(h1 ^ _fpU32[0], 0x01000193);
+    h2 = Math.imul(h2 ^ _fpU32[1], 0x85ebca6b);
+  };
+  const mixString = (s) => {
+    for (let i = 0; i < s.length; i++) {
+      const c = s.charCodeAt(i);
+      h1 = Math.imul(h1 ^ c, 0x01000193);
+      h2 = Math.imul(h2 ^ (c + i), 0x85ebca6b);
+    }
+  };
+
+  mix(fragDuration);
+  mix(notes.length);
+  // 只有跨越分片末端的音符才需要整条序列化，正常分片下这里是空数组。
+  let frozen = '';
+  for (let i = 0; i < notes.length; i++) {
+    const n = notes[i];
+    const id = n.id;
+    if (typeof id === 'number') mix(id);
+    else mixString(id === undefined || id === null ? '' : String(id));
+    mix(n.start);
+    mix(n.duration);
+    // 超集判定：只要可能越过分片末端就把整条音符拼进键（宁可多失效，不可漏失效）。
+    // 真正的拷贝条件还要看 edgeTolerance，见 shared/activeNotes.clipNotesToDuration。
+    if (fragDuration > 0 && n.start + n.duration > fragDuration) {
+      frozen += `${frozen ? '\u0001' : ''}${_noteJsonForKey(n)}`;
+    }
+  }
+  return `${h1}:${h2}|${frozen}`;
+}
+
 export function getClippedNotes() {
   const currentFragment = getCurrentFragment();
   const notes = getNotes();
+  const fragDuration = currentFragment && currentFragment.duration ? currentFragment.duration : 0;
+  // 每帧都可能被问（400ms 轮询 / 一次预览 8 次）：先算键再比对，未改动的编辑器
+  // 只花一次 O(n) 指纹（几千音符 = 几万次 imul，微秒级），省掉 O(n²) 重叠检测。
+  const key = _clippedNotesKey(notes, fragDuration);
+  const cached = _clippedNotesCache;
+  if (cached.notesRef === notes && cached.key === key) return cached.result;
   // F2/F3：过滤未激活重叠 note → 裁剪到分片时长 → 按 start 升序。
   // 排序是必须的：buildPitchCurveF0Data 曾用 clippedNotes 末元素当"最晚音符"，
   // 而新建音符是 push 到数组末尾的，乱序时 F0 会被截断（实测丢 3 秒的音高 conditioning）。
   // inactive 过滤的判定序仍按"原始数组顺序"（先插入者激活），见 shared/activeNotes.js。
-  return computeActiveClippedNotes(currentFragment, notes);
+  // 这里刻意调共享真源（而不是拿 getCachedInactiveNoteIds 自己拼一遍）：那个缓存
+  // 按 notesVersion 失效，拖拽中原地改 start 时它返回的是旧集合，拼出来的结果
+  // 会与"每次重算"的旧行为不一致。宁可失效时多跑一次 O(n²)，也不改变语义。
+  const result = computeActiveClippedNotes(currentFragment, notes);
+  _clippedNotesCache = { notesRef: notes, key, result };
+  return result;
 }
 
 /**
@@ -679,6 +790,98 @@ export function isScorePitchMode() {
   return resolvePitchMode(getPitchMode(), hasPitchCurveContent()) === 'score';
 }
 
+// ---- 缓存：buildPitchCurveF0Data（逐帧 F0）----
+//
+// 为什么需要：audioPlayback 每次播放/后台推理至少要问这条曲线两遍 —— 签名用
+// {postprocess:false} 变体，下发给管线的 options 用带后处理的变体；400ms 自动推理
+// 轮询每拍还要再问一次。求值是全量逐帧的纯函数，长分片实测 7–15ms/次（n=2000 音符
+// 在这台机器上 15ms），轮询里的重复求值就是纯白烧。
+//
+// **两个变体不能互相顶替**：postprocess:false 是"不做滤波的原始帧"，true 是
+// "原始帧 → 中值/SG/贝塞尔"的结果，数值本来就不一样（只有后处理关闭时才恰好相等）。
+// 所以按变体分槽缓存，消除的是"同一种输入被反复求值"（轮询 / 重播 / 导出 / 后台
+// 推理 / 实际 F0 叠画），而不是把一次预览里的两次求值合并成一次 —— 真要合并，得让
+// shared/pitchCurveEval 暴露"原始帧 → 后处理"两段接口，属跨文件改造，不在本次
+// 分片编辑器（3 个文件）的写入范围内。逐次调用的真实收益见交付报告。
+//
+// 失效键（两个变体 postprocess:false / true 各占一格，互不串味）：
+//   · pitchCurveVersion：曲线 / 自动层 / baked 段的每条改动路径都走
+//     invalidatePitchCurveCache()（note.vibrato / fade 的改动也走它，见
+//     eventHandlers._restoreNoteEffects）。
+//   · 音符内容指纹（_notesForF0Key）：长度 + 每音符 (id, start, duration, pitch,
+//     vibrato{...}, lyric)。不用 notesVersion 是因为拖拽原地改 start/pitch 不 bump
+//     版本号；必须含 lyric 是因为求值内部 resolvePitchRanges() 按歌词语言决定
+//     音域（日语 48–84），改歌词会改变自动颤音/抖动的音域钳制。
+//   · bpm / sampleRate / 分片 (id, duration, singerId)：duration 是 durationBeats
+//     上限，id/singerId 派生 seedSalt（多轨抖动的去相关盐）。
+//   · pitchMode：'score' 时本函数直接返回 null，不缓存但在键里区分也无害。
+//   · 后处理：只有"后处理确实参与求值"（applyPostprocess && hasF0PostprocessEffect）
+//     时才把 timbreVersion 进键 —— 否则改音色不该连带重算 F0。
+// 返回值只读（下游只有 hashNumberArray、逐帧读、以及交给 IPC 结构化克隆），
+// 因此命中时复用同一实例，不做副本。
+const _f0DataCache = new Map(); // 'raw' | 'pp' -> { key, data }
+
+const _f0F64 = new Float64Array(1);
+const _f0U32 = new Uint32Array(_f0F64.buffer);
+
+/**
+ * buildPitchCurveF0Data 的音符内容指纹：F0 求值真正会从音符上读到的字段。
+ * 浮点一律按位模式入哈希（整数位运算会把 1e-6 级差异抹平）。
+ * @param {Array} notes 已裁剪排序的音符（getClippedNotes 的返回值）
+ * @returns {string}
+ */
+function _notesForF0Key(notes) {
+  let h1 = 0x811c9dc5 | 0;
+  let h2 = 0x9e3779b9 | 0;
+  const mix = (x) => {
+    _f0F64[0] = x;
+    h1 = Math.imul(h1 ^ _f0U32[0], 0x01000193);
+    h2 = Math.imul(h2 ^ _f0U32[1], 0x85ebca6b);
+  };
+  mix(notes.length);
+  for (let i = 0; i < notes.length; i++) {
+    const n = notes[i];
+    const id = n.id;
+    if (typeof id === 'number') mix(id);
+    else {
+      const s = id === undefined || id === null ? '' : String(id);
+      for (let k = 0; k < s.length; k++) {
+        h1 = Math.imul(h1 ^ s.charCodeAt(k), 0x01000193);
+        h2 = Math.imul(h2 ^ (s.charCodeAt(k) + k), 0x85ebca6b);
+      }
+    }
+    mix(n.start);
+    mix(n.duration);
+    mix(n.pitch);
+    // 手动颤音参与逐帧叠加。vibrato 存在与否本身也要进键 —— delete note.vibrato
+    // 同样改变输出；未启用时一并混进去只是多一次无害的失效。
+    const v = n.vibrato;
+    if (v) {
+      mix(1);
+      mix(v.enabled ? 1 : 0);
+      mix(v.depth);
+      mix(v.rate);
+      mix(v.start);
+      mix(v.length);
+      mix(v.fadeIn);
+    } else {
+      mix(0);
+    }
+    // 歌词：只经 resolvePitchRanges() 的语言判定影响音域，但改歌词又很常见，
+    // 逐字符混进去比"先判语言再混标志位"更省一次遍历，也不会漏。
+    const lyric = n.lyric;
+    if (lyric) {
+      for (let k = 0; k < lyric.length; k++) {
+        const c = lyric.charCodeAt(k);
+        h1 = Math.imul(h1 ^ c, 0x01000193);
+        h2 = Math.imul(h2 ^ (c + k), 0x85ebca6b);
+      }
+    }
+    mix(0xffff); // 字段分隔，避免"前一个音符歌词尾部"与"后一个音符起点"混同
+  }
+  return `${h1}:${h2}`;
+}
+
 export function buildPitchCurveF0Data(options = {}) {
   const applyPostprocess = options.postprocess !== false;
   const pitchCurve = getPitchCurve();
@@ -702,19 +905,32 @@ export function buildPitchCurveF0Data(options = {}) {
   const clippedNotes = getClippedNotes();
   if (clippedNotes.length === 0) return null;
 
+  const sampleRate = getSampleRate();
+  const slot = applyPostprocess ? 'pp' : 'raw';
+  // 键的每一段都对应上面清单里的一个输入；拼成字符串比对，多一次短字符串比较
+  // 换掉整条 7–15ms 的求值。
+  const key = `${getPitchCurveVersion()}|${_notesForF0Key(clippedNotes)}|${bpm}|${sampleRate}`
+    + `|${currentFragment ? `${currentFragment.id}:${currentFragment.duration}:${currentFragment.singerId}` : ''}`
+    + `|${getPitchMode()}|${smoothingActive ? getTimbreVersion() : 'off'}`;
+  const cached = _f0DataCache.get(slot);
+  if (cached && cached.key === key) return cached.data;
+
   // 逐帧求值统一走 shared/pitchCurveEval（与主窗口 buildFragmentPitchCurveF0
   // 同一个真源）：曲线层 → 手动颤音 → 后处理 → 后置抖动/自动颤音，音符外 0。
-  return evaluatePitchCurveFrames({
+  const data = evaluatePitchCurveFrames({
     pitchCurve: pcNorm,
     notes: clippedNotes,
     bpm,
     postprocess: smoothingActive ? getPostprocess() : null,
     seedSalt: saltFromKey(currentFragment ? (currentFragment.id !== undefined
       ? currentFragment.id : currentFragment.singerId) : 0),
-    sampleRate: getSampleRate(),
+    sampleRate,
     hopSize: 480,
     durationBeats: currentFragment ? currentFragment.duration : Infinity,
   });
+  // 单槽 per 变体：编辑器只会在这两种变体之间来回问，不需要多槽 LRU。
+  _f0DataCache.set(slot, { key, data });
+  return data;
 }
 
 // 懒 memoize：钢琴键画布每帧对每个可见键调用一次，旧实现每键拼接两个字符串。
@@ -883,6 +1099,11 @@ export function invalidateNoteAnalysisCache() {
   _oobCache = { notesRef: null, version: -1, result: null };
   _autoPitchPointsCache = { notesRef: null, version: -1, result: null };
   _activeSortedNotesCache = { notesRef: null, version: -1, result: null };
+  // 上面几个按 notesVersion 失效的缓存被显式重置时，派生自它们的裁剪集合与
+  // 逐帧 F0 也一并丢掉：调用方（切分片 / 测试重建场景）的意图是"全部重算"，
+  // 留着旧结果会让"显式失效"变成半个谎。
+  _clippedNotesCache = { notesRef: null, key: null, result: null };
+  _f0DataCache.clear();
 }
 
 // 各语言模型的训练音高范围（MIDI 半音）。与 index.js 的 _clampAutoShift /

@@ -151,10 +151,76 @@ describe('_silenceNonVocalRegions 显式休止静音后处理', () => {
     expectRange(untouched, 0, 1000, 1, '无音符不修改');
   });
 
-  it('无效 bpm 时不修改音频', () => {
+it('无效 bpm 时不修改音频', () => {
     const pipeline = buildPipeline();
     const audio = fillAudio(24000, 1);
     pipeline._silenceNonVocalRegions(audio, [rest(0, 1)], 0, 0);
     expectRange(audio, 0, 24000, 1);
+  });
+
+  /**
+   * 以下三个用例覆盖「notes+bpm → 区间簇」记忆化（2026-12，E 组）后的行为契约：
+   * 簇缓存只能省掉重复计算，绝不能改变静音位置 —— 包括同一 notes 引用被多个
+   * chunk 共享、同一引用换 bpm、同一引用被追加音符（长度变化触发重建）三种情形。
+   */
+  it('跨 chunk 复用同一个 notes 引用与每次换新表的结果逐样本相同', () => {
+    // 断言对象是「记忆化」本身：同一 notes 引用在多个 chunk 上命中缓存，结果必须与
+    // 每个 chunk 都用一份新表（缓存必然未命中、重新聚簇）逐样本相同。
+    // 注意不要拿「逐 chunk」与「整段一次处理」比：chunk 相对拍的换算存在
+    // round(7.5) vs round(7.499999999999999) 这类浮点边界差（旧实现同样如此，
+    // 与聚簇缓存无关），那种比较会假阳性。
+    const pipeline = buildPipeline();
+    const bpm = 120;
+    const notes = [];
+    for (let i = 0; i < 24; i++) {
+      notes.push(i % 4 === 3 ? rest(i * 0.5, 0.4) : note(i * 0.5, 0.45));
+    }
+    const chunkFrames = 40; // 与真实流式路径一致：chunk 起点落在 mel 帧网格上
+    const chunkLen = chunkFrames * HOP_SIZE;
+    const total = chunkLen * 6;
+    const cached = fillAudio(total, 1);
+    const rebuilt = fillAudio(total, 1);
+    let touched = 0;
+    for (let off = 0; off < total; off += chunkLen) {
+      const startBeat = (off / SAMPLE_RATE) * (bpm / 60);
+      const end = Math.min(total, off + chunkLen);
+      pipeline._silenceNonVocalRegions(cached.subarray(off, end), notes, bpm, startBeat);
+      pipeline._silenceNonVocalRegions(rebuilt.subarray(off, end), notes.map((n) => ({ ...n })), bpm, startBeat);
+    }
+    for (let i = 0; i < total; i++) {
+      if (cached[i] === 0) touched++;
+      if (cached[i] !== rebuilt[i]) expect.fail(`缓存命中路径与重建路径不一致 @sample ${i}`);
+    }
+    expect(touched, '本用例必须真的清到样点，否则断言无意义').to.be.greaterThan(0);
+  });
+
+  it('缓存随数组长度变化重建：同一数组追加休止后按新表处理', () => {
+    const pipeline = buildPipeline();
+    const bpm = 60; // 1 拍 = 24000 采样
+    const notes = [note(0, 1), rest(1, 1), note(2, 1)];
+    const first = fillAudio(72000, 1);
+    pipeline._silenceNonVocalRegions(first, notes, bpm, 0);
+    expectRange(first, 24000, 48000, 0, '首个休止');
+
+    notes.push(rest(3, 1));
+    const second = fillAudio(96000, 1);
+    pipeline._silenceNonVocalRegions(second, notes, bpm, 0);
+    expectRange(second, 24000, 48000, 0, '首个休止');
+    expectRange(second, 72000, 96000, 0, '追加的休止');
+    expectRange(second, 48000, 72000, 1, '演唱区保持原样');
+  });
+
+  it('缓存按 bpm 分条：同一数组换 bpm 后按新格点清零', () => {
+    const pipeline = buildPipeline();
+    const notes = [note(0, 1), rest(1, 1)];
+    const slow = fillAudio(72000, 1);
+    pipeline._silenceNonVocalRegions(slow, notes, 60, 0); // 1 拍 = 24000
+    expectRange(slow, 24000, 48000, 0, 'bpm=60 的休止');
+    expectRange(slow, 48000, 72000, 1, 'bpm=60 休止之后');
+
+    const fast = fillAudio(72000, 1);
+    pipeline._silenceNonVocalRegions(fast, notes, 120, 0); // 1 拍 = 12000
+    expectRange(fast, 12000, 24000, 0, 'bpm=120 的休止');
+    expectRange(fast, 24000, 72000, 1, 'bpm=120 休止之后');
   });
 });

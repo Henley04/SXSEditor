@@ -30,10 +30,18 @@ import {
 // 签名轮询间隔（ms）。远小于一次推理耗时，用于及时感知"停下来了"。
 // 理想做法是在编辑事件里直接标 dirty，但编辑入口分散在 eventHandlers /
 // canvasRenderer / uiControls / 自动化接口等多处（无统一 mutation 事件），
-// 逐个埋点容易漏；这里保留 400ms 轮询（签名计算只是浅比较，开销可忽略），
-// 配合下方 DEBOUNCE_MS 保证停止编辑后约 1.3s 内开始推理。
+// 逐个埋点容易漏；这里保留 400ms 轮询，配合下方 DEBOUNCE_MS 保证停止编辑后
+// 约 1.3s 内开始推理。
 // 注：曾试过降到 1000ms，但叠加 900ms 防抖后启动延迟可达 1.9s，
 // 连续编辑时的"停顿即生成"手感明显变差，故维持 400ms。
+//
+// 关于轮询成本：此前这里写的是"签名计算只是浅比较，开销可忽略"—— 那句话是错的。
+// 每次 computeFragmentAudioSignature() 都要做一遍 F0 全量逐帧求值、参考 WAV 哈希、
+// 后处理曲线序列化与歌手 prompt 签名拼串（长分片十几到几十毫秒），
+// 编辑器开着就按 2.5Hz 持续吃主线程。现在这些重分量已按各自的输入失效键
+// 记忆化（见 audioPlayback.js 里的"签名分量缓存"段），未编辑时单次轮询只剩
+// 一次 O(音符数) 的 notesHash；因此 400ms 的响应性得以保留，成本却降到了
+// "可忽略"这个描述本当成立的水平。不要靠降频来省 CPU —— 那会直接牺牲手感。
 const POLL_INTERVAL_MS = 400;
 // 内容稳定多久后才真正开始推理（ms）。避免拖拽/连续输入过程中反复触发。
 const DEBOUNCE_MS = 900;
@@ -107,9 +115,19 @@ async function _tick() {
     if (!_isEnabled()) return;
     if (!getCurrentFragment()) return;
 
+    // 还没合成过任何预览音频（签名 === null）时，"有没有改动"这个判断没有意义：
+    // synthesizeFragmentInBackground() 自己就有 `lastSynth === null → 'skip'`
+    // 的守卫，_runPending 也会在看到 lastSynth === null 时直接返回。也就是说这条
+    // 路径此前做的全部工作 —— 算一遍完整签名（含 F0 逐帧求值 / WAV 哈希 /
+    // 后处理序列化）—— 结果一定是丢弃。先判空即语义等价：唯一的副产物是
+    // _pendingSignature，而它只在"已有合成音频"时才被消费（防抖去重用）。
+    // 注意：这里**不能**在 lastSynth === null 时提前返回。没有合成音频时
+    // getFragmentAudioDataSignature() 与刚算出的签名必然不等，原实现会继续
+    // 走到防抖调度；提前返回等于把「从未合成过的分片」永久排除在自动推理之外。
+    const lastSynth = getFragmentAudioDataSignature();
     const sig = computeFragmentAudioSignature();
     // 与已合成版本一致 → 没有需要追赶的改动
-    if (sig === getFragmentAudioDataSignature()) return;
+    if (sig === lastSynth) return;
     // 同一份内容已在防抖等待中 → 重置计时即可（内容又动了一次）
     if (sig === _pendingSignature && _debounceTimer) return;
 

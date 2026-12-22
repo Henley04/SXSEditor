@@ -195,6 +195,10 @@ function genBrush(rng, maxBeat) {
 
 describe('Pitch curve bisect equivalence', function () {
   beforeEach(function () {
+    // 本文件只关心“曲线 vs 线性参考”的等价性，不应该被上一个测试文件遗留的
+    // 当前分片时长裁剪（duration>0 时 getClippedNotes 会截掉长音符，
+    // getPitchAtTime 与 linearRef 的输入就不再一致）。0 = 不裁剪。
+    state.setCurrentFragment({ id: 'bisect', duration: 0 });
     setNotes([]);
     setPitchCurve({ enabled: true, anchorPoints: [], brushSegments: [] });
     invalidatePitchCurveCache();
