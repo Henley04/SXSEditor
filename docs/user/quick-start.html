@@ -62,16 +62,14 @@
         <span data-lang="zh">快速开始</span>
       </h1>
 
-      <p data-lang="en">This guide walks you through the complete workflow: from installing SXSEditor to synthesizing your first singing voice. Follow each step in order.</p>
-      <p data-lang="zh">本指南将引导你完成完整工作流程：从安装 SXSEditor 到合成第一段歌声。请按顺序逐步操作。</p>
-      <p data-lang="en">On a normal launch, the welcome page offers New, Open, Close and recent projects. Each recent entry shows its name, path and local date/time; loading a project also dismisses the welcome page.</p>
-      <p data-lang="zh">正常启动时会先显示欢迎页，可新建、打开、关闭工程，或查看最近工程。最近工程显示名称、路径与本地日期时间；载入工程后欢迎页会自动关闭。</p>
+      <p data-lang="en">A welcome page appears on normal launch with New, Open, Close, and recent projects. Each recent entry shows its name, path, and local date and time; loading a project dismisses the welcome page.</p>
+      <p data-lang="zh">正常启动时显示欢迎页，提供新建、打开、关闭工程和最近工程。最近工程显示名称、路径与本地日期时间；载入工程后欢迎页关闭。</p>
 
       <div class="callout note">
         <div class="callout-icon">ℹ️</div>
         <div class="callout-body">
-          <p data-lang="en">SXSEditor is a desktop application for singing voice synthesis (SVS). It uses the SoulX-Singer neural model on ONNX Runtime with Auto / Windows ML / DirectML / CPU native backends. WebNN remains only in the deprecated <code>ortweb</code> inference system. Supported singing languages: <strong>English</strong>, <strong>Chinese (Mandarin)</strong>, and <strong>Japanese</strong> (via English phoneme migration or hybrid phoneme mapping on the base model; the JP LoRA model mode is still in development and currently disabled in Settings).</p>
-          <p data-lang="zh">SXSEditor 是一个歌声合成（SVS）桌面应用。基于 SoulX-Singer 神经网络模型，通过 ONNX Runtime 运行，本机后端支持自动 / Windows ML / DirectML / CPU。WebNN 仅保留在已弃用的 <code>ortweb</code> 推理系统中。支持的合成语言：<strong>英语</strong>、<strong>中文（普通话）</strong> 和 <strong>日语</strong>（通过英语音素迁移或混合音素映射在基础模型上合成；日语 LoRA 模型模式仍在开发中，当前已在设置中禁用）。</p>
+          <p data-lang="en">SXSEditor is a desktop singing voice synthesis (SVS) application built on the SoulX-Singer neural model. It runs on ONNX Runtime with Auto / Windows ML / DirectML / CPU native backends. WebNN remains only in the deprecated <code>ortweb</code> inference system. Supported singing languages: <strong>English</strong>, <strong>Chinese (Mandarin)</strong>, and <strong>Japanese</strong> (English phoneme migration or hybrid phoneme mapping on the base model; the JP LoRA model mode is under development and disabled in Settings).</p>
+          <p data-lang="zh">SXSEditor 是基于 SoulX-Singer 神经网络模型的歌声合成（SVS）桌面应用，通过 ONNX Runtime 运行，本机后端支持自动 / Windows ML / DirectML / CPU。WebNN 仅保留在已弃用的 <code>ortweb</code> 推理系统中。支持的合成语言：<strong>英语</strong>、<strong>中文（普通话）</strong>、<strong>日语</strong>（基础模型上的英语音素迁移或混合音素映射；日语 LoRA 模型模式开发中，设置中已禁用）。</p>
         </div>
       </div>
 
@@ -80,8 +78,8 @@
           <img src="../images/webp/overview-main.en.webp" data-en="../images/webp/overview-main.en.webp" data-zh="../images/webp/overview-main.zh.webp" alt="SXSEditor main window running on Linux: track panel with two singers, fragment timeline with three clips, and the toolbar" width="2160" height="960" loading="lazy" decoding="async" />
         </a>
         <figcaption>
-          <span data-lang="en"><strong>The main window.</strong> <span class="fig-num">1</span> <strong>Tracks</strong> — one row per singer; <code>+</code> creates a fragment on that track. Each track also has compact mute / solo switches, and double-clicking the singer name replaces the singer while keeping the track name. <span class="fig-num">2</span> <strong>Fragment timeline</strong> — double-click a clip to open the editor, drag it to move, drag its edges to resize. <span class="fig-num">3</span> <strong>Toolbar</strong> — transport, load / export, audio-to-MIDI and the singer market.</span>
-          <span data-lang="zh"><strong>主窗口。</strong> <span class="fig-num">1</span> <strong>轨道</strong>——每位歌手一行；<code>+</code> 在该轨道上新建分片。每条轨道还提供紧凑的静音 / 独奏开关；双击歌手名称可在保留轨道名称的前提下替换歌手。<span class="fig-num">2</span> <strong>分片时间轴</strong>——双击片段进入编辑器，拖动可移动，拖边缘可缩放。<span class="fig-num">3</span> <strong>工具栏</strong>——播放控制、加载 / 导出、音频转 MIDI 与歌手市场。</span>
+          <span data-lang="en"><strong>The main window.</strong> <span class="fig-num">1</span> <strong>Tracks</strong> — one row per singer; <code>+</code> creates a fragment on that track. Each row includes compact mute / solo switches, and double-clicking the singer name replaces the singer while keeping the track name. <span class="fig-num">2</span> <strong>Fragment timeline</strong> — double-click a clip to open the editor, drag it to move, drag its edges to resize. <span class="fig-num">3</span> <strong>Toolbar</strong> — transport, load / export, audio-to-MIDI, and the singer market.</span>
+          <span data-lang="zh"><strong>主窗口。</strong> <span class="fig-num">1</span> <strong>轨道</strong>——每位歌手一行，<code>+</code> 在该轨道新建分片；每行提供静音 / 独奏开关；双击歌手名称替换歌手并保留轨道名称。<span class="fig-num">2</span> <strong>分片时间轴</strong>——双击片段进入编辑器，拖动移动，拖边缘缩放。<span class="fig-num">3</span> <strong>工具栏</strong>——播放控制、加载 / 导出、音频转 MIDI、歌手市场。</span>
         </figcaption>
       </figure>
 
@@ -105,8 +103,8 @@
           </tr>
           <tr>
             <td><span data-lang="en">VC++ runtime</span><span data-lang="zh">VC++ 运行库</span></td>
-            <td><span data-lang="en">Microsoft Visual C++ Redistributable 2015-2022 (x64) — installed automatically by the installer; on stripped-down systems install it manually from <a href="https://aka.ms/vc14/vc_redist.x64.exe">aka.ms/vc14/vc_redist.x64.exe</a></span><span data-lang="zh">Microsoft Visual C++ Redistributable 2015-2022 (x64)——安装包会自动安装；精简系统需手动安装：<a href="https://aka.ms/vc14/vc_redist.x64.exe">aka.ms/vc14/vc_redist.x64.exe</a></span></td>
-            <td><span data-lang="en">Same (latest version recommended)</span><span data-lang="zh">同上（建议最新版本）</span></td>
+            <td><span data-lang="en">Microsoft Visual C++ Redistributable 2015-2022 (x64), installed automatically by the installer; on stripped-down systems install it manually from <a href="https://aka.ms/vc14/vc_redist.x64.exe">aka.ms/vc14/vc_redist.x64.exe</a></span><span data-lang="zh">Microsoft Visual C++ Redistributable 2015-2022 (x64)；安装包自动安装，精简系统从 <a href="https://aka.ms/vc14/vc_redist.x64.exe">aka.ms/vc14/vc_redist.x64.exe</a> 手动安装</span></td>
+            <td><span data-lang="en">Same; latest version recommended</span><span data-lang="zh">同上，建议最新版</span></td>
           </tr>
           <tr>
             <td><span data-lang="en">CPU</span><span data-lang="zh">CPU</span></td>
@@ -120,7 +118,7 @@
           </tr>
           <tr>
             <td><span data-lang="en">GPU</span><span data-lang="zh">GPU</span></td>
-            <td><span data-lang="en">None (CPU fallback)</span><span data-lang="zh">无（CPU 回退）</span></td>
+            <td><span data-lang="en">None; CPU fallback</span><span data-lang="zh">无；CPU 回退</span></td>
             <td><span data-lang="en">Discrete GPU with 4GB+ VRAM</span><span data-lang="zh">独立显卡，4GB 以上显存</span></td>
           </tr>
           <tr>
@@ -130,28 +128,28 @@
           </tr>
         </tbody>
       </table>
-      <p data-lang="en">A discrete GPU is strongly recommended for reasonable synthesis speed. CPU inference works but is significantly slower.</p>
-      <p data-lang="zh">强烈推荐使用独立显卡以获得合理的合成速度。CPU 推理可用但速度明显较慢。</p>
+      <p data-lang="en">A discrete GPU provides practical synthesis speed; CPU inference works with noticeably longer render times.</p>
+      <p data-lang="zh">独立显卡提供可用的合成速度；CPU 推理可用，速度明显较慢。</p>
 
       <h2>
         <span data-lang="en">Step 1: Download &amp; Install</span>
         <span data-lang="zh">第 1 步：下载与安装</span>
       </h2>
-      <p data-lang="en">Download the Windows installer (models are auto-downloaded on first launch):</p>
-      <p data-lang="zh">下载 Windows 安装包（模型在首次启动时自动下载）：</p>
+      <p data-lang="en">The Windows installer is available from two sources; models download automatically on first launch:</p>
+      <p data-lang="zh">Windows 安装包提供两个下载源；模型在首次启动时自动下载：</p>
       <ul>
         <li><span data-lang="en"><strong>GitHub Release</strong> (global): <a href="https://github.com/Henley04/SXSEditor/releases/latest/download/sxsinstaller_x64_no_models.exe">latest installer</a></span><span data-lang="zh"><strong>GitHub Release</strong>（全球）：<a href="https://github.com/Henley04/SXSEditor/releases/latest/download/sxsinstaller_x64_no_models.exe">最新安装包</a></span></li>
         <li><span data-lang="en"><strong>GitCode Mirror</strong> (China, faster): <a href="https://gitcode.com/qq_50331623/SXSEditor/releases/latest/download/sxsinstaller_x64_no_models.exe">latest installer</a></span><span data-lang="zh"><strong>GitCode 镜像</strong>（中国大陆加速）：<a href="https://gitcode.com/qq_50331623/SXSEditor/releases/latest/download/sxsinstaller_x64_no_models.exe">最新安装包</a></span></li>
       </ul>
       <ol>
-        <li><span data-lang="en">Run the installer. Administrator privileges are required for installation.</span><span data-lang="zh">运行安装程序。安装需要管理员权限。</span></li>
+        <li><span data-lang="en">Run the installer. Administrator privileges are required.</span><span data-lang="zh">运行安装包。安装需要管理员权限。</span></li>
         <li><span data-lang="en">Launch SXSEditor from the Start Menu or desktop shortcut.</span><span data-lang="zh">从开始菜单或桌面快捷方式启动 SXSEditor。</span></li>
       </ol>
       <div class="callout tip">
         <div class="callout-icon">💡</div>
         <div class="callout-body">
-          <p data-lang="en">macOS and Linux builds must be compiled from source; they support CPU inference only and are not distributed as official binaries. See the Developer Guide for instructions.</p>
-          <p data-lang="zh">macOS 与 Linux 版本需从源码构建，仅支持 CPU 推理，官方不提供预编译二进制。详见开发者指南。</p>
+          <p data-lang="en">macOS and Linux builds require compilation from source, support CPU inference only, and have no official prebuilt binaries. See the Developer Guide for build instructions.</p>
+          <p data-lang="zh">macOS 与 Linux 需从源码构建，仅支持 CPU 推理，官方不提供预编译二进制；构建步骤见开发者指南。</p>
         </div>
       </div>
 
@@ -159,8 +157,8 @@
         <span data-lang="en">Step 2: Download Models (First Launch)</span>
         <span data-lang="zh">第 2 步：下载模型（首次启动）</span>
       </h2>
-      <p data-lang="en">On first launch, SXSEditor detects that inference model files are missing and opens the <strong>Model Download</strong> window automatically. You must select a <strong>model precision</strong> before downloading.</p>
-      <p data-lang="zh">首次启动时，SXSEditor 检测到推理模型文件缺失，会自动打开<strong>模型下载</strong>窗口。下载前必须选择<strong>模型精度</strong>。</p>
+      <p data-lang="en">On first launch, SXSEditor detects missing inference model files and opens the <strong>Model Download</strong> window. Select a <strong>model precision</strong> before downloading.</p>
+      <p data-lang="zh">首次启动时检测到推理模型文件缺失，自动打开<strong>模型下载</strong>窗口。下载前选择<strong>模型精度</strong>。</p>
       <table class="doc-table">
         <thead>
           <tr>
@@ -193,42 +191,41 @@
         </tbody>
       </table>
       <ol>
-        <li><span data-lang="en">Select your desired precision. If unsure, choose <strong>FP32</strong> for the best quality.</span><span data-lang="zh">选择所需精度。如不确定，请选 <strong>FP32</strong> 以获得最佳音质。</span></li>
-        <li><span data-lang="en">(Optional) Click <strong>Change</strong> to choose a different download directory. The default location does not require admin privileges.</span><span data-lang="zh">（可选）点击 <strong>Change</strong> 选择其他下载目录。默认位置无需管理员权限。</span></li>
+        <li><span data-lang="en">Select a precision. <strong>FP32</strong> delivers the highest audio quality.</span><span data-lang="zh">选择精度。<strong>FP32</strong> 提供最高音质。</span></li>
+        <li><span data-lang="en">(Optional) Click <strong>Change</strong> to choose another download directory. The default directory requires no administrator privileges.</span><span data-lang="zh">（可选）点击 <strong>Change</strong> 更换下载目录；默认目录无需管理员权限。</span></li>
         <li><span data-lang="en">Click <strong>Start Download</strong>.</span><span data-lang="zh">点击 <strong>Start Download</strong>。</span></li>
-        <li><span data-lang="en">Wait for all model files to download (19 required files at FP32/FP16/INT8 precision; 12 at INT8-NPU). The window shows per-file and overall progress.</span><span data-lang="zh">等待所有模型文件下载完成（FP32/FP16/INT8 精度下共 19 个必需文件；INT8-NPU 为 12 个）。窗口会显示每个文件和总进度。</span></li>
-        <li><span data-lang="en">When all files show "Complete", click <strong>Close</strong>. The main window appears.</span><span data-lang="zh">当所有文件显示 "Complete" 时，点击 <strong>Close</strong>。主窗口随即出现。</span></li>
+        <li><span data-lang="en">Wait for all files to download: 19 required files at FP32/FP16/INT8 precision, 12 at INT8-NPU. The window shows per-file and overall progress.</span><span data-lang="zh">等待下载完成。FP32 / FP16 / INT8 共 19 个必需文件，INT8-NPU 为 12 个；窗口显示逐文件进度与总进度。</span></li>
+        <li><span data-lang="en">When all files show "Complete", click <strong>Close</strong>. The main window appears.</span><span data-lang="zh">所有文件显示 Complete 后点击 <strong>Close</strong>，主窗口出现。</span></li>
       </ol>
       <div class="callout tip">
         <div class="callout-icon">💡</div>
         <div class="callout-body">
-          <p data-lang="en">The download uses chunked parallel transfer (up to 16 concurrent connections). If a download fails, click <strong>Start Download</strong> again — completed files are skipped automatically.</p>
-          <p data-lang="zh">下载采用分片并行传输（最多 16 个并发连接）。下载中断后重新点击 <strong>Start Download</strong> 即可继续，已完成的文件会自动跳过。</p>
+          <p data-lang="en">The download uses chunked parallel transfer (up to 16 concurrent connections). After an interruption, click <strong>Start Download</strong> again; completed files are skipped automatically.</p>
+          <p data-lang="zh">下载采用分片并行传输，最多 16 个并发连接。中断后重新点击 <strong>Start Download</strong>，已完成文件自动跳过。</p>
         </div>
       </div>
 
-      <p data-lang="en">Different precisions can coexist — you can switch later in Settings without re-downloading. Each precision has its own subdirectory.</p>
-      <p data-lang="zh">不同精度可共存——之后可在设置中切换而无需重新下载。每种精度有独立的子目录。</p>
+      <p data-lang="en">Each precision has its own subdirectory, so precisions coexist. Switch in Settings at any time without re-downloading.</p>
+      <p data-lang="zh">各精度存放在独立子目录，可共存；设置中切换精度无需重新下载。</p>
 
       <h2>
         <span data-lang="en">Step 3: Create Your First Singer</span>
         <span data-lang="zh">第 3 步：创建第一个歌手</span>
       </h2>
-      <p data-lang="en">A <strong>singer</strong> is a voice profile built from a reference audio clip. The SVS model uses the singer's voice characteristics to synthesize new singing.</p>
-      <p data-lang="zh"><strong>歌手</strong> 是基于参考音频片段构建的声音配置文件。SVS 模型会利用歌手的语音特征来合成新的歌声。</p>
+      <p data-lang="en">A <strong>singer</strong> is a voice profile built from a reference audio clip and its preprocessed data. The SVS model uses those voice characteristics to synthesize new singing.</p>
+      <p data-lang="zh"><strong>歌手</strong>是基于参考音频构建的声音配置文件，包含参考音频与预处理数据；SVS 模型据此提取声音特征合成新歌声。</p>
       <ol>
-        <li><span data-lang="en">In the main window, click the <strong>+</strong> button in the singer panel (left side).</span><span data-lang="zh">在主窗口中，点击歌手面板（左侧）的 <strong>+</strong> 按钮。</span></li>
-        <li><span data-lang="en">In the dialog, click <strong>Open Singer Creator</strong>.</span><span data-lang="zh">在弹出的对话框中，点击 <strong>Open Singer Creator</strong>。</span></li>
-        <li><span data-lang="en">Enter a <strong>Singer Name</strong> (e.g., "MyVoice") and choose an avatar color.</span><span data-lang="zh">输入 <strong>Singer Name</strong>（如 "MyVoice"），并选择头像颜色。</span></li>
-        <li><span data-lang="en">Upload a <strong>pure vocal</strong> WAV file (max 30 seconds). If your file exceeds 30 seconds, a trim dialog opens — drag the selection to choose a 30-second clip, then click <strong>Confirm Trim</strong>.</span><span data-lang="zh">上传 <strong>纯人声</strong> WAV 文件（最长 30 秒）。如果文件超过 30 秒，会自动弹出裁剪对话框——拖动选区选择 30 秒片段，然后点击 <strong>Confirm Trim</strong>。</span></li>
-        <li><span data-lang="en">Click <strong>Start Audio Preprocessing</strong>, extract F0 and MIDI, then <strong>type the lyrics for each note</strong>. Click <strong>Save</strong>. MIDI extraction uses <strong>FCPE</strong> by default — the new recommended tool for fast, accurate F0-to-note conversion. See <a href="settings.html">Settings</a> to switch tools or adjust FCPE parameters.</span><span data-lang="zh">点击 <strong>Start Audio Preprocessing</strong>，提取 F0 和 MIDI，然后<strong>为每个音符填写歌词</strong>。点击 <strong>Save</strong>。MIDI 提取默认使用 <strong>FCPE</strong>——新的推荐工具，可快速、准确地将 F0 转换为音符。可在<a href="settings.html">设置</a>中切换工具或调整 FCPE 参数。</span></li>
-        <li><span data-lang="en">Click <strong>Create &amp; Save</strong> (✓). Choose a save location. The singer is saved as a <code>.sxssinger</code> file.</span><span data-lang="zh">点击 <strong>Create &amp; Save</strong>（✓）。选择保存位置。歌手以 <code>.sxssinger</code> 文件保存。</span></li>
+        <li><span data-lang="en">In the main window, click <strong>+</strong> in the singer panel (left side) and select <strong>Open Singer Creator</strong>.</span><span data-lang="zh">主窗口左侧歌手面板点击 <strong>+</strong>，在对话框中点击 <strong>Open Singer Creator</strong>。</span></li>
+        <li><span data-lang="en">Enter a <strong>Singer Name</strong> (e.g., "MyVoice") and choose an avatar color.</span><span data-lang="zh">输入 <strong>Singer Name</strong>（如 MyVoice），选择头像颜色。</span></li>
+        <li><span data-lang="en">Upload a <strong>pure vocal</strong> WAV file (30 seconds maximum). Files longer than 30 seconds open a trim dialog: drag the selection to choose a 30-second clip, then click <strong>Confirm Trim</strong>.</span><span data-lang="zh">上传<strong>纯人声</strong> WAV 文件，最长 30 秒。超过 30 秒时弹出裁剪对话框：拖动选区选取 30 秒片段，点击 <strong>Confirm Trim</strong>。</span></li>
+        <li><span data-lang="en">Click <strong>Start Audio Preprocessing</strong>, extract F0 and MIDI, <strong>type the lyrics for each note</strong>, then click <strong>Save</strong>. MIDI extraction uses <strong>FCPE</strong> by default for fast, accurate F0-to-note conversion. See <a href="settings.html">Settings</a> to switch tools or adjust FCPE parameters.</span><span data-lang="zh">点击 <strong>Start Audio Preprocessing</strong> 提取 F0 与 MIDI，<strong>为每个音符填写歌词</strong>，点击 <strong>Save</strong>。MIDI 提取默认使用 <strong>FCPE</strong> 完成 F0 到音符的转换；可在<a href="settings.html">设置</a>中切换工具或调整 FCPE 参数。</span></li>
+        <li><span data-lang="en">Click <strong>Create &amp; Save</strong> (✓) and choose a save location. The singer is saved as a <code>.sxssinger</code> file.</span><span data-lang="zh">点击 <strong>Create &amp; Save</strong>（✓），选择保存位置；歌手保存为 <code>.sxssinger</code> 文件。</span></li>
       </ol>
       <div class="callout warn">
         <div class="callout-icon">⚠️</div>
         <div class="callout-body">
-          <p data-lang="en">The reference audio must be <strong>pure vocals only</strong> — no background music, instruments, or reverb. Any non-vocal content will be learned as part of the voice and cause artifacts in synthesized output.</p>
-          <p data-lang="zh">参考音频必须是 <strong>纯人声</strong>——不能有背景音乐、乐器或混响。任何非人声内容都会被当作声音的一部分学习，导致合成输出出现伪影。</p>
+          <p data-lang="en">Reference audio contains <strong>pure vocals only</strong>, with no background music, instruments, or reverb. Non-vocal content is learned as part of the voice and produces artifacts in synthesized output.</p>
+          <p data-lang="zh">参考音频仅含<strong>纯人声</strong>，不含背景音乐、乐器或混响。非人声内容会作为音色的组成部分被学习，在合成结果中产生伪影。</p>
         </div>
       </div>
 
@@ -237,37 +234,36 @@
           <img src="../images/webp/singer-creator.en.webp" data-en="../images/webp/singer-creator.en.webp" data-zh="../images/webp/singer-creator.zh.webp" alt="Singer Creator window with name, avatar colour, loaded reference WAV and its waveform, preprocessing button and save" width="1760" height="1024" loading="lazy" decoding="async" />
         </a>
         <figcaption>
-          <span data-lang="en"><strong>Singer Creator.</strong> <span class="fig-num">1</span> <strong>Name and avatar</strong> — the colour is what shows up in the track list. <span class="fig-num">2</span> <strong>Reference WAV</strong> — pure vocals, up to 30 s; the file name, duration and waveform appear once it loads. <span class="fig-num">3</span> <strong>Start audio preprocessing</strong> — extracts F0 and MIDI; the next window is where you type one lyric per note. <span class="fig-num">4</span> <strong>Save</strong> — writes a <code>.sxssinger</code> file you can reuse in any project.</span>
-          <span data-lang="zh"><strong>歌手创建器。</strong> <span class="fig-num">1</span> <strong>名称与头像</strong>——颜色会显示在轨道列表里。<span class="fig-num">2</span> <strong>参考音频</strong>——纯人声、不超过 30 秒；载入后会显示文件名、时长与波形。<span class="fig-num">3</span> <strong>开始音频预处理</strong>——提取 F0 与 MIDI，随后在下一个窗口逐音符填写歌词。<span class="fig-num">4</span> <strong>保存</strong>——生成可在任意工程复用的 <code>.sxssinger</code> 文件。</span>
+          <span data-lang="en"><strong>Singer Creator.</strong> <span class="fig-num">1</span> <strong>Name and avatar</strong> — the color appears in the track list. <span class="fig-num">2</span> <strong>Reference WAV</strong> — pure vocals, up to 30 s; the file name, duration, and waveform appear after loading. <span class="fig-num">3</span> <strong>Start audio preprocessing</strong> — extracts F0 and MIDI; the next window takes one lyric per note. <span class="fig-num">4</span> <strong>Save</strong> — writes a <code>.sxssinger</code> file reusable in any project.</span>
+          <span data-lang="zh"><strong>歌手创建器。</strong> <span class="fig-num">1</span> <strong>名称与头像</strong>——颜色显示在轨道列表。<span class="fig-num">2</span> <strong>参考音频</strong>——纯人声、不超过 30 秒；载入后显示文件名、时长与波形。<span class="fig-num">3</span> <strong>开始音频预处理</strong>——提取 F0 与 MIDI，随后在下一窗口逐音符填写歌词。<span class="fig-num">4</span> <strong>保存</strong>——生成可在任意工程复用的 <code>.sxssinger</code> 文件。</span>
         </figcaption>
       </figure>
 
       <p data-lang="en">For the full singer creation workflow, see <a href="singer-creation.html">Singer Creation</a>.</p>
-      <p data-lang="zh">完整的歌手创建流程请见 <a href="singer-creation.html">创建歌手</a>。</p>
+      <p data-lang="zh">完整流程见 <a href="singer-creation.html">创建歌手</a>。</p>
 
       <h2>
         <span data-lang="en">Step 4: Add Your First Fragment</span>
         <span data-lang="zh">第 4 步：添加第一个片段</span>
       </h2>
       <p data-lang="en">A <strong>fragment</strong> is a segment of music assigned to a singer. It contains MIDI notes, lyrics, and optional pitch curves.</p>
-      <p data-lang="zh"><strong>片段</strong> 是分配给某个歌手的一段音乐。它包含 MIDI 音符、歌词和可选的音高曲线。</p>
+      <p data-lang="zh"><strong>片段</strong>是分配给歌手的一段音乐，包含 MIDI 音符、歌词和可选音高曲线。</p>
       <div class="callout tip">
         <div class="callout-icon">💡</div>
         <div class="callout-body">
-          <p data-lang="en"><strong>Accompaniment tracks</strong> — you can also import accompaniment audio (WAV/MP3/FLAC/OGG/M4A/AAC) as separate tracks alongside vocal fragments. Each accompaniment track has per-track volume control and clips can be dragged to reposition. Accompaniment is mixed into the final export.</p>
-          <p data-lang="zh"><strong>伴奏音轨</strong>——你还可以将伴奏音频（WAV/MP3/FLAC/OGG/M4A/AAC）作为独立音轨与人声片段一起导入。每个伴奏音轨有逐轨音量控制，片段可拖动重新定位。伴奏会混入最终导出。</p>
+          <p data-lang="en"><strong>Accompaniment tracks</strong> accept WAV / MP3 / FLAC / OGG / M4A / AAC and sit alongside vocal fragments. Each track has independent volume control and movable clips. Accompaniment is mixed into the final export.</p>
+          <p data-lang="zh"><strong>伴奏音轨</strong>支持 WAV / MP3 / FLAC / OGG / M4A / AAC，与人声片段并列导入；每条伴奏音轨有独立音量控制，片段可拖动定位，最终导出包含伴奏。</p>
         </div>
       </div>
       <ol>
-        <li><span data-lang="en">In the main window, find your singer in the left panel.</span><span data-lang="zh">在主窗口左侧面板找到你的歌手。</span></li>
-        <li><span data-lang="en">Click the <strong>+</strong> button on the singer's row. A new fragment appears on the timeline (right side).</span><span data-lang="zh">点击该歌手行的 <strong>+</strong> 按钮。时间线（右侧）上会出现一个新片段。</span></li>
-        <li><span data-lang="en">Drag the fragment to reposition it. Drag its edges to resize.</span><span data-lang="zh">拖动片段可重新定位。拖动其边缘可调整大小。</span></li>
+        <li><span data-lang="en">In the left panel, find your singer and click <strong>+</strong> on that row. A new fragment appears on the timeline (right side).</span><span data-lang="zh">在左侧面板找到歌手，点击该行的 <strong>+</strong>，右侧时间线出现新片段。</span></li>
+        <li><span data-lang="en">Drag the fragment to reposition it; drag its edges to resize.</span><span data-lang="zh">拖动片段移动位置，拖动边缘调整长度。</span></li>
       </ol>
       <div class="callout note">
         <div class="callout-icon">ℹ️</div>
         <div class="callout-body">
-          <p data-lang="en"><strong>Timeline navigation shortcuts.</strong> The main window keeps a piano roll docked below the timeline, so a selected fragment's notes are always visible without opening a separate editor. Drag the splitter between the timeline and the piano roll to resize either panel (it is also keyboard-adjustable). <strong>Right-drag</strong> the timeline to pan the viewport; dragging near the left or right edge auto-scrolls it. Left-drag still moves a fragment, and its edge handles still resize it.</p>
-          <p data-lang="zh"><strong>时间轴导航快捷键。</strong>主窗口在时间轴下方常驻一个钢琴卷帘，选中的分片音符无需打开独立编辑器即可随时查看。拖动时间轴与钢琴卷帘之间的分隔条可调整两栏高度（也支持键盘调节）。<strong>右键拖动</strong>时间轴可平移视口，拖到左右边缘会自动滚动。左键拖动仍用于移动分片，拖动边缘仍用于调整分片长度。</p>
+          <p data-lang="en"><strong>Timeline navigation.</strong> A piano roll docked below the timeline shows the notes of the selected fragment. Drag the splitter between the two panels to resize them; keyboard adjustment is also available. <strong>Right-drag</strong> the timeline to pan the viewport; dragging near either edge auto-scrolls. Left-drag moves a fragment, and its edge handles resize it.</p>
+          <p data-lang="zh"><strong>时间轴导航。</strong>主窗口在时间轴下方常驻钢琴卷帘，显示选中分片的音符。拖动两栏之间的分隔条调整高度，也支持键盘调节。<strong>右键拖动</strong>时间轴平移视口，拖至左右边缘自动滚动；左键拖动移动分片，拖边缘调整长度。</p>
         </div>
       </div>
 
@@ -275,19 +271,19 @@
         <span data-lang="en">Step 5: Edit the Fragment (Piano Roll)</span>
         <span data-lang="zh">第 5 步：编辑片段（钢琴卷帘）</span>
       </h2>
-      <p data-lang="en"><strong>Double-click</strong> a fragment to open the <strong>Fragment Editor</strong> — a full piano-roll editor.</p>
-      <p data-lang="zh"><strong>双击</strong>片段打开 <strong>Fragment Editor</strong>——一个完整的钢琴卷帘编辑器。</p>
+      <p data-lang="en"><strong>Double-click</strong> a fragment to open the <strong>Fragment Editor</strong>, a full piano-roll editor.</p>
+      <p data-lang="zh"><strong>双击</strong>片段打开 <strong>Fragment Editor</strong>（完整钢琴卷帘编辑器）。</p>
       <ol>
-        <li><span data-lang="en">Click on the piano roll grid to create a note. Drag while clicking to set the note length. Notes snap to the beat grid.</span><span data-lang="zh">在钢琴卷帘网格上点击创建音符。点击时拖动可设置音符长度。音符会吸附到节拍网格。</span></li>
-        <li><span data-lang="en"><strong>Double-click</strong> a note to edit its lyric inline. For Chinese, type Chinese characters (e.g., <code>你好</code>); you may append a tone digit <code>1</code>–<code>5</code> to force a specific tone (e.g., <code>你2 好3</code>). For English, type words (e.g., <code>hello</code>). Pinyin text is <strong>not</strong> accepted as Chinese — only Chinese characters are.</span><span data-lang="zh"><strong>双击</strong>音符可内联编辑歌词。中文请输入汉字（如 <code>你好</code>）；可在汉字后加数字 <code>1</code>–<code>5</code> 强制指定声调（如 <code>你2 好3</code>）。英文请输入单词（如 <code>hello</code>）。<strong>不接受拼音</strong>作为中文输入——仅支持汉字。</span></li>
-        <li><span data-lang="en">Move notes by dragging. Resize by dragging the right edge. Delete with <kbd class="kbd">Delete</kbd>. Duplicate with <kbd class="kbd">Ctrl</kbd>+<kbd class="kbd">D</kbd>.</span><span data-lang="zh">拖动可移动音符。拖动右边缘可调整长度。按 <kbd class="kbd">Delete</kbd> 删除。按 <kbd class="kbd">Ctrl</kbd>+<kbd class="kbd">D</kbd> 复制。</span></li>
-        <li><span data-lang="en">Optionally switch to <strong>Pitch</strong> mode (press <kbd class="kbd">2</kbd>) to draw pitch curves, or <strong>VOL</strong>/<strong>PAN</strong> (press <kbd class="kbd">3</kbd>/<kbd class="kbd">4</kbd>) for envelopes.</span><span data-lang="zh">可选：切换到 <strong>Pitch</strong> 模式（按 <kbd class="kbd">2</kbd>）绘制音高曲线，或 <strong>VOL</strong>/<strong>PAN</strong>（按 <kbd class="kbd">3</kbd>/<kbd class="kbd">4</kbd>）编辑包络。</span></li>
+        <li><span data-lang="en">Click the piano roll grid to create a note; drag while clicking to set its length. Notes snap to the beat grid.</span><span data-lang="zh">点击网格创建音符，点击时拖动设置长度；音符吸附节拍网格。</span></li>
+        <li><span data-lang="en"><strong>Double-click</strong> a note to edit its lyric inline. For Chinese, enter Chinese characters (e.g., <code>你好</code>) and optionally append a tone digit <code>1</code>–<code>5</code> (e.g., <code>你2 好3</code>); Chinese lyrics accept Chinese characters only. For English, enter words (e.g., <code>hello</code>).</span><span data-lang="zh"><strong>双击</strong>音符内联编辑歌词。中文使用汉字（如 <code>你好</code>），可在汉字后追加 <code>1</code>–<code>5</code> 指定声调（如 <code>你2 好3</code>）；中文歌词仅接受汉字。英文输入单词（如 <code>hello</code>）。</span></li>
+        <li><span data-lang="en">Drag notes to move, drag the right edge to resize, press <kbd class="kbd">Delete</kbd> to delete, and <kbd class="kbd">Ctrl</kbd>+<kbd class="kbd">D</kbd> to duplicate.</span><span data-lang="zh">拖动移动音符，拖动右边缘调整长度，按 <kbd class="kbd">Delete</kbd> 删除，按 <kbd class="kbd">Ctrl</kbd>+<kbd class="kbd">D</kbd> 复制。</span></li>
+        <li><span data-lang="en">Press <kbd class="kbd">2</kbd> for <strong>Pitch</strong> mode to draw pitch curves, or <kbd class="kbd">3</kbd> / <kbd class="kbd">4</kbd> for <strong>VOL</strong> / <strong>PAN</strong> envelopes.</span><span data-lang="zh">按 <kbd class="kbd">2</kbd> 切换到 <strong>Pitch</strong> 模式绘制音高曲线；按 <kbd class="kbd">3</kbd> / <kbd class="kbd">4</kbd> 切换到 <strong>VOL</strong> / <strong>PAN</strong> 模式编辑包络。</span></li>
       </ol>
       <div class="callout note">
         <div class="callout-icon">ℹ️</div>
         <div class="callout-body">
-          <p data-lang="en">Edits auto-sync to the main window — there is no Save button. A 500ms debounced auto-save fires after every edit. Press <kbd class="kbd">Ctrl</kbd>+<kbd class="kbd">S</kbd> to force-sync immediately. If an auto-save keeps failing for the same reason, the warning appears only once until the project is saved or replaced.</p>
-          <p data-lang="zh">编辑会自动同步到主窗口，无需保存。按 <kbd class="kbd">Ctrl</kbd>+<kbd class="kbd">S</kbd> 可立即同步。若自动保存因同一原因反复失败，该提示只出现一次，直到工程保存成功或被替换。</p>
+          <p data-lang="en">Edits sync to the main window with a 500 ms debounce, and the editor has no Save button; <kbd class="kbd">Ctrl</kbd>+<kbd class="kbd">S</kbd> forces an immediate sync. A repeated auto-save failure from the same cause shows one warning until the project is saved or replaced.</p>
+          <p data-lang="zh">编辑以 500 ms 防抖自动同步到主窗口，编辑器不设保存按钮；按 <kbd class="kbd">Ctrl</kbd>+<kbd class="kbd">S</kbd> 立即同步。同一原因导致的自动保存失败只提示一次，直到工程保存成功或被替换。</p>
         </div>
       </div>
 
@@ -296,28 +292,28 @@
           <img src="../images/webp/fragment-editor.en.webp" data-en="../images/webp/fragment-editor.en.webp" data-zh="../images/webp/fragment-editor.zh.webp" alt="Fragment Editor: piano keys, piano roll with note bars and lyrics, inspector on the right, parameter lane tabs at the bottom" width="2520" height="1350" loading="lazy" decoding="async" />
         </a>
         <figcaption>
-          <span data-lang="en"><strong>Fragment Editor.</strong> <span class="fig-num">1</span> <strong>Inspector</strong> — pitch, timing and lyric of the selected note, its phonemes, and the timbre / post-processing sliders. <span class="fig-num">2</span> <strong>Piano roll</strong> — note bars with inline lyrics; click to add, drag to move, double-click to edit the lyric. Press <kbd class="kbd">2</kbd> for Pitch mode. <span class="fig-num">3</span> <strong>Parameter lanes</strong> — VOL / PAN / Phoneme / Timbre.</span>
-          <span data-lang="zh"><strong>分片编辑器。</strong> <span class="fig-num">1</span> <strong>检查器</strong>——选中音符的音高、时值与歌词，音素列表，以及音色 / 后处理滑杆。<span class="fig-num">2</span> <strong>钢琴卷帘</strong>——音符条内直接显示歌词；点击添加、拖动移动、双击改歌词。按 <kbd class="kbd">2</kbd> 进入音高模式。<span class="fig-num">3</span> <strong>参数泳道</strong>——音量 / 声像 / 音素 / 音色。</span>
+          <span data-lang="en"><strong>Fragment Editor.</strong> <span class="fig-num">1</span> <strong>Inspector</strong> — pitch, timing, and lyric of the selected note, its phonemes, and timbre / post-processing sliders. <span class="fig-num">2</span> <strong>Piano roll</strong> — note bars with inline lyrics; click to add, drag to move, double-click to edit the lyric. Press <kbd class="kbd">2</kbd> for Pitch mode. <span class="fig-num">3</span> <strong>Parameter lanes</strong> — VOL / PAN / Phoneme / Timbre.</span>
+          <span data-lang="zh"><strong>分片编辑器。</strong> <span class="fig-num">1</span> <strong>检查器</strong>——选中音符的音高、时值与歌词、音素列表、音色 / 后处理滑杆。<span class="fig-num">2</span> <strong>钢琴卷帘</strong>——音符条直接显示歌词；点击添加、拖动移动、双击改歌词；按 <kbd class="kbd">2</kbd> 进入音高模式。<span class="fig-num">3</span> <strong>参数泳道</strong>——音量 / 声像 / 音素 / 音色。</span>
         </figcaption>
       </figure>
 
       <p data-lang="en">For the full editor reference, see <a href="fragment-editor.html">Fragment Editor</a>.</p>
-      <p data-lang="zh">完整编辑器参考请见 <a href="fragment-editor.html">片段编辑器</a>。</p>
+      <p data-lang="zh">完整参考见 <a href="fragment-editor.html">片段编辑器</a>。</p>
 
       <h2>
         <span data-lang="en">Step 6: Synthesize &amp; Listen</span>
         <span data-lang="zh">第 6 步：合成与试听</span>
       </h2>
       <ol>
-        <li><span data-lang="en">Back in the main window, press <strong>▶ Play</strong> in the toolbar.</span><span data-lang="zh">回到主窗口，点击工具栏的 <strong>▶ Play</strong>。</span></li>
-        <li><span data-lang="en">The first synthesis takes longer as the SVS pipeline initializes (loads all 9 ONNX models into GPU memory). Subsequent plays are faster.</span><span data-lang="zh">首次合成较慢，因为 SVS 管线需要初始化（将 9 个 ONNX 模型加载到 GPU 显存）。之后再次播放会更快。</span></li>
-        <li><span data-lang="en">Use <strong>⏸ Pause</strong> and <strong>⏹ Stop</strong> to control playback. Stop returns the playhead to zero and keeps the completed render, so playing again replays instantly from the beginning; use <strong>⟳ Retake</strong> when you want a different take from the same edits.</span><span data-lang="zh">使用 <strong>⏸ Pause</strong> 和 <strong>⏹ Stop</strong> 控制播放。停止会将播放头归零并保留已完成的渲染，再次播放会从开头即时重播；想在同样的编辑下换一版演唱，用 <strong>⟳ 重新合成</strong>。</span></li>
+        <li><span data-lang="en">In the main window, click <strong>▶ Play</strong> in the toolbar.</span><span data-lang="zh">回到主窗口，点击工具栏的 <strong>▶ Play</strong>。</span></li>
+        <li><span data-lang="en">The first synthesis includes SVS pipeline initialization, which loads all 9 ONNX models into GPU memory. The pipeline stays loaded, so subsequent plays start faster.</span><span data-lang="zh">首次合成包含 SVS 管线初始化，将 9 个 ONNX 模型加载至 GPU 显存，耗时较长；管线保持加载，后续播放更快。</span></li>
+        <li><span data-lang="en"><strong>⏸ Pause</strong> and <strong>⏹ Stop</strong> control playback. Stop returns the playhead to zero and keeps the completed render for instant replay from the beginning; <strong>⟳ Retake</strong> generates another take from the same edits.</span><span data-lang="zh"><strong>⏸ Pause</strong> 暂停播放。<strong>⏹ Stop</strong> 将播放头归零并保留已完成渲染，再次播放从开头即时重播；<strong>⟳ 重新合成</strong>按相同编辑重新生成一版演唱。</span></li>
       </ol>
       <div class="callout tip">
         <div class="callout-icon">💡</div>
         <div class="callout-body">
-          <p data-lang="en">You can also press <strong>▶ Play</strong> inside the Fragment Editor to preview just that fragment. This uses the "Preview Inference Parameters" from Settings (fewer diffusion steps = faster but lower quality).</p>
-          <p data-lang="zh">在 Fragment Editor 中按 <strong>▶ Play</strong> 可只预览当前片段，此时使用设置中的"预览推理参数"：扩散步数更少，合成更快，音质略低。</p>
+          <p data-lang="en"><strong>▶ Play</strong> inside the Fragment Editor previews that fragment alone with the "Preview Inference Parameters" from Settings: fewer diffusion steps, faster synthesis, slightly lower quality.</p>
+          <p data-lang="zh">Fragment Editor 中的 <strong>▶ Play</strong> 只预览当前片段，使用设置中的"预览推理参数"：扩散步数更少，合成更快，音质略低。</p>
         </div>
       </div>
 
@@ -327,21 +323,21 @@
       </h2>
       <ol>
         <li><span data-lang="en">Click <strong>📤 Export</strong> in the main window toolbar.</span><span data-lang="zh">在主窗口工具栏点击 <strong>📤 Export</strong>。</span></li>
-        <li><span data-lang="en">The entire project is synthesized at export quality (uses "Export Inference Parameters" — more diffusion steps for higher quality).</span><span data-lang="zh">整个项目以导出质量合成（使用"导出推理参数"——更多扩散步数以获得更高音质）。</span></li>
+        <li><span data-lang="en">The entire project is synthesized at export quality using the "Export Inference Parameters" with more diffusion steps and higher audio quality.</span><span data-lang="zh">整个项目按导出质量合成，使用"导出推理参数"（扩散步数更多，音质更高）。</span></li>
         <li><span data-lang="en">Choose a save location for the WAV file.</span><span data-lang="zh">选择 WAV 文件的保存位置。</span></li>
-        <li><span data-lang="en">The exported file is <strong>48 kHz, 32-bit float WAV</strong> by default. Export sample rate is selectable (24 / 44.1 / 48 / 96 kHz) and so is bit depth (16 / 24 / 32-bit).</span><span data-lang="zh">导出文件默认为 <strong>48 kHz、32-bit float WAV</strong>。采样率可选 24 / 44.1 / 48 / 96 kHz，位深可选 16 / 24 / 32 位。</span></li>
-        <li><span data-lang="en">The export dialog also offers an <strong>export scope</strong> — <em>Mixed</em>, <em>Voice only</em> or <em>Accompaniment only</em> — and mute / solo states are respected. <em>File → Export Project as MIDI…</em> writes a Standard MIDI File with one track per singer, without synthesis.</span><span data-lang="zh">导出对话框还可选择<strong>导出范围</strong>——<em>混合</em>、<em>仅人声</em>或<em>仅伴奏</em>，静音与独奏状态同样生效。<em>文件 → 导出项目为 MIDI…</em> 按每位歌手一条轨道生成标准 MIDI 文件，不执行合成。</span></li>
+        <li><span data-lang="en">The default output is <strong>48 kHz, 32-bit float WAV</strong>. Export sample rate is selectable (24 / 44.1 / 48 / 96 kHz), and bit depth is selectable (16 / 24 / 32-bit).</span><span data-lang="zh">默认输出 <strong>48 kHz、32-bit float WAV</strong>。采样率可选 24 / 44.1 / 48 / 96 kHz，位深可选 16 / 24 / 32 位。</span></li>
+        <li><span data-lang="en">Export scope offers <em>Mixed</em>, <em>Voice only</em>, and <em>Accompaniment only</em>; mute and solo states apply. <em>File → Export Project as MIDI…</em> writes a Standard MIDI File with one track per singer without synthesis.</span><span data-lang="zh">导出范围可选<em>混合</em>、<em>仅人声</em>或<em>仅伴奏</em>；静音与独奏状态生效。<em>文件 → 导出项目为 MIDI…</em> 按每位歌手一条轨道生成标准 MIDI 文件，不执行合成。</span></li>
       </ol>
       <p data-lang="en">For details on synthesis parameters and export options, see <a href="synthesis-export.html">Synthesis &amp; Export</a>.</p>
-      <p data-lang="zh">合成参数和导出选项详情请见 <a href="synthesis-export.html">合成与导出</a>。</p>
+      <p data-lang="zh">合成参数与导出选项见 <a href="synthesis-export.html">合成与导出</a>。</p>
 
       <h2>
         <span data-lang="en">Step 8: Save Your Project</span>
         <span data-lang="zh">第 8 步：保存项目</span>
       </h2>
       <ul>
-        <li><span data-lang="en">Press <kbd class="kbd">Ctrl</kbd>+<kbd class="kbd">S</kbd> or use the <strong>File → Save</strong> menu. The project is saved as a <code>.sxsproj</code> file.</span><span data-lang="zh">按 <kbd class="kbd">Ctrl</kbd>+<kbd class="kbd">S</kbd> 或使用 <strong>File → Save</strong> 菜单。项目以 <code>.sxsproj</code> 文件保存。</span></li>
-        <li><span data-lang="en">Use <strong>File → Save As</strong> (<kbd class="kbd">Ctrl</kbd>+<kbd class="kbd">Shift</kbd>+<kbd class="kbd">S</kbd>) to save to a new location. Singer-file and accompaniment-audio embedding are independent options; enable either to make those assets self-contained.</span><span data-lang="zh">使用 <strong>File → Save As</strong>（<kbd class="kbd">Ctrl</kbd>+<kbd class="kbd">Shift</kbd>+<kbd class="kbd">S</kbd>）保存到新位置。歌手文件与伴奏音频的嵌入是独立选项，可按需勾选以使相应素材自包含。</span></li>
+        <li><span data-lang="en"><kbd class="kbd">Ctrl</kbd>+<kbd class="kbd">S</kbd> or <strong>File → Save</strong> saves the project as a <code>.sxsproj</code> file.</span><span data-lang="zh">按 <kbd class="kbd">Ctrl</kbd>+<kbd class="kbd">S</kbd> 或使用 <strong>File → Save</strong> 菜单，项目保存为 <code>.sxsproj</code> 文件。</span></li>
+        <li><span data-lang="en"><strong>File → Save As</strong> (<kbd class="kbd">Ctrl</kbd>+<kbd class="kbd">Shift</kbd>+<kbd class="kbd">S</kbd>) saves to a new location. Singer-file embedding and accompaniment-audio embedding are independent options; each embeds the corresponding assets in the project file.</span><span data-lang="zh">使用 <strong>File → Save As</strong>（<kbd class="kbd">Ctrl</kbd>+<kbd class="kbd">Shift</kbd>+<kbd class="kbd">S</kbd>）保存到新位置。歌手文件嵌入与伴奏音频嵌入为独立选项，勾选后相应素材随工程保存。</span></li>
       </ul>
 
       <h2>

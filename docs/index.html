@@ -55,7 +55,7 @@ ul{list-style:none}
 /* ============ 顶部滚动公告 ============ */
 .ticker{background:var(--blue);color:#fff;font-size:13px;overflow:hidden;border-bottom:2px solid var(--navy)}
 html[data-theme="dark"] .ticker{border-bottom-color:#04070F}
-.ticker-track{display:flex;width:max-content;animation:tick 30s linear infinite}
+.ticker-track{display:flex;width:max-content;animation:tick 60s linear infinite}
 .ticker:hover .ticker-track{animation-play-state:paused}
 .ticker-track span{display:inline-flex;align-items:center;gap:8px;padding:7px 0;margin-right:56px;white-space:nowrap;font-weight:500;letter-spacing:.02em}
 .ticker-track b{color:var(--yellow);font-family:var(--num);font-weight:700}
@@ -584,11 +584,18 @@ html[data-theme="dark"] .made-cta{background:var(--navy2);border-color:var(--lin
 <!-- 顶部公告滚动条 -->
 <div class="ticker" aria-label="公告栏">
   <div class="ticker-track" id="tickerTrack">
-    <span data-i18n-html="ticker.1">✦ SXSEditor <b>v3.0.2</b> 已发布</span>
-    <span data-i18n-html="ticker.2">✦ 日语实验性支持上线 · 汉字假名自动分组</span>
-    <span data-i18n-html="ticker.3">✦ DirectML GPU 推理速度最高提升 <b>6 倍</b></span>
-    <span data-i18n-html="ticker.4">✦ 三精度模型共存：<b>FP32 / FP16 / INT8</b> 自由切换</span>
-    <span data-i18n-html="ticker.5">✦ 新增 SiFiGAN 声码器 · mel SNR 提升至 <b>83.54 dB</b></span>
+    <span data-i18n="ticker.1">WindowsML支持</span>
+    <span data-i18n="ticker.2">家用显卡实时推理</span>
+    <span data-i18n="ticker.3">实验性日语支持</span>
+    <span data-i18n="ticker.4">MCP服务可用</span>
+    <span data-i18n="ticker.5">中英日三语合成</span>
+    <span data-i18n="ticker.6">多精度模型共存</span>
+    <span data-i18n="ticker.7">自动音素化</span>
+    <span data-i18n="ticker.8">双引擎音高提取</span>
+    <span data-i18n="ticker.9">分片缓存加速</span>
+    <span data-i18n="ticker.10">插件式后端</span>
+    <span data-i18n="ticker.11">歌手市场即插即用</span>
+    <span data-i18n="ticker.12">MIT开源</span>
   </div>
 </div>
 
@@ -1282,11 +1289,18 @@ var I18N={
   "zh":{
     "meta.title":"SXSEditor — AI 歌声合成工作台",
     "meta.desc":"SXSEditor：开源 AI 歌声合成（SVS）桌面应用。基于 SoulX-Singer 神经模型与 ONNX Runtime，支持 DirectML GPU、WebNN NPU 与 CPU 推理。从 MIDI 与歌词到完整歌声，一站完成。",
-    "ticker.1":"✦ SXSEditor <b>v3.0.2</b> 已发布",
-    "ticker.2":"✦ 日语实验性支持上线 · 汉字假名自动分组",
-    "ticker.3":"✦ DirectML GPU 推理速度最高提升 <b>6 倍</b>",
-    "ticker.4":"✦ 三精度模型共存：<b>FP32 / FP16 / INT8</b> 自由切换",
-    "ticker.5":"✦ 新增 SiFiGAN 声码器 · mel SNR 提升至 <b>83.54 dB</b>",
+    "ticker.1":"WindowsML支持",
+    "ticker.2":"家用显卡实时推理",
+    "ticker.3":"实验性日语支持",
+    "ticker.4":"MCP服务可用",
+    "ticker.5":"中英日三语合成",
+    "ticker.6":"多精度模型共存",
+    "ticker.7":"自动音素化",
+    "ticker.8":"双引擎音高提取",
+    "ticker.9":"分片缓存加速",
+    "ticker.10":"插件式后端",
+    "ticker.11":"歌手市场即插即用",
+    "ticker.12":"MIT开源",
     "nav.home":"首页","nav.features":"核心功能","nav.singers":"歌手","nav.made":"作品","nav.news":"版本情报","nav.download":"下载","nav.docs":"文档中心","nav.downloadBtn":"立即下载",
     "hero.title":"免费歌声合成，<br>打造属于你的<em>歌手</em>。",
     "hero.desc":"<b>SXSEditor</b> 是一款开源的 AI 歌声合成（SVS）桌面应用——基于 SoulX-Singer 神经模型 × ONNX Runtime 推理 × DirectML GPU 加速，从 MIDI 音符与歌词到完整歌声，一个软件走完全部流程。",
@@ -1371,11 +1385,18 @@ var I18N={
   "en":{
     "meta.title":"SXSEditor — AI Singing Synthesis Workbench",
     "meta.desc":"SXSEditor: open-source AI Singing Voice Synthesis (SVS) desktop app. Powered by the SoulX-Singer neural model and ONNX Runtime, supporting DirectML GPU, WebNN NPU and CPU inference. From MIDI and lyrics to full vocals — all in one place.",
-    "ticker.1":"✦ SXSEditor <b>v3.0.2</b> is released",
-    "ticker.2":"✦ Experimental Japanese support · auto kanji-kana grouping",
-    "ticker.3":"✦ DirectML GPU inference up to <b>6x faster</b>",
-    "ticker.4":"✦ Three precision tiers in one app: <b>FP32 / FP16 / INT8</b>",
-    "ticker.5":"✦ SiFiGAN vocoder added · mel SNR up to <b>83.54 dB</b>",
+    "ticker.1":"WindowsML support",
+    "ticker.2":"Real-time inference on consumer GPUs",
+    "ticker.3":"Experimental Japanese support",
+    "ticker.4":"MCP server available",
+    "ticker.5":"CN / EN / JP trilingual synthesis",
+    "ticker.6":"FP32 / FP16 / INT8 in one app",
+    "ticker.7":"Automatic lyrics phonemization",
+    "ticker.8":"FCPE / RMVPE pitch extraction",
+    "ticker.9":"Fragment-level synthesis cache",
+    "ticker.10":"Pluggable inference backends",
+    "ticker.11":"Ready-to-use singer library",
+    "ticker.12":"MIT open source",
     "nav.home":"Home","nav.features":"Features","nav.singers":"Singers","nav.made":"Made with","nav.news":"News","nav.download":"Download","nav.docs":"Docs","nav.downloadBtn":"Download Now",
     "hero.title":"Free singing synthesis,<br>make your own <em>singer</em>.",
     "hero.desc":"<b>SXSEditor</b> is an open-source AI Singing Voice Synthesis (SVS) desktop app — built on the SoulX-Singer neural model × ONNX Runtime inference × DirectML GPU acceleration. From MIDI notes and lyrics to a complete vocal performance, the entire pipeline lives in one app.",
@@ -1460,7 +1481,22 @@ var I18N={
   }
 };
 
+var tickerUnitHTML=null;
+function fillTickerCopies(){
+  var tk=document.getElementById('tickerTrack');if(!tk)return;
+  var unitW=tk.getBoundingClientRect().width;
+  if(!unitW)return;
+  /* 至少铺满视口宽度，且总份数为偶数以保证 translateX(-50%) 首尾无缝 */
+  var pairs=Math.max(1,Math.ceil((window.innerWidth+32)/unitW));
+  tk.innerHTML=tk.innerHTML.repeat(pairs*2);
+  tk.style.animationDuration=(pairs*unitW/55).toFixed(1)+'s';
+}
 function applyLang(lang){
+  var tk=document.getElementById('tickerTrack');
+  if(tk){
+    if(!tickerUnitHTML)tickerUnitHTML=tk.innerHTML;
+    tk.innerHTML=tickerUnitHTML;
+  }
   var dict=I18N[lang]||I18N.zh;
   document.querySelectorAll('[data-i18n]').forEach(function(el){
     var k=el.getAttribute('data-i18n');if(dict[k]!==undefined)el.textContent=dict[k];
@@ -1483,8 +1519,8 @@ function applyLang(lang){
   if(other)other.textContent=lang==='en'?'中':'EN';
   /* 更新动态按钮文字 */
   if(typeof window.updatePlayBtnLabel==='function')window.updatePlayBtnLabel();
-  /* ticker 复制一份以保持无缝滚动 */
-  var tk=document.getElementById('tickerTrack');if(tk){tk.innerHTML=tk.innerHTML;}
+  /* ticker 按视口宽度补足副本以保持无缝滚动 */
+  fillTickerCopies();
   /* 重新打开的手风琴需重算高度 */
   var openAcc=document.querySelector('.acc.open .acc-b');if(openAcc)openAcc.style.maxHeight=openAcc.scrollHeight+'px';
 }
@@ -1521,9 +1557,12 @@ document.getElementById('themeBtn').addEventListener('click',function(){
   try{localStorage.setItem('sxs-theme',next);}catch(e){}
 });
 
-/* ---------- 公告滚动：复制一份实现无缝 ---------- */
-var tk=document.getElementById('tickerTrack');
-tk.innerHTML+=tk.innerHTML;
+/* ---------- 公告滚动：窗口尺寸变化时重算副本数 ---------- */
+var tickerResizeTimer;
+window.addEventListener('resize',function(){
+  clearTimeout(tickerResizeTimer);
+  tickerResizeTimer=setTimeout(function(){applyLang(curLang);},200);
+});
 
 /* ---------- 导航 ---------- */
 var nav=document.getElementById('nav'),links=document.getElementById('navLinks'),burger=document.getElementById('burger');

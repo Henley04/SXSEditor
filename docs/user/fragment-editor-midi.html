@@ -1,0 +1,335 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MIDI &amp; Lyrics — SXSEditor Docs</title>
+  <link rel="icon" href="../images/icon.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="../css/style.css" />
+</head>
+<body>
+
+  <header class="site-header">
+    <div class="site-header-inner">
+      <a class="brand" href="../index.html">
+        <img src="../images/icon.png" alt="SXSEditor" class="brand-logo" />
+        <span class="brand-name" data-i18n="brand.name">SXSEditor</span>
+      </a>
+      <nav class="header-nav" data-header-nav>
+        <a class="nav-link" href="../index.html" data-i18n="nav.home">Home</a>
+        <a class="nav-link" href="quick-start.html" data-i18n="nav.user">User Guide</a>
+        <a class="nav-link" href="../dev/build.html" data-i18n="nav.dev">Developer Guide</a>
+        <a class="nav-link" href="https://github.com/Henley04/SXSEditor" target="_blank" rel="noopener">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M12 .5C5.7.5.5 5.7.5 12c0 5.1 3.3 9.4 7.9 10.9.6.1.8-.2.8-.5v-2c-3.2.7-3.9-1.4-3.9-1.4-.5-1.3-1.3-1.7-1.3-1.7-1.1-.7.1-.7.1-.7 1.2.1 1.8 1.2 1.8 1.2 1 1.8 2.8 1.3 3.5 1 .1-.8.4-1.3.7-1.6-2.6-.3-5.3-1.3-5.3-5.8 0-1.3.5-2.3 1.2-3.1-.1-.3-.5-1.5.1-3.1 0 0 1-.3 3.3 1.2a11.5 11.5 0 0 1 6 0C17.3 4.6 18.3 5 18.3 5c.6 1.6.2 2.8.1 3.1.8.8 1.2 1.8 1.2 3.1 0 4.5-2.7 5.5-5.3 5.8.4.4.8 1.1.8 2.2v3.3c0 .3.2.6.8.5 4.6-1.5 7.9-5.8 7.9-10.9C23.5 5.7 18.3.5 12 .5z"/></svg>
+          <span data-i18n="nav.github">GitHub</span>
+        </a>
+      </nav>
+      <div class="header-actions">
+        <div class="lang-switcher" role="group" aria-label="Language">
+          <button class="lang-btn" data-lang-btn="en" type="button">EN</button>
+          <button class="lang-btn" data-lang-btn="zh" type="button">中文</button>
+        </div>
+        <button class="theme-toggle" data-theme-toggle type="button" aria-label="Toggle theme">
+          <svg class="icon-moon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
+          <svg class="icon-sun" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+        </button>
+        <button class="menu-btn" data-menu-btn type="button" aria-label="Open menu">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12h18M3 6h18M3 18h18"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="docs-layout">
+    <aside class="docs-sidebar scrollbar-thin" data-nav-section="user"></aside>
+
+    <main class="prose">
+      <h2>
+        <span data-lang="en">MIDI Editing</span>
+        <span data-lang="zh">MIDI 编辑</span>
+      </h2>
+      <h3>
+        <span data-lang="en">Adding Notes</span>
+        <span data-lang="zh">添加音符</span>
+      </h3>
+      <ul>
+        <li><span data-lang="en"><strong>Click</strong> on empty space in the piano roll to create a note.</span><span data-lang="zh">在钢琴卷帘空白处<strong>点击</strong>创建音符。</span></li>
+        <li><span data-lang="en"><strong>Drag</strong> while clicking to set the initial note length.</span><span data-lang="zh">点击时<strong>拖动</strong>设置初始音符长度。</span></li>
+        <li><span data-lang="en">Notes snap to the beat grid based on the current zoom level.</span><span data-lang="zh">音符会根据当前缩放级别吸附到节拍网格。</span></li>
+      </ul>
+      <h3>
+        <span data-lang="en">Selecting Notes</span>
+        <span data-lang="zh">选择音符</span>
+      </h3>
+      <ul>
+        <li><span data-lang="en"><strong>Click</strong> a note to select it (deselects others).</span><span data-lang="zh"><strong>点击</strong>音符选中它（取消选中其他）。</span></li>
+        <li><span data-lang="en"><strong>Ctrl+click</strong> to toggle a note's selection state.</span><span data-lang="zh"><strong>Ctrl+点击</strong>切换音符的选中状态。</span></li>
+        <li><span data-lang="en"><strong>Shift+click</strong> to add a note to the current selection.</span><span data-lang="zh"><strong>Shift+点击</strong>将音符添加到当前选择。</span></li>
+        <li><span data-lang="en"><strong>Middle-click drag</strong> to box-select notes within a rectangle.</span><span data-lang="zh"><strong>中键拖动</strong>框选矩形范围内的音符。</span></li>
+        <li><span data-lang="en"><strong>Shift+middle-click drag</strong> to append a box selection.</span><span data-lang="zh"><strong>Shift+中键拖动</strong>追加框选。</span></li>
+        <li><span data-lang="en"><strong>Ctrl+A</strong> to select all notes. <strong>Escape</strong> to deselect all.</span><span data-lang="zh"><strong>Ctrl+A</strong> 全选。<strong>Escape</strong> 取消全选。</span></li>
+      </ul>
+      <h3>
+        <span data-lang="en">Moving and Resizing</span>
+        <span data-lang="zh">移动与调整长度</span>
+      </h3>
+      <ul>
+        <li><span data-lang="en"><strong>Drag</strong> a selected note to move it.</span><span data-lang="zh"><strong>拖动</strong>选中音符可移动。</span></li>
+        <li><span data-lang="en">Drag the <strong>right edge</strong> of a note to change its duration.</span><span data-lang="zh">拖动音符的<strong>右边缘</strong>可改变时长。</span></li>
+        <li><span data-lang="en">Arrow keys <kbd class="kbd">↑</kbd>/<kbd class="kbd">↓</kbd>: Move selected notes by one semitone.</span><span data-lang="zh">方向键 <kbd class="kbd">↑</kbd>/<kbd class="kbd">↓</kbd>：将选中音符移动一个半音。</span></li>
+        <li><span data-lang="en">Arrow keys <kbd class="kbd">←</kbd>/<kbd class="kbd">→</kbd>: Move selected notes by one time unit.</span><span data-lang="zh">方向键 <kbd class="kbd">←</kbd>/<kbd class="kbd">→</kbd>：将选中音符移动一个时间单位。</span></li>
+        <li><span data-lang="en"><kbd class="kbd">Shift</kbd>+<kbd class="kbd">↑</kbd>/<kbd class="kbd">↓</kbd>: Move by one octave (12 semitones).</span><span data-lang="zh"><kbd class="kbd">Shift</kbd>+<kbd class="kbd">↑</kbd>/<kbd class="kbd">↓</kbd>：移动一个八度（12 个半音）。</span></li>
+        <li><span data-lang="en"><kbd class="kbd">Shift</kbd>+<kbd class="kbd">←</kbd>/<kbd class="kbd">→</kbd>: Move by one beat.</span><span data-lang="zh"><kbd class="kbd">Shift</kbd>+<kbd class="kbd">←</kbd>/<kbd class="kbd">→</kbd>：移动一个节拍。</span></li>
+      </ul>
+      <h3>
+        <span data-lang="en">Deleting and Duplicating</span>
+        <span data-lang="zh">删除与复制</span>
+      </h3>
+      <ul>
+        <li><span data-lang="en">Select notes and press <kbd class="kbd">Delete</kbd> to delete.</span><span data-lang="zh">选中音符后按 <kbd class="kbd">Delete</kbd> 删除。</span></li>
+        <li><span data-lang="en">Select notes and press <kbd class="kbd">Ctrl</kbd>+<kbd class="kbd">D</kbd> to duplicate. Duplicates are placed after the originals.</span><span data-lang="zh">选中音符后按 <kbd class="kbd">Ctrl</kbd>+<kbd class="kbd">D</kbd> 复制。副本放在原音符之后。</span></li>
+      </ul>
+
+      <h2>
+        <span data-lang="en">Lyrics and Phonemes</span>
+        <span data-lang="zh">歌词与音素</span>
+      </h2>
+      <h3>
+        <span data-lang="en">Editing Lyrics</span>
+        <span data-lang="zh">编辑歌词</span>
+      </h3>
+      <ul>
+        <li><span data-lang="en"><strong>Double-click</strong> a note to edit its lyric inline; <kbd class="kbd">Enter</kbd> confirms and <kbd class="kbd">Escape</kbd> cancels. The Inspector panel's lyric field on the right also edits lyrics.</span><span data-lang="zh"><strong>双击</strong>音符内联编辑歌词，<kbd class="kbd">Enter</kbd> 确认，<kbd class="kbd">Escape</kbd> 取消；右侧检查器的歌词字段同样可编辑。</span></li>
+      </ul>
+      <h3>
+        <span data-lang="en">Lyric Input Rules</span>
+        <span data-lang="zh">歌词输入规则</span>
+      </h3>
+      <table class="doc-table">
+        <thead>
+          <tr>
+            <th><span data-lang="en">Language</span><span data-lang="zh">语言</span></th>
+            <th><span data-lang="en">Input</span><span data-lang="zh">输入</span></th>
+            <th><span data-lang="en">Processing</span><span data-lang="zh">处理方式</span></th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><span data-lang="en">Chinese</span><span data-lang="zh">中文</span></td>
+            <td><span data-lang="en">Chinese characters (e.g., <code>你好世界</code>); optional tone digit <code>1</code>–<code>5</code> after a character forces that tone (e.g., <code>你2 好3</code>)</span><span data-lang="zh">汉字（如 <code>你好世界</code>）；可在汉字后加数字 <code>1</code>–<code>5</code> 强制指定声调（如 <code>你2 好3</code>）</span></td>
+            <td><span data-lang="en">Uses <code>pinyin-pro</code> to convert characters to Pinyin (with the forced tone if a digit is present), then to <code>zh_*</code> phonemes</span><span data-lang="zh">使用 <code>pinyin-pro</code> 将汉字转为拼音（如有数字则用其覆盖声调），再转为 <code>zh_*</code> 音素</span></td>
+          </tr>
+          <tr>
+            <td><span data-lang="en">English</span><span data-lang="zh">英语</span></td>
+            <td><span data-lang="en">English words (e.g., <code>hello</code>, <code>love</code>)</span><span data-lang="zh">英文单词（如 <code>hello</code>、<code>love</code>）</span></td>
+            <td><span data-lang="en">Built-in CMU pronunciation dictionary (126,000 words). Unknown words fall back to letter-by-letter estimation.</span><span data-lang="zh">内置 CMU 发音词典（12.6 万词）。未知单词回退到逐字母音素估算。</span></td>
+          </tr>
+          <tr>
+            <td><span data-lang="en">Continuation</span><span data-lang="zh">连音</span></td>
+            <td><span data-lang="en">Half-width dash <code>-</code></span><span data-lang="zh">半角连字符 <code>-</code></span></td>
+            <td><span data-lang="en">Slur (continuation): no new attack, extends the previous note's phoneme</span><span data-lang="zh">连音（延续）：不重新起音，延续前一个音符的音素</span></td>
+          </tr>
+          <tr>
+            <td><span data-lang="en">Rest</span><span data-lang="zh">休止</span></td>
+            <td><span data-lang="en">Empty lyric, or the literal token <code>&lt;SP&gt;</code></span><span data-lang="zh">空歌词，或字面 token <code>&lt;SP&gt;</code></span></td>
+            <td><span data-lang="en">Silence. <code>&lt;SP&gt;</code> is the silence phoneme; an empty lyric is also a rest and sings as silence with or without a pitch. New notes default to <code>la</code>; clearing the lyric silences the note.</span><span data-lang="zh">静音。<code>&lt;SP&gt;</code> 为静音音素；空歌词同样按休止处理，无论有无音高都唱静音。新建音符默认歌词为 <code>la</code>，清空歌词即可静音。</span></td>
+          </tr>
+          <tr>
+            <td><span data-lang="en">Aspiration</span><span data-lang="zh">吸气</span></td>
+            <td><span data-lang="en">The literal token <code>&lt;AP&gt;</code></span><span data-lang="zh">字面 token <code>&lt;AP&gt;</code></span></td>
+            <td><span data-lang="en">Audible breath or aspiration: the note keeps its pitch slot but is sung as an unvoiced breath (f0 = 0)</span><span data-lang="zh">可听见的吸气 / 气声：音符保留音高位置，但以无声带振动的气声演唱（f0 = 0）</span></td>
+          </tr>
+        </tbody>
+      </table>
+      <div class="callout warn">
+        <div class="callout-icon">⚠️</div>
+        <div class="callout-body">
+          <p data-lang="en"><strong>Continuation marker.</strong> Only the dash <code>-</code> marks a continuation note. An empty lyric marks a rest and sings as silence with or without a pitch. Confusing the two causes rests to sing.</p>
+          <p data-lang="zh"><strong>连音标记。</strong>只有连字符 <code>-</code> 表示延续音符。空歌词表示休止，无论音符有无音高都按静音处理；两者混淆会导致休止段发声。</p>
+        </div>
+      </div>
+      <h3>
+        <span data-lang="en">Slur (Continuation) Notes</span>
+        <span data-lang="zh">连音（延续）音符</span>
+      </h3>
+      <p data-lang="en">A <strong>slur</strong> note continues the previous note's sound without re-attacking. Double-click a note and type a half-width dash <code>-</code>; the editor stores it as an internal continuation state. The note displays <code>-</code>, and that character is never sent to the model as a lyric. Empty lyrics mark rests.</p>
+      <p data-lang="zh"><strong>连音</strong>音符延续前一个音符的发音而不重新起音。双击后续音符并输入半角连字符 <code>-</code>，编辑器将其保存为内部连音状态；音符上显示 <code>-</code>，该字符不会作为歌词送入模型。空歌词表示休止。</p>
+
+      <h2 id="lyrics-and-articulation">
+        <span data-lang="en">Lyrics and How They Are Sung</span>
+        <span data-lang="zh">歌词与发声方式</span>
+      </h2>
+      <p data-lang="en">The lyric of a note determines how it is sung.</p>
+      <p data-lang="zh">音符的歌词决定它如何发声。</p>
+      <table class="doc-table">
+        <thead>
+          <tr>
+            <th><span data-lang="en">Lyric</span><span data-lang="zh">歌词写法</span></th>
+            <th><span data-lang="en">Result</span><span data-lang="zh">发声结果</span></th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><span data-lang="en">Empty, or <code>&lt;SP&gt;</code></span><span data-lang="zh">空歌词，或 <code>&lt;SP&gt;</code></span></td>
+            <td><span data-lang="en">Silence: nothing is sung, with or without a pitch.</span><span data-lang="zh">静音，不发出声音，无论该音符有无音高。</span></td>
+          </tr>
+          <tr>
+            <td><span data-lang="en">Any real lyric: Chinese characters, English words, kana, <code>&lt;AP&gt;</code>, or the default <code>la</code></span><span data-lang="zh">任意真实歌词：汉字、英文单词、假名、<code>&lt;AP&gt;</code>，或默认的 <code>la</code></span></td>
+            <td><span data-lang="en">Sung from the lyric's phonemes.</span><span data-lang="zh">按歌词对应的音素演唱。</span></td>
+          </tr>
+          <tr>
+            <td><code>-</code></td>
+            <td><span data-lang="en">Continues the previous note's phoneme without a new attack.</span><span data-lang="zh">延续前一个音符的音素，不重新起音。</span></td>
+          </tr>
+        </tbody>
+      </table>
+      <div class="callout note">
+        <div class="callout-icon">ℹ️</div>
+        <div class="callout-body">
+          <p data-lang="en">Lyrics determine what is sung: an empty lyric is a rest, and <code>-</code> continues the previous syllable. Check every note's lyric, and use the phoneme lane (<kbd class="kbd">5</kbd>) to confirm the phoneme sequence.</p>
+          <p data-lang="zh">歌词决定发声内容：空歌词为休止，<code>-</code> 延续前一音节。逐音符核对歌词，按 <kbd class="kbd">5</kbd> 在音素泳道确认音素序列。</p>
+        </div>
+      </div>
+
+      <h2>
+        <span data-lang="en">Special Phonemes: Aspiration &lt;AP&gt; and Silence &lt;SP&gt;</span>
+        <span data-lang="zh">特殊音素：吸气 &lt;AP&gt; 与静音 &lt;SP&gt;</span>
+      </h2>
+      <p data-lang="en"><code>&lt;AP&gt;</code> and <code>&lt;SP&gt;</code> are phonemes from the model's vocabulary. Enter them <strong>literally</strong>, including the angle brackets.</p>
+      <p data-lang="zh"><code>&lt;AP&gt;</code> 与 <code>&lt;SP&gt;</code> 是模型音素表中的音素。按<strong>字面</strong>输入，包括尖括号。</p>
+      <table class="doc-table">
+        <thead>
+          <tr>
+            <th><span data-lang="en">Token</span><span data-lang="zh">符号</span></th>
+            <th><span data-lang="en">Name</span><span data-lang="zh">名称</span></th>
+            <th><span data-lang="en">Sounds like</span><span data-lang="zh">听感</span></th>
+            <th><span data-lang="en">Model treatment</span><span data-lang="zh">模型处理</span></th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>&lt;SP&gt;</code></td>
+            <td><span data-lang="en">Silence phoneme</span><span data-lang="zh">静音音素</span></td>
+            <td><span data-lang="en">Nothing — a silent frame</span><span data-lang="zh">无声——静音帧</span></td>
+            <td><span data-lang="en">Pitch ignored, f0 = 0 (unvoiced)</span><span data-lang="zh">忽略音高，f0 = 0（清音）</span></td>
+          </tr>
+          <tr>
+            <td><code>&lt;AP&gt;</code></td>
+            <td><span data-lang="en">Aspiration phoneme</span><span data-lang="zh">吸气音素</span></td>
+            <td><span data-lang="en">An audible breath / inhale before a phrase</span><span data-lang="zh">乐句前可听见的吸气 / 换气声</span></td>
+            <td><span data-lang="en">Sung as an unvoiced breath with f0 = 0.</span><span data-lang="zh">按气声演唱，f0 = 0。</span></td>
+          </tr>
+        </tbody>
+      </table>
+      <ul>
+        <li><span data-lang="en"><code>&lt;SP&gt;</code> marks silence at rests and gaps between phrases.</span><span data-lang="zh"><code>&lt;SP&gt;</code> 用于休止与乐句间的静默空隙。</span></li>
+        <li><span data-lang="en"><code>&lt;AP&gt;</code> adds an audible breath, for example on a short note before a phrase.</span><span data-lang="zh"><code>&lt;AP&gt;</code> 添加可听见的换气声，例如乐句起始前的短音符。</span></li>
+        <li><span data-lang="en">Both tokens are skipped when <a href="synthesis-export.html">exporting LRC lyrics</a>.</span><span data-lang="zh">导出 <a href="synthesis-export.html">LRC 歌词</a>时跳过这两个 token。</span></li>
+        <li><span data-lang="en">The long-gap logic keeps <code>&lt;AP&gt;</code> notes inside the inference region as audible content.</span><span data-lang="zh">长空档逻辑将 <code>&lt;AP&gt;</code> 音符视为可听内容，保留在推理区间内。</span></li>
+      </ul>
+
+      <h2>
+        <span data-lang="en">Long Gaps Are Handled Automatically</span>
+        <span data-lang="zh">长空档自动处理</span>
+      </h2>
+      <p data-lang="en">When a fragment contains a long rest, SXSEditor excludes it from neural inference and stitches the result back onto the timeline:</p>
+      <p data-lang="zh">分片含较长休止时，SXSEditor 将其从神经推理中剔除，再把结果拼回时间线：</p>
+      <ol>
+        <li><span data-lang="en"><strong>Rests of 1.5 s or longer</strong> are excluded from inference; shorter rests remain as timing context.</span><span data-lang="zh"><strong>1.5 秒及以上的休止</strong>排除出推理，更短的休止保留作为时序上下文。</span></li>
+        <li><span data-lang="en"><strong>150 ms of rest context</strong> is kept on both sides of each split, giving consonant releases and the next attack a natural <code>&lt;SP&gt;</code>-like boundary.</span><span data-lang="zh">每处切口<strong>两侧各保留 150 ms 休止上下文</strong>，使辅音释放与下一次起音获得自然的 <code>&lt;SP&gt;</code> 式边界。</span></li>
+        <li><span data-lang="en">Remaining audio longer than <strong>20 s</strong> is split into <strong>8–20 s</strong> segments with a <strong>2 s overlap</strong> between neighbours, then crossfaded back together.</span><span data-lang="zh">剩余超过 <strong>20 秒</strong>的音频切为 <strong>8–20 秒</strong>的分段，相邻分段<strong>重叠 2 秒</strong>，再交叉淡入淡出拼回。</span></li>
+        <li><span data-lang="en">Playback gaps match the score exactly; splitting keeps note positions unchanged.</span><span data-lang="zh">播放空档与谱面空档一致，分段不改变音符位置。</span></li>
+      </ol>
+      <div class="callout note">
+        <div class="callout-icon">ℹ️</div>
+        <div class="callout-body">
+          <p data-lang="en">Extrapolated Euler and STORK-2 keep state across diffusion steps, and that state resets at every segment boundary. Long fragments use <strong>Euler or Heun</strong> as the recommended sampler (see <a href="settings.html#diffusion-sampler">Diffusion Sampler</a>).</p>
+          <p data-lang="zh">Extrapolated Euler 与 STORK-2 跨扩散步保留状态，该状态在每个分段边界重置。长分片推荐使用 <strong>Euler 或 Heun</strong>（见<a href="settings.html#diffusion-sampler">扩散求解器</a>）。</p>
+        </div>
+      </div>
+
+      <h3>
+        <span data-lang="en">Kanji / Kana Auto-Grouping</span>
+        <span data-lang="zh">汉字 / 假名自动分组</span>
+      </h3>
+      <p data-lang="en">When any note's lyric in a fragment contains Japanese kana (hiragana or katakana), every single-character kanji note in that fragment is <strong>automatically treated as Japanese</strong> and split into an ordered group of kana notes. The same CJK ideographs therefore resolve to one language within a fragment.</p>
+      <p data-lang="zh">分片中任一音符歌词含日语假名（平假名或片假名）时，该分片内所有单字汉字音符<strong>自动识别为日语</strong>，并按顺序切分为一组假名音符。同一分片内的 CJK 汉字据此按单一语言解释。</p>
+      <ul>
+        <li><span data-lang="en"><strong>Visual bracket</strong> — a horizontal bracket is drawn above the group with the original kanji displayed in the middle, so you can always see which kana belong to which kanji.</span><span data-lang="zh"><strong>连接线</strong>——分组上方绘制水平连接线，中间显示原汉字，便于辨识哪些假名属于哪个汉字。</span></li>
+        <li><span data-lang="en"><strong>Strict ordering</strong> — the converted kana keep their dictionary order. You cannot insert other MIDI notes inside a group's time span.</span><span data-lang="zh"><strong>严格顺序</strong>——转换后的假名保持字典顺序。分组时间范围内不允许插入其他 MIDI 音符。</span></li>
+        <li><span data-lang="en"><strong>Movement</strong> — kana notes can be moved in pitch and time, but they cannot be deleted individually.</span><span data-lang="zh"><strong>移动</strong>——假名音符允许音高与左右移动，但不允许单独删除。</span></li>
+        <li><span data-lang="en"><strong>Whole-group deletion</strong> — deleting any kana in a group removes the entire group (all kana in that kanji).</span><span data-lang="zh"><strong>整组删除</strong>——删除分组内任一假名即删除整个分组（该汉字的所有假名）。</span></li>
+        <li><span data-lang="en"><strong>Right-click toggle</strong> — right-click the bracket or kanji label to open <em>Kanji Settings</em>. <strong>Set as Chinese</strong> merges the group into one kanji note (length = total group span, pitch = right-clicked note's pitch); <strong>Set as Japanese</strong> splits it again. Right-clicking a note body (a kana in a group or an ungrouped kanji) opens the <a href="fragment-editor-pitch.html#note-effects-vibrato-fade">note context menu</a> with the same <strong>Kanji Settings</strong> button.</span><span data-lang="zh"><strong>右键切换</strong>——右键点击连接线或汉字标签打开<em>汉字设置</em>。<strong>设为中文</strong>将整组合并为单个汉字音符（长度 = 分组总跨度，音高 = 右键音符的音高）；<strong>设为日语</strong>再次切分。右键音符本体（分组内假名或未分组汉字）打开<a href="fragment-editor-pitch.html#note-effects-vibrato-fade">音符右键菜单</a>，其中的<strong>汉字设置</strong>按钮进入同一菜单。</span></li>
+        <li><span data-lang="en"><strong>Manual override persists</strong> — once you manually set a kanji to Chinese, it will not be auto-split again even if the fragment still contains kana.</span><span data-lang="zh"><strong>手动覆盖持久化</strong>——一旦手动将某汉字设为中文，即使分片仍含假名，也不会再被自动切分。</span></li>
+      </ul>
+
+      <h2>
+        <span data-lang="en">MIDI Import</span>
+        <span data-lang="zh">MIDI 导入</span>
+      </h2>
+      <ol>
+        <li><span data-lang="en">Open a fragment in the Fragment Editor.</span><span data-lang="zh">在片段编辑器中打开片段。</span></li>
+        <li><span data-lang="en">Click <strong>🎵 Import MIDI</strong> in the toolbar.</span><span data-lang="zh">在工具栏点击 <strong>🎵 Import MIDI</strong>。</span></li>
+        <li><span data-lang="en">Select a <code>.mid</code> or <code>.midi</code> file.</span><span data-lang="zh">选择 <code>.mid</code> 或 <code>.midi</code> 文件。</span></li>
+        <li><span data-lang="en">The MIDI file's notes are loaded into the fragment, replacing existing notes.</span><span data-lang="zh">MIDI 文件的音符会加载到片段中，替换现有音符。</span></li>
+      </ol>
+      <ul>
+        <li><span data-lang="en">Multi-track MIDI files: all non-drum tracks are merged onto a single timeline (drum tracks are skipped).</span><span data-lang="zh">多轨 MIDI 文件：所有非打击乐轨道会合并到同一时间线（跳过打击乐轨道）。</span></li>
+        <li><span data-lang="en">Lyrics from MIDI are preserved if present.</span><span data-lang="zh">MIDI 中的歌词（如有）会被保留。</span></li>
+        <li><span data-lang="en">Note timing is converted to the project's BPM.</span><span data-lang="zh">音符时序会转换为项目的 BPM。</span></li>
+      </ul>
+      <div class="callout note">
+        <div class="callout-icon">ℹ️</div>
+        <div class="callout-body">
+          <p data-lang="en"><strong>Auto Shift</strong> — the toolbar checkbox enables <em>global pitch shifting</em> per fragment. With reference audio loaded, SXSEditor analyzes its F0 and shifts the synthesized pitch to match the reference singer, useful when a melody exceeds the model's comfortable range. The shift applies consistently across the entire fragment; per-segment autoShift was removed to prevent pitch discontinuities across inference chunks. See <a href="synthesis-export.html">Synthesis &amp; Export</a>.</p>
+          <p data-lang="zh"><strong>Auto Shift</strong>——工具栏复选框启用每个分片的<em>全局移调</em>。分片已加载参考音频时，SXSEditor 分析其 F0 并平移合成音高以贴合参考歌手，适用于旋律超出模型舒适音域的场景。移调对整个片段施加一致值；分段级 autoShift 已移除，以避免推理块之间出现音高不连续。详见<a href="synthesis-export.html">合成与导出</a>。</p>
+        </div>
+      </div>
+
+      <nav class="doc-pager">
+        <a href="fragment-editor.html">
+          <div class="pager-card">
+            <div class="pager-label" data-i18n="pager.prev">Previous</div>
+            <div class="pager-title"><span data-lang="en">Fragment Editor</span><span data-lang="zh">片段编辑器</span></div>
+          </div>
+        </a>
+        <a href="fragment-editor-pitch.html" class="next">
+          <div class="pager-card">
+            <div class="pager-label" data-i18n="pager.next">Next</div>
+            <div class="pager-title"><span data-lang="en">Pitch &amp; Expression</span><span data-lang="zh">音高与表情</span></div>
+          </div>
+        </a>
+      </nav>
+    </main>
+
+    <aside class="docs-toc scrollbar-thin">
+      <div class="toc-title" data-i18n="toc.title">On this page</div>
+      <div data-toc></div>
+    </aside>
+  </div>
+
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <div class="footer-links">
+        <a href="../index.html" data-i18n="footer.docs">Documentation</a>
+        <a href="faq.html" data-i18n="footer.help">Help &amp; FAQ</a>
+        <a href="https://github.com/Henley04/SXSEditor" target="_blank" rel="noopener" data-i18n="footer.github">GitHub Repository</a>
+        <a href="https://gitcode.com/qq_50331623/SXSEditor" target="_blank" rel="noopener" data-i18n="footer.gitcode">GitCode Mirror</a>
+        <a href="https://github.com/Henley04/SXSEditor/issues" target="_blank" rel="noopener" data-i18n="footer.issues">Issue Tracker</a>
+      </div>
+      <div class="footer-copy" data-i18n="footer.copy">© 2026 SXSEditor. MIT License.</div>
+    </div>
+  </footer>
+
+  <button class="back-to-top" data-back-to-top type="button" aria-label="Back to top">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M18 15l-6-6-6 6"/></svg>
+  </button>
+
+  <script src="../js/i18n.js"></script>
+  <script src="../js/docs-nav.js"></script>
+  <script src="../js/layout.js"></script>
+</body>
+</html>

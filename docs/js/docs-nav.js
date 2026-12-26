@@ -21,9 +21,18 @@
           ]
         },
         {
+          title: { en: 'Fragment Editor', zh: '片段编辑器' },
+          items: [
+            { href: 'fragment-editor.html', title: { en: 'Overview', zh: '概览' } },
+            { href: 'fragment-editor-midi.html', title: { en: 'MIDI & Lyrics', zh: 'MIDI 与歌词' } },
+            { href: 'fragment-editor-pitch.html', title: { en: 'Pitch & Expression', zh: '音高与表情' } },
+            { href: 'fragment-editor-controls.html', title: { en: 'Controls & Tracks', zh: '参数与音轨' } },
+            { href: 'fragment-editor-shortcuts.html', title: { en: 'Keyboard Shortcuts', zh: '键盘快捷键' } }
+          ]
+        },
+        {
           title: { en: 'Editing', zh: '编辑' },
           items: [
-            { href: 'fragment-editor.html', title: { en: 'Fragment Editor', zh: '片段编辑器' } },
             { href: 'synthesis-export.html', title: { en: 'Synthesis & Export', zh: '合成与导出' } }
           ]
         },

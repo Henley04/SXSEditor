@@ -1,0 +1,542 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Pitch &amp; Expression — SXSEditor Docs</title>
+  <link rel="icon" href="../images/icon.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="../css/style.css" />
+</head>
+<body>
+
+  <header class="site-header">
+    <div class="site-header-inner">
+      <a class="brand" href="../index.html">
+        <img src="../images/icon.png" alt="SXSEditor" class="brand-logo" />
+        <span class="brand-name" data-i18n="brand.name">SXSEditor</span>
+      </a>
+      <nav class="header-nav" data-header-nav>
+        <a class="nav-link" href="../index.html" data-i18n="nav.home">Home</a>
+        <a class="nav-link" href="quick-start.html" data-i18n="nav.user">User Guide</a>
+        <a class="nav-link" href="../dev/build.html" data-i18n="nav.dev">Developer Guide</a>
+        <a class="nav-link" href="https://github.com/Henley04/SXSEditor" target="_blank" rel="noopener">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M12 .5C5.7.5.5 5.7.5 12c0 5.1 3.3 9.4 7.9 10.9.6.1.8-.2.8-.5v-2c-3.2.7-3.9-1.4-3.9-1.4-.5-1.3-1.3-1.7-1.3-1.7-1.1-.7.1-.7.1-.7 1.2.1 1.8 1.2 1.8 1.2 1 1.8 2.8 1.3 3.5 1 .1-.8.4-1.3.7-1.6-2.6-.3-5.3-1.3-5.3-5.8 0-1.3.5-2.3 1.2-3.1-.1-.3-.5-1.5.1-3.1 0 0 1-.3 3.3 1.2a11.5 11.5 0 0 1 6 0C17.3 4.6 18.3 5 18.3 5c.6 1.6.2 2.8.1 3.1.8.8 1.2 1.8 1.2 3.1 0 4.5-2.7 5.5-5.3 5.8.4.4.8 1.1.8 2.2v3.3c0 .3.2.6.8.5 4.6-1.5 7.9-5.8 7.9-10.9C23.5 5.7 18.3.5 12 .5z"/></svg>
+          <span data-i18n="nav.github">GitHub</span>
+        </a>
+      </nav>
+      <div class="header-actions">
+        <div class="lang-switcher" role="group" aria-label="Language">
+          <button class="lang-btn" data-lang-btn="en" type="button">EN</button>
+          <button class="lang-btn" data-lang-btn="zh" type="button">中文</button>
+        </div>
+        <button class="theme-toggle" data-theme-toggle type="button" aria-label="Toggle theme">
+          <svg class="icon-moon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
+          <svg class="icon-sun" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+        </button>
+        <button class="menu-btn" data-menu-btn type="button" aria-label="Open menu">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12h18M3 6h18M3 18h18"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="docs-layout">
+    <aside class="docs-sidebar scrollbar-thin" data-nav-section="user"></aside>
+
+    <main class="prose">
+      <h2>
+        <span data-lang="en">Pitch Curves</span>
+        <span data-lang="zh">音高曲线</span>
+      </h2>
+      <p data-lang="en">Pitch curves store <strong>absolute MIDI pitches</strong>: on covered frames, the curve value replaces the frame pitch. Inside the manual range, frames before the first anchor and after the last anchor <strong>hold</strong> the end anchor values. Outside the manual range the <a href="#auto-pitch-curve">auto layer</a> takes over. Per-note vibrato appears in <a href="#note-effects-vibrato-fade">Note Effects: Vibrato &amp; Fade</a>.</p>
+      <p data-lang="zh">音高曲线存储<strong>绝对 MIDI 音高</strong>：曲线覆盖的帧直接采用该音高。手动范围内，首锚点之前与末锚点之后的帧<strong>保持</strong>端点锚点值；手动范围之外由<a href="#auto-pitch-curve">自动层</a>接管。逐音符颤音见<a href="#note-effects-vibrato-fade">音符效果：颤音与渐强渐弱</a>。</p>
+      <p data-lang="en">Switch to Pitch mode by pressing <kbd class="kbd">2</kbd> or clicking the <strong>Pitch</strong> button in the toolbar.</p>
+      <p data-lang="zh">按 <kbd class="kbd">2</kbd> 或点击工具栏的 <strong>Pitch</strong> 按钮切换到音高模式。</p>
+
+      <h3 id="pitch-mode">
+        <span data-lang="en">Manual vs. Score</span>
+        <span data-lang="zh">Manual 与 Score</span>
+      </h3>
+      <p data-lang="en">The <strong>Manual / Score</strong> switch to the left of the MIDI/Pitch buttons decides where the pitch comes from.</p>
+      <p data-lang="zh">工具栏 MIDI / Pitch 左侧的 <strong>Manual / Score</strong> 开关决定音高从哪里来。</p>
+      <ul>
+        <li><span data-lang="en"><strong>Manual</strong> — the synthesizer follows a pitch curve: drawn anchors, the auto layer, F0 smoothing, or (when none exist and Manual is selected explicitly) a flat curve at each note's MIDI pitch.</span><span data-lang="zh"><strong>Manual</strong>——按音高曲线合成：手绘锚点、自动层、F0 平滑；若均无内容且显式选择 Manual，则按每个音符的 MIDI 音高生成平直曲线。</span></li>
+        <li><span data-lang="en"><strong>Score</strong> — no F0 curve is sent. The model receives only MIDI notes and generates the pitch contour, note attacks, transitions, vibrato, and drift. The <strong>Pitch</strong> button and <kbd class="kbd">2</kbd> shortcut are disabled in this mode.</span><span data-lang="zh"><strong>Score</strong>——不发送 F0 曲线。模型仅接收 MIDI 音符，自行生成音高轮廓、起音、换音过渡、颤音与漂移。此模式下 <strong>Pitch</strong> 按钮与 <kbd class="kbd">2</kbd> 快捷键禁用。</span></li>
+      </ul>
+      <p data-lang="en"><strong>Default behaviour.</strong> Untouched switch state resolves per fragment: any curve content (anchors, brush strokes, baked segments, auto layer, F0 smoothing, note vibrato) selects Manual; an empty setup selects <strong>Score</strong>, giving the fragment the model's own phrasing. Explicitly switching the pitch curve <em>off</em> keeps Manual (flat) so existing projects sound unchanged. New fragments enable the <a href="#auto-pitch-curve">auto layer</a> and start in Manual; clearing the curve and turning Auto off returns them to Score.</p>
+      <p data-lang="zh"><strong>默认行为。</strong>未操作过开关时按分片内容判定：含任意曲线内容（锚点、画笔笔触、派生段、自动层、F0 平滑、音符颤音）为 Manual；无曲线内容则为 <strong>Score</strong>，由模型自行处理乐句。显式<em>关闭</em>音高曲线保持 Manual（平直），使既有工程听感不变。新建片段默认开启<a href="#auto-pitch-curve">自动层</a>，初始为 Manual；清空曲线并关闭自动层后回落到 Score。</p>
+      <p data-lang="en">Switching modes changes the synthesis input, so the fragment is re-synthesized on the next preview or export.</p>
+      <p data-lang="zh">切换模式会改变合成输入，下一次预览或导出会重新合成该分片。</p>
+      <h3>
+        <span data-lang="en">Anchor Points</span>
+        <span data-lang="zh">锚点</span>
+      </h3>
+      <ul>
+        <li><span data-lang="en"><strong>Click</strong> to add an anchor point on the pitch curve.</span><span data-lang="zh"><strong>点击</strong>在音高曲线上添加锚点。</span></li>
+        <li><span data-lang="en"><strong>Drag</strong> an anchor to move it (changes both time and pitch offset).</span><span data-lang="zh"><strong>拖动</strong>锚点可移动（同时改变时间和音高偏移）。</span></li>
+        <li><span data-lang="en"><strong>Right-hold &amp; drag</strong> an anchor to adjust its <strong>strength</strong> (drag left/right) and <strong>smoothing</strong> (drag up/down). Both numbers are shown live next to the cursor and the curve redraws as you drag.</span><span data-lang="zh"><strong>右键按住并拖动</strong>锚点可调整<strong>强度</strong>（左右拖动）与<strong>平滑过渡</strong>（上下拖动）。拖动时指针旁实时显示两个数值，曲线同步重绘。</span></li>
+        <li><span data-lang="en"><strong>Right-click</strong> an anchor to open the menu (strength slider, smoothing slider + presets, delete).</span><span data-lang="zh"><strong>右键点击</strong>锚点打开菜单（强度滑块、平滑滑块与预设、删除）。</span></li>
+        <li><span data-lang="en"><strong>Select</strong> anchors with box-select (middle-click drag).</span><span data-lang="zh">用框选（中键拖动）<strong>选中</strong>锚点。</span></li>
+        <li><span data-lang="en"><strong>Delete</strong> selected anchors with the <kbd class="kbd">Delete</kbd> key.</span><span data-lang="zh">按 <kbd class="kbd">Delete</kbd> 键<strong>删除</strong>选中的锚点。</span></li>
+        <li><span data-lang="en">Arrow keys move selected anchors.</span><span data-lang="zh">方向键可移动选中的锚点。</span></li>
+      </ul>
+
+      <h3>
+        <span data-lang="en">Anchor Strength</span>
+        <span data-lang="zh">锚点强度</span>
+      </h3>
+      <p data-lang="en">Every anchor carries a <strong>strength</strong> value (0–100, default 100) that controls how hard it pulls the curve:</p>
+      <p data-lang="zh">每个锚点都带一个<strong>强度</strong>值（0–100，默认 100），决定它对曲线的"拉力"：</p>
+      <ul>
+        <li><span data-lang="en"><strong>100</strong> — the curve passes exactly through the anchor (the historical behaviour: projects saved before this feature load with 100, so nothing changes).</span><span data-lang="zh"><strong>100</strong> — 曲线精确经过锚点（历史行为；本功能之前保存的工程按 100 载入，音频不变）。</span></li>
+        <li><span data-lang="en"><strong>0</strong> — the anchor is ignored; the curve becomes the straight line between its two neighbours.</span><span data-lang="zh"><strong>0</strong> — 锚点被忽略，曲线退化为前后两个锚点的连线。</span></li>
+        <li><span data-lang="en">Intermediate values pull the anchor proportionally toward that straight line. A dashed vertical guide links the anchor to the curve's actual position.</span><span data-lang="zh">介于两者之间时，锚点按该比例被拉向连线；画布用竖直虚线标出锚点与曲线实际位置的关系。</span></li>
+        <li><span data-lang="en">The first and last anchor have no two-sided neighbours, so strength has no effect on them.</span><span data-lang="zh">首尾锚点没有两侧邻居，强度对其不生效。</span></li>
+      </ul>
+      <p data-lang="en"><strong>Smoothing</strong> (0–100) is a separate axis: 0 is a linear ramp, 100 is a full ease-in/ease-out smoothstep. For each segment the value is taken from the anchor on its left.</p>
+      <p data-lang="zh"><strong>平滑过渡</strong>（0–100）是另一个维度：0 为线性斜坡，100 为完整的缓入缓出（smoothstep）。每段取<em>左端</em>锚点的取值。</p>
+      <h3>
+        <span data-lang="en">Brush Mode &amp; Smoothing</span>
+        <span data-lang="zh">画笔模式与平滑</span>
+      </h3>
+      <ul>
+        <li><span data-lang="en"><strong>Shift+drag</strong> to draw freehand pitch curves (brush mode).</span><span data-lang="zh"><strong>Shift+拖动</strong>可手绘音高曲线（画笔模式）。</span></li>
+        <li><span data-lang="en">The <strong>Smoothing</strong> slider (0–100) controls how much brush strokes are smoothed. Higher = smoother curves.</span><span data-lang="zh"><strong>Smoothing</strong> 滑块（0–100）控制画笔笔触的平滑程度。值越高曲线越平滑。</span></li>
+      </ul>
+      <h3>
+        <span data-lang="en">Reset</span>
+        <span data-lang="zh">重置</span>
+      </h3>
+      <p data-lang="en">Click <strong>↺ Reset</strong> to clear all pitch curve modifications and return to the auto-generated curve based on MIDI notes.</p>
+      <p data-lang="zh">点击 <strong>↺ Reset</strong> 可清除所有音高曲线修改，回到基于 MIDI 音符的自动生成曲线。</p>
+
+      <h2 id="auto-pitch-curve">
+        <span data-lang="en">Auto Pitch Curve</span>
+        <span data-lang="zh">自动音高曲线</span>
+      </h2>
+      <p data-lang="en">The <strong>Auto</strong> switch in the pitch toolbar makes every note sing with a natural contour: a short attack scoop into the note, a portamento between notes, an overshoot after big leaps, a reverse preparation before them, a fall-off at the end, vibrato on long notes, and a little jitter everywhere. It is on by default for new fragments and <strong>off</strong> for existing projects.</p>
+      <p data-lang="zh">音高工具栏的 <strong>自动</strong> 开关会让每个音符带上自然的起伏：起音时的短滑入、音符之间的滑音、大跳进后的过冲、跳进前的反向预备、句尾下滑、长音颤音，以及全程的细微抖动。新建分片默认开启，<strong>已有工程默认关闭</strong>。</p>
+      <p data-lang="en">Manual content overrides the auto layer within its range. The curve uses three colours:</p>
+      <p data-lang="zh">手动内容在其范围内覆盖自动层。曲线用三种颜色表示：</p>
+      <ul>
+        <li><span data-lang="en"><span class="color-chip" style="background:#ffffff"></span><strong>White</strong> — auto curve in effect.</span><span data-lang="zh"><span class="color-chip" style="background:#ffffff"></span><strong>白色</strong> — 自动曲线在此生效。</span></li>
+        <li><span data-lang="en"><span class="color-chip" style="background:#aab2c2"></span><strong>Grey (dashed)</strong> — auto curve suppressed because a manual curve covers this range. It stays visible for reference and comes back the moment you delete the manual content.</span><span data-lang="zh"><span class="color-chip" style="background:#aab2c2"></span><strong>灰色（虚线）</strong> — 该段被手动曲线覆盖，自动曲线暂不生效。它仍然保留作为参考，删掉手动内容就立刻恢复。</span></li>
+        <li><span data-lang="en"><span class="color-chip" style="background:#5b8def"></span><strong>Accent colour</strong> — manual anchors / derived segments. Manual always wins inside its range.</span><span data-lang="zh"><span class="color-chip" style="background:#5b8def"></span><strong>强调色</strong> — 手动锚点/派生段。手动内容在其范围内永远优先。</span></li>
+      </ul>
+      <p data-lang="en">Clicking empty space adds a manual anchor for that note's range only; all other notes keep the auto curve.</p>
+      <p data-lang="zh">在空白处点击新建锚点，仅将<strong>该音符所在范围</strong>变为手动区；其他音符继续使用自动曲线。</p>
+      <figure class="fig">
+        <img src="../images/verify/editor-manual-covered.png" alt="Manual anchors covering one note while the others keep the auto curve" loading="lazy">
+        <figcaption><span data-lang="en">The tinted band is manual territory (two anchors). Outside it, the remaining notes continue to use the auto curve.</span><span data-lang="zh">淡色带是手动区（两个锚点）。区域之外的音符继续使用自动曲线。</span></figcaption>
+      </figure>
+      <figure class="fig">
+        <img src="../images/verify/editor-auto-curve.png" alt="Auto pitch curve over the notes, with the naturalness panel on the right" loading="lazy">
+        <figcaption><span data-lang="en">Auto curve on every note (attack scoop, portamento, vibrato, fall-off). The toolbar shows the Auto switch, preset, Params and Batch; the inspector shows the naturalness check.</span><span data-lang="zh">每个音符上的自动曲线（起音滑入、滑音、颤音、句尾下滑）。工具栏显示 自动 开关、预设、参数与批量；检查器里是自然度自检。</span></figcaption>
+      </figure>
+
+      <p data-lang="en">Auto evaluates each note individually: long, high, phrase-final notes tend to receive vibrato, while short detached notes usually do not. Leap overshoot varies in frequency and amount per note. Fall-offs occur at phrase ends, before rests, and on long legato tails. All decisions are deterministic: the same project sounds the same, and undo/redo/export remain reproducible.</p>
+      <p data-lang="zh">自动层逐音符判断表情是否发生：长、高、句尾的音更可能带颤音，短促断开的音较少；跳进过冲的频率与幅度逐音变化；下滑出现在乐句尾、休止前与连奏长音收尾。全部判断均为确定性：同一工程听感一致，撤销/重做/导出可复现。</p>
+      <p data-lang="en">The main window draws a badge on every fragment card to show its pitch state.</p>
+      <p data-lang="zh">主窗口在每张分片卡片上绘制徽标，标示音高状态。</p>
+      <figure class="fig">
+        <img src="../images/verify/badge-states.png" alt="Fragment badge: Auto / Mixed / Manual" loading="lazy">
+        <figcaption><span data-lang="en"><strong>Auto</strong> = auto only · <strong>Mixed</strong> = auto + manual overrides · <strong>Manual</strong> = auto off, manual only.</span><span data-lang="zh"><strong>Auto</strong> = 只有自动 · <strong>Mixed</strong> = 自动 + 手动覆盖 · <strong>Manual</strong> = 自动关闭、仅手动。</span></figcaption>
+      </figure>
+
+      <h3 id="auto-pitch-drag">
+        <span data-lang="en">Dragging the Auto Curve</span>
+        <span data-lang="zh">拖动自动曲线</span>
+      </h3>
+      <p data-lang="en">Press and drag a <em>white</em> auto curve to create a <strong>derived segment</strong> in the manual colour and drag that copy. The original auto curve turns grey in that range and returns when the derived segment is deleted. Hold <kbd class="kbd">Alt</kbd> while dragging to bend only the part near the cursor (Gaussian falloff). Hold <kbd class="kbd">Ctrl</kbd>/<kbd class="kbd">Cmd</kbd> and click to add a plain anchor.</p>
+      <p data-lang="zh">按在<strong>白色</strong>自动曲线上拖动，会复制出一份派生段（手动颜色）供拖动。原自动曲线在该范围内转为灰色，删除派生段即恢复。拖动时按住 <kbd class="kbd">Alt</kbd> 仅弯折光标附近的一段（高斯衰减）；按住 <kbd class="kbd">Ctrl</kbd>/<kbd class="kbd">Cmd</kbd> 点击则新建普通锚点。</p>
+
+      <h3 id="auto-pitch-params">
+        <span data-lang="en">Parameters</span>
+        <span data-lang="zh">参数</span>
+      </h3>
+      <p data-lang="en">The <strong>Params</strong> panel exposes every auto curve value. Changing a parameter leaves manual anchors untouched and re-derives the auto layer only.</p>
+      <p data-lang="zh"><strong>参数</strong>面板开放自动曲线的全部数值。修改参数仅重新生成自动层，不影响手动锚点。</p>
+      <table>
+        <tr><th><span data-lang="en">Parameter</span><span data-lang="zh">参数</span></th><th><span data-lang="en">Default</span><span data-lang="zh">默认</span></th><th><span data-lang="en">What it does</span><span data-lang="zh">作用</span></th></tr>
+        <tr><td>attackMs / attackCents</td><td>60 / −60</td><td><span data-lang="en">Short scoop into the note from below.</span><span data-lang="zh">从下方滑入音符的起音。</span></td></tr>
+        <tr><td>overshootRatio / overshootMaxCents</td><td>0.04 / 25</td><td><span data-lang="en">Overshoot after a leap: ratio × interval, capped. 7 semitones ≈ 25¢.</span><span data-lang="zh">跳进后的过冲：音程 × 比例，带上限。7 半音约 25 音分。</span></td></tr>
+        <tr><td>prepCents / prepMs</td><td>−15 / 30</td><td><span data-lang="en">Tiny reverse move right before a leap.</span><span data-lang="zh">跳进前的反向小预备。</span></td></tr>
+        <tr><td>glideMs / glideMinSemitones</td><td>90 / 2</td><td><span data-lang="en">Portamento time (auto-scaled by tempo).</span><span data-lang="zh">滑音时间（随速度自动缩放）。</span></td></tr>
+        <tr><td>releaseCents</td><td>−25</td><td><span data-lang="en">Fall-off at the end of a note.</span><span data-lang="zh">句尾下滑。</span></td></tr>
+        <tr><td>jitterCents</td><td>6</td><td><span data-lang="en">Random pitch noise (the "not a machine" texture).</span><span data-lang="zh">随机抖动（"不像机器"的质感）。</span></td></tr>
+        <tr><td>autoVibrato.depth / rate / drift / depthDrift</td><td>22¢ / 5.5Hz / 6% / 8%</td><td><span data-lang="en">Derived vibrato, applied after F0 smoothing so its depth survives. Rate and depth drift slowly at random. Values stay out of <code>note.vibrato</code>; see <a href="#note-effects-vibrato-fade">Note Effects</a> for per-note takeover.</span><span data-lang="zh">派生的颤音，在 F0 平滑<em>之后</em>叠加，深度得以保留。速率与幅度做慢变随机漂移。取值不写入 <code>note.vibrato</code>；逐音符接管方式见<a href="#note-effects-vibrato-fade">音符效果</a>。</span></td></tr>
+        <tr><td>vibratoProbability / overshootProbability / prepProbability / releaseProbability</td><td>0.82 / 0.55 / 0.40 / 0.65</td><td><span data-lang="en">Baseline frequency of each gesture, modulated by context: longer, higher, phrase-final notes are more likely; short detached notes less. 1 = always, 0 = never.</span><span data-lang="zh">每种表情发生的基准概率，按上下文调制：更长、更高、句尾的音更常出现，短促断开的音更少。1 = 始终，0 = 从不。</span></td></tr>
+        <tr><td>releaseScope / releaseMinBeats</td><td>phrase / 2 拍</td><td><span data-lang="en"><code>phrase</code> = fall off only at phrase ends, before rests and (subtly) on long legato notes; <code>always</code> = every note end (the old behaviour).</span><span data-lang="zh"><code>phrase</code> = 只在乐句尾、休止前、以及连奏长音的收尾轻微下滑；<code>always</code> = 每个音尾都下滑（旧行为）。</span></td></tr>
+        <tr><td>legatoGapBeats / staccatoGapBeats / phraseGapBeats</td><td>0.12 / 0.45 / 1.2 拍</td><td><span data-lang="en">Gap thresholds that decide legato (weak attack, micro glide on stepwise moves), detached (no glide, full attack) and phrase boundaries.</span><span data-lang="zh">用"与相邻音的间隙"判定连奏（弱起音、级进微滑）、断奏（不滑、正常起音）与乐句分界。</span></td></tr>
+        <tr><td>microGlideMs</td><td>45</td><td><span data-lang="en">Very short glide for a one-semitone legato step — a hard cut sounds synthetic, a full 90 ms glide smears.</span><span data-lang="zh">连奏级进（1 半音）的微滑时长——硬切太假，90ms 又会糊。</span></td></tr>
+        <tr><td>variation</td><td>60%</td><td><span data-lang="en">Per-note variation of depth, rate, attack, jitter and overshoot (plus a per-phrase factor). 0 = every note identical (useful for A/B), 100 = maximum human scatter.</span><span data-lang="zh">逐音符的深度/速率/起音/抖动/过冲浮动（另有一个乐句级系数）。0 = 每个音完全一致（适合 A/B），100 = 最大离散度。</span></td></tr>
+        <tr><td>glideOwnership</td><td>auto</td><td><span data-lang="en">Who handles note transitions: the auto curve, the timbre panel's glide, or both stacked.</span><span data-lang="zh">换音过渡由谁负责：自动曲线、音色面板的过渡参数，或两者叠加。</span></td></tr>
+      </table>
+      <figure class="fig">
+        <img src="../images/verify/editor-auto-params-natural.png" alt="Auto pitch curve parameters, naturalness group: gesture probabilities, release scope, legato gaps, micro-glide and per-note variation" loading="lazy">
+        <figcaption><span data-lang="en">The <strong>naturalness</strong> group at the bottom of the parameter panel: how often each gesture happens, where fall-offs are allowed, what counts as legato, and how much notes may differ from each other.</span><span data-lang="zh">参数面板底部的<strong>自然度</strong>分组：每种表情发生的概率、下滑允许出现在哪里、什么算连奏，以及音符之间允许有多大差异。</span></figcaption>
+      </figure>
+
+      <h3 id="pitch-batch-tools">
+        <span data-lang="en">Batch Tools, Snapping &amp; Numeric Input</span>
+        <span data-lang="zh">批量工具、吸附与数值输入</span>
+      </h3>
+      <ul>
+        <li><span data-lang="en">The <strong>batch</strong> dropdown transposes the whole curve by ±1 semitone, snaps it to semitones, simplifies it (RDP, keeps the shape, drops redundant points) or smooths it. With anchors selected it only affects the selection.</span><span data-lang="zh"><strong>批量</strong> 下拉可整体移调 ±1 半音、贴合到半音、抽稀（RDP，保留形状、去掉冗余点）或平滑。有选中锚点时只作用于选中项。</span></li>
+        <li><span data-lang="en"><kbd class="kbd">Alt</kbd>+<kbd class="kbd">↑</kbd>/<kbd class="kbd">↓</kbd> transposes by a semitone — repeatable, and each run is a single undo step.</span><span data-lang="zh"><kbd class="kbd">Alt</kbd>+<kbd class="kbd">↑</kbd>/<kbd class="kbd">↓</kbd> 移调一个半音，可连按，每次只占一个撤销步骤。</span></li>
+        <li><span data-lang="en">Hold <kbd class="kbd">Shift</kbd> while dragging an anchor to snap it to the nearest semitone; snapping applies to the absolute pitch.</span><span data-lang="zh">拖动锚点时按住 <kbd class="kbd">Shift</kbd>，按绝对音高吸附到最近的半音。</span></li>
+        <li><span data-lang="en">The right-click menu has a <strong>pitch field</strong> for exact input (60.25 = 60 semitones + 25 cents), plus the live cent offset.</span><span data-lang="zh">右键菜单里有<strong>音高输入框</strong>可精确填数（60.25 = 60 半音 + 25 音分），旁边显示实时音分偏差。</span></li>
+      </ul>
+      <figure class="fig">
+        <img src="../images/verify/editor-batch-tools.png" alt="Pitch toolbar: reset, auto switch, preset, params, batch dropdown, brush smoothing" loading="lazy">
+        <figcaption><span data-lang="en">Pitch toolbar: Reset · Auto switch · preset · Params · <strong>Batch…</strong> (transpose / snap / simplify / smooth) · brush smoothing.</span><span data-lang="zh">音高工具栏：重置 · 自动开关 · 预设 · 参数 · <strong>批量…</strong>（移调 / 贴合 / 抽稀 / 平滑）· 画笔平滑。</span></figcaption>
+      </figure>
+
+      <h3 id="naturalness-check">
+        <span data-lang="en">Naturalness Check</span>
+        <span data-lang="zh">自然度自检</span>
+      </h3>
+      <p data-lang="en">The inspector's <strong>Naturalness check</strong> panel runs on demand and samples the audible curve (auto layer + manual overrides + vibrato) against human singing ranges: vibrato depth, rate, and <em>coverage</em> (share of long notes that vibrate), share of dead-flat long notes, leap overshoot (share of leaps that overshoot), attack time, jitter, tuning offset, and range violations. Green = inside the human range, yellow = borderline, red = mechanical. The score is a measurement of the audible curve.</p>
+      <p data-lang="zh">检查器的 <strong>自然度自检</strong> 面板按需运行，对实际听到的曲线（自动层 + 手动覆盖 + 颤音）采样，并与真人歌唱统计区间比对：颤音深度、速率与<em>覆盖率</em>（长音中带颤音的比例）、死平长音占比、跳进过冲比例、起音时间、抖动、调音偏差、音域越界。绿色为落在真人区间，黄色为临界，红色为机械感。分数为实测结果。</p>
+      <figure class="fig">
+        <img src="../images/verify/editor-naturalness.png" alt="Naturalness check panel with per-metric status" loading="lazy">
+        <figcaption><span data-lang="en">Each metric shows the measured value, the human range and a colour-coded status.</span><span data-lang="zh">每项指标显示实测值、真人区间与颜色状态。</span></figcaption>
+      </figure>
+
+      <h2 id="f0-and-spectral-postprocess">
+        <span data-lang="en">F0 Smoothing &amp; Spectral Post-Processing</span>
+        <span data-lang="zh">F0 平滑与频谱后处理</span>
+      </h2>
+      <p data-lang="en">Neural singing voices can show three artefacts that the score does not ask for: frame-to-frame pitch jitter, mechanical pitch steps at note changes, and harsh high-frequency edges in the spectrogram. The <strong>Timbre</strong> lane (bottom parameter panel, <kbd class="kbd">6</kbd>) exposes seven post-processing parameters that clean these up — three on the F0 trajectory, four on the Mel spectrogram. Every parameter is a real, per-frame automation curve, and every parameter is <strong>off by default</strong>, so existing projects sound exactly as before until you enable something.</p>
+      <p data-lang="zh">神经网络歌声常带有三类谱面上并不存在的瑕疵：帧与帧之间的音高抖动、音符切换处的机械跳变、以及频谱图上高频的毛刺。底部参数面板的 <strong>音色</strong> lane（按 <kbd class="kbd">6</kbd>）提供七个后处理参数来清理它们——三个作用于 F0 轨迹，四个作用于 Mel 频谱。每个参数都是一条逐帧自动化曲线，且<strong>默认全部关闭</strong>，开启前不改变现有输出。</p>
+
+      <h3>
+        <span data-lang="en">Where it runs</span>
+        <span data-lang="zh">处理位置</span>
+      </h3>
+      <p data-lang="en">The two groups sit at different points of the synthesis chain, which is why they behave slightly differently:</p>
+      <p data-lang="zh">两组参数位于合成链路的不同位置，因此行为略有差异：</p>
+      <ol>
+        <li><span data-lang="en"><strong>F0 group</strong> — applied in the editor to the F0 curve that is sent to the model (<code>pitchCurveF0</code>). Because the F0 curve <em>is</em> the model input, these settings affect both the live preview and the exported file identically.</span><span data-lang="zh"><strong>F0 组</strong>——在编辑器中直接作用于送往模型的 F0 曲线（<code>pitchCurveF0</code>）。由于 F0 曲线本身就是模型输入，这些设置对实时预览与导出文件的影响完全一致。</span></li>
+        <li><span data-lang="en"><strong>Spectral group</strong> — applied inside the inference pipeline, on the Mel spectrogram, immediately before the vocoder. The per-frame automation is sent along with the synthesis request, so it affects preview and export equally.</span><span data-lang="zh"><strong>频谱组</strong>——在推理管线内部、vocoder 之前的 Mel 频谱上执行。逐帧自动化参数随合成请求一起下发，因此预览与导出效果一致。</span></li>
+      </ol>
+
+      <h3>
+        <span data-lang="en">Parameters</span>
+        <span data-lang="zh">参数</span>
+      </h3>
+      <p data-lang="en">The panel shows friendly names (e.g. <em>Skip removal</em>, <em>Denoise</em>). Each row keeps its original technical name in small text below, so you can match it to older guides; the "What it does" column still documents the underlying method in full.</p>
+      <p data-lang="zh">面板显示的是通俗名称（如「抑制跳音」「平滑去噪」）。每一项下方以小字保留原技术名，方便你对照旧资料；「作用」一栏仍完整说明其技术原理。</p>
+      <table class="doc-table">
+        <thead>
+          <tr>
+            <th><span data-lang="en">Parameter</span><span data-lang="zh">参数</span></th>
+            <th><span data-lang="en">Range</span><span data-lang="zh">范围</span></th>
+            <th><span data-lang="en">What it does</span><span data-lang="zh">作用</span></th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><span data-lang="en">Pitch stability <span class="badge">Pitch</span><br><small>was "Smoothing" · Savitzky-Golay</small></span><span data-lang="zh">音高稳定 <span class="badge">音高</span><br><small>原「平滑强度」· Savitzky-Golay</small></span></td>
+            <td>0–100%</td>
+            <td><span data-lang="en">Blends the raw F0 with a <strong>Savitzky-Golay</strong> filtered copy (7-frame window, cubic order). SG fits a local polynomial, preserving vibrato and drawn slides while removing frame-to-frame jitter. The filter runs in the cents domain and stops at silent gaps.</span><span data-lang="zh">按比例混合原始 F0 与 <strong>Savitzky-Golay</strong> 滤波结果（7 帧窗口、三次多项式）。SG 拟合局部多项式，保留颤音与手绘滑音并消除帧间抖动。滤波在 cents 域进行，遇静音段中止。</span></td>
+          </tr>
+          <tr>
+            <td><span data-lang="en">Skip removal <span class="badge">Pitch</span><br><small>was "Outlier removal" · median filter</small></span><span data-lang="zh">抑制跳音 <span class="badge">音高</span><br><small>原「异常值抑制」· 中值滤波</small></span></td>
+            <td>0–9 <span data-lang="en">frames</span><span data-lang="zh">帧</span></td>
+            <td><span data-lang="en"><strong>Median filter</strong> window. Removes isolated pitch spikes (octave errors, detection glitches) without smearing the note. 0 = off, 3–5 = typical.</span><span data-lang="zh"><strong>中值滤波</strong>窗口。消除孤立的音高跳点（倍频错误、检测毛刺），且不会把音符抹平。0 = 关闭，通常取 3–5。</span></td>
+          </tr>
+          <tr>
+            <td><span data-lang="en">Slide <span class="badge">Pitch</span><br><small>was "Transition overshoot" · cubic Bézier</small></span><span data-lang="zh">滑音 <span class="badge">音高</span><br><small>原「过渡过冲」· 三次贝塞尔</small></span></td>
+            <td>0–100%</td>
+            <td><span data-lang="en">Replaces each detected pitch jump with a <strong>cubic Bézier</strong> transition that overshoots the target and settles back. A candidate jump passes two checks that exclude natural vibrato: adjacent frames differ by more than 50 cents, <em>and</em> the median pitch level well before and after the jump differs by at least 75 cents (vibrato oscillates around its midline). Higher values produce stronger overshoot, up to 35% of the interval. 0 keeps the jump unchanged.</span><span data-lang="zh">将检出的音高跳变替换为<strong>三次贝塞尔</strong>过渡：先冲过目标再回落。候选跳变需满足两项判定以排除自然颤音：相邻帧相差超过 50 音分，<em>且</em>跳变两侧较远处的中值电平相差至少 75 音分（颤音围绕中线振荡）。取值越大过冲越明显，上限为音程的 35%；0 保留原始跳变。</span></td>
+          </tr>
+          <tr>
+            <td><span data-lang="en">Slide length <span class="badge">Pitch</span><br><small>was "Transition length"</small></span><span data-lang="zh">滑音时长 <span class="badge">音高</span><br><small>原「过渡时长」</small></span></td>
+            <td>0–300 ms</td>
+            <td><span data-lang="en">How long the Bézier transition lasts. Only meaningful when <em>Transition overshoot</em> is above 0. Shorter = crisper attack, longer = rounder portamento.</span><span data-lang="zh">贝塞尔过渡占用的时长，仅在<em>过渡过冲</em>大于 0 时生效。越短起音越干脆，越长滑音越圆润。</span></td>
+          </tr>
+          <tr>
+            <td><span data-lang="en">Timbre blend <span class="badge">Timbre</span><br><small>was "Spectral interpolation"</small></span><span data-lang="zh">音色衔接 <span class="badge">音色</span><br><small>原「频谱插值」</small></span></td>
+            <td>0–100%</td>
+            <td><span data-lang="en">At every note / phoneme boundary, frames in a ±3-frame window blend toward the linear interpolation of the spectra on both sides with raised-cosine weights. The spectral envelope changes continuously across the transition.</span><span data-lang="zh">在每个音符 / 音素边界处，±3 帧窗口内的频谱按升余弦权重混向两侧频谱的线性插值，使频谱包络跨过渡连续变化。</span></td>
+          </tr>
+          <tr>
+            <td><span data-lang="en">Denoise <span class="badge">Timbre</span><br><small>was "Time–freq smoothing · time" · Gaussian σ</small></span><span data-lang="zh">平滑去噪 <span class="badge">音色</span><br><small>原「时频平滑·时间」· 高斯 σ</small></span></td>
+            <td>0–6 σ</td>
+            <td><span data-lang="en">Gaussian σ along the Mel <strong>time</strong> axis (units: mel frames). Light values (0.8–1.5) tame diffusion grit and breath noise; high values blur consonants.</span><span data-lang="zh">沿 Mel <strong>时间</strong>轴的高斯 σ（单位：mel 帧）。0.8–1.5 可压制扩散噪声与气声毛刺；取值过大会糊掉辅音。</span></td>
+          </tr>
+          <tr>
+            <td><span data-lang="en">Soft highs <span class="badge">Timbre</span><br><small>was "Time–freq smoothing · freq" · Gaussian σ</small></span><span data-lang="zh">高频柔化 <span class="badge">音色</span><br><small>原「时频平滑·频率」· 高斯 σ</small></span></td>
+            <td>0–6 σ</td>
+            <td><span data-lang="en">Gaussian σ along the Mel <strong>frequency</strong> axis. Smooths harmonic edges and removes the "buzzy" high-frequency fringe.</span><span data-lang="zh">沿 Mel <strong>频率</strong>轴的高斯 σ。平滑谐波边缘，去掉高频"发毛"的毛刺。</span></td>
+          </tr>
+        </tbody>
+      </table>
+      <div class="callout note">
+        <div class="callout-icon">ℹ️</div>
+        <div class="callout-body">
+          <p data-lang="en">Mel frame rate is 24 kHz / 480 = <strong>50 frames per second</strong> (20 ms per frame). All frame-based values are in those frames.</p>
+          <p data-lang="zh">Mel 帧率 = 24 kHz / 480 = <strong>每秒 50 帧</strong>（每帧 20 ms）。所有以帧为单位的参数都按这个帧率计。</p>
+        </div>
+      </div>
+
+      <h3>
+        <span data-lang="en">One Curve per Parameter</span>
+        <span data-lang="zh">每个参数一条独立曲线</span>
+      </h3>
+      <p data-lang="en">Each of the seven parameters owns its own curve. Percentages, integer frame counts, and Gaussian sigmas have different units and ranges, so a shared lane would be unreadable and produce meaningless interpolation:</p>
+      <p data-lang="zh">七个参数各自拥有独立曲线。百分比、整数帧数与高斯 σ 的单位和取值域不同，共用一条 lane 会导致读数困难与无意义插值：</p>
+      <ul>
+        <li><span data-lang="en">The <strong>chips</strong> in the lane header (grouped <em>F0 smoothing</em> / <em>Spectral</em>) switch the active curve. The bottom lane always shows the active parameter with its own scale and unit.</span><span data-lang="zh">lane 头部的<strong>参数标签</strong>（分 <em>F0 平滑</em> / <em>频谱</em> 两组）用于切换当前曲线。底部 lane 始终只画当前参数，使用它自己的刻度与单位。</span></li>
+        <li><span data-lang="en">An <strong>empty curve means "constant"</strong>: the value comes from the global slider in the inspector. Add an anchor and the curve takes over from there — from the first anchor to the last, and constant outside that span.</span><span data-lang="zh"><strong>空曲线 = 常量</strong>：取值来自检查器里的滑块。一旦添加锚点，曲线接管——在首尾锚点之间按曲线插值，区间外保持端点值。</span></li>
+        <li><span data-lang="en">The inspector banner switches between <strong>Manual</strong> (no anchors, constant value) and <strong>Auto</strong> (curve active).</span><span data-lang="zh">检查器标题栏会在<strong>手动</strong>（无锚点、常量）与<strong>自动</strong>（曲线生效）之间切换。</span></li>
+      </ul>
+
+      <h3>
+        <span data-lang="en">Editing the Curves</span>
+        <span data-lang="zh">编辑曲线</span>
+      </h3>
+      <ul>
+        <li><span data-lang="en"><strong>Click</strong> on empty lane space to add an anchor at that time and value.</span><span data-lang="zh">在 lane 空白处<strong>点击</strong>，在该时间与数值处添加锚点。</span></li>
+        <li><span data-lang="en"><strong>Drag</strong> an anchor: left/right changes the time, up/down changes the value (quantised to the parameter's step).</span><span data-lang="zh"><strong>拖动</strong>锚点：左右改时间，上下改数值（按该参数的步进量化）。</span></li>
+        <li><span data-lang="en"><strong>Right-hold &amp; drag</strong>: left/right changes <strong>strength</strong>, up/down changes <strong>smoothing</strong>. A HUD next to the cursor shows both numbers plus the anchor's value, and the curve updates live.</span><span data-lang="zh"><strong>右键按住拖动</strong>：左右改<strong>强度</strong>，上下改<strong>平滑</strong>。指针旁的 HUD 实时显示两个数值与锚点取值，曲线同步更新。</span></li>
+        <li><span data-lang="en"><strong>Shift+right-click</strong> deletes an anchor; <kbd class="kbd">Delete</kbd> deletes all selected anchors.</span><span data-lang="zh"><strong>Shift+右键</strong>删除锚点；<kbd class="kbd">Delete</kbd> 删除全部选中锚点。</span></li>
+        <li><span data-lang="en">Selecting an anchor retargets the inspector slider to <em>that anchor</em> for exact input; with no anchor selected, the slider edits the global constant.</span><span data-lang="zh">选中锚点后，检查器滑块编辑<em>该锚点</em>的数值以支持精确输入；未选中锚点时滑块编辑全局常量。</span></li>
+        <li><span data-lang="en">Anchor <strong>strength</strong> works exactly like the pitch curve: 100 makes the curve pass through the anchor, 0 pulls it onto the straight line between its neighbours (a dashed guide shows the gap). Use it to soften one spot of an otherwise global automation.</span><span data-lang="zh">锚点<strong>强度</strong>与音高曲线完全一致：100 时曲线经过锚点，0 时被拉向两侧锚点连线（虚线标出偏移）。适合在一段全局自动化里"软化"某一个点。</span></li>
+        <li><span data-lang="en"><kbd class="kbd">Ctrl</kbd>+<kbd class="kbd">Z</kbd> / <kbd class="kbd">Ctrl</kbd>+<kbd class="kbd">Y</kbd> undo and redo curve edits, just like note edits.</span><span data-lang="zh"><kbd class="kbd">Ctrl</kbd>+<kbd class="kbd">Z</kbd> / <kbd class="kbd">Ctrl</kbd>+<kbd class="kbd">Y</kbd> 撤销与重做曲线编辑，与音符编辑一致。</span></li>
+      </ul>
+
+      <h3>
+        <span data-lang="en">Presets</span>
+        <span data-lang="zh">预设</span>
+      </h3>
+      <p data-lang="en">The inspector's <strong>Preset</strong> dropdown applies a tested combination as a whole: it writes the values into the global defaults <em>and</em> clears the anchors on <em>all</em> timbre curves, so the preset always matches what you hear. Anchors take precedence over the defaults, which is why they are removed; <kbd class="kbd">Ctrl</kbd>+<kbd class="kbd">Z</kbd> restores them.</p>
+      <p data-lang="zh">检查器的<strong>预设</strong>下拉会整体应用一组经过验证的取值：把数值写入全局默认值，<em>同时</em>清空<em>全部</em>音色曲线上的自动化锚点，使预设与实际听感一致。锚点优先级高于默认值，因此必须一并清除；<kbd class="kbd">Ctrl</kbd>+<kbd class="kbd">Z</kbd> 可恢复。</p>
+      <table class="doc-table">
+        <thead>
+          <tr>
+            <th><span data-lang="en">Preset</span><span data-lang="zh">预设</span></th>
+            <th><span data-lang="en">Smoothing / Outlier / Overshoot</span><span data-lang="zh">平滑 / 异常值 / 过冲</span></th>
+            <th><span data-lang="en">Interp / σ time / σ freq</span><span data-lang="zh">插值 / σ 时间 / σ 频率</span></th>
+            <th><span data-lang="en">Typical use</span><span data-lang="zh">适用场景</span></th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><span data-lang="en">Off</span><span data-lang="zh">关闭</span></td>
+            <td>0 / 0 / 0</td>
+            <td>0 / 0 / 0</td>
+            <td><span data-lang="en">Bit-exact legacy output.</span><span data-lang="zh">与旧版本完全一致的输出。</span></td>
+          </tr>
+          <tr>
+            <td><span data-lang="en">Gentle</span><span data-lang="zh">温和</span></td>
+            <td>25% / 3 / 20%</td>
+            <td>25% / 0.8 / 0.4</td>
+            <td><span data-lang="en">Light cleanup; keeps all transients.</span><span data-lang="zh">轻度清理，保留所有瞬态。</span></td>
+          </tr>
+          <tr>
+            <td><span data-lang="en">Standard</span><span data-lang="zh">标准</span></td>
+            <td>50% / 3 / 35%</td>
+            <td>45% / 1.2 / 0.6</td>
+            <td><span data-lang="en">Good default for sung vocals.</span><span data-lang="zh">演唱人声的推荐默认值。</span></td>
+          </tr>
+          <tr>
+            <td><span data-lang="en">Strong</span><span data-lang="zh">强烈</span></td>
+            <td>80% / 5 / 55%</td>
+            <td>70% / 2.0 / 1.0</td>
+            <td><span data-lang="en">Very jittery takes; may dull consonants.</span><span data-lang="zh">抖动严重的素材；可能会让辅音变钝。</span></td>
+          </tr>
+        </tbody>
+      </table>
+
+      <h3>
+        <span data-lang="en">Interaction with Caching</span>
+        <span data-lang="zh">与缓存的关系</span>
+      </h3>
+      <p data-lang="en">Any change to these curves invalidates the fragment's preview audio signature, so the next playback re-synthesises instead of replaying stale audio. F0 settings also change the F0 hash; spectral settings are hashed separately because they do not alter the F0 curve at all.</p>
+      <p data-lang="zh">这些曲线的任何改动都会让分片的预览音频签名失效，因此下次播放会重新合成而不是重放旧音频。F0 设置会改变 F0 哈希；频谱设置单独参与哈希，因为它们完全不改变 F0 曲线。</p>
+      <div class="callout note">
+        <div class="callout-icon">ℹ️</div>
+        <div class="callout-body">
+          <p data-lang="en">These settings also apply outside the fragment editor: the main window's <strong>Play All</strong> and <strong>Export All</strong> rebuild the same per-fragment F0 curve (with F0 post-processing) and send the same spectral payload, so the exported project audio matches what you heard in the editor.</p>
+          <p data-lang="zh">这些设置在分片编辑器之外同样生效：主窗口的<strong>播放全部</strong>与<strong>导出全部</strong>会按同一套逻辑重建每个分片的 F0 曲线（含 F0 后处理），并下发同样的频谱载荷，因此整曲导出与编辑器里听到的一致。</p>
+        </div>
+      </div>
+      <div class="callout note">
+        <div class="callout-icon">ℹ️</div>
+        <div class="callout-body">
+          <p data-lang="en">Spectral automation is aligned to <strong>the fragment's first note</strong>, where model rendering begins. A leading long rest offsets the curve's bar numbers from the mel frame numbers; the curve continues to follow wall-clock time.</p>
+          <p data-lang="zh">频谱自动化以<strong>分片第一个音符</strong>为时间基准（模型从该音符开始渲染）。分片开头的长休止会使曲线小节位置与 mel 帧号相差该休止时长，曲线仍按真实时间对齐。</p>
+          <p data-lang="en">For very long fragments the engine splits into 8–20 s segments and for fragments split at long rests into regions; spectral automation is time-aligned per segment/region (the payload carries the fragment's first-note beat, and the engine converts it per segment), so the curve keeps following wall-clock time. The same alignment applies to single-note fragments that get a 1-beat context padding. F0 automation is not affected because it is applied to the whole curve before splitting.</p>
+          <p data-lang="zh">超长分片会被引擎切成 8–20 秒分段、含长休止的分片会被切成 region；频谱自动化按每个分段/region 各自做时间对齐（载荷携带分片首音符的拍位置，引擎逐段换算），曲线跟随的仍是真实时间。单音符分片前后垫 1 拍上下文休止的情况同样做了对齐。F0 自动化不受影响（它在切分之前就作用于整条曲线）。</p>
+        </div>
+      </div>
+
+      <h2 id="note-effects-vibrato-fade">
+        <span data-lang="en">Note Effects: Vibrato &amp; Fade</span>
+        <span data-lang="zh">音符效果：颤音与渐强渐弱</span>
+      </h2>
+      <p data-lang="en"><strong>Right-click a note</strong> (in MIDI or Pitch mode) to open the <em>Note Context Menu</em>, where you can fine-tune per-note vibrato and fade in/out. The menu acts on the right-clicked note, or on the entire selection if the right-clicked note is already part of a multi-note selection — making it easy to apply the same effect to a group of notes at once.</p>
+      <p data-lang="zh"><strong>右键点击音符</strong>（MIDI 或 Pitch 模式下）可打开<em>音符右键菜单</em>，在其中可逐音符微调颤音与渐入/渐出。菜单作用于被右键的音符；若该音符已在多选集合中，则作用于全部选中音符——便于一次给一组音符套用相同效果。</p>
+
+      <h3>
+        <span data-lang="en">Vibrato</span>
+        <span data-lang="zh">颤音</span>
+      </h3>
+      <p data-lang="en">Vibrato adds a sinusoidal pitch modulation on top of the note's base pitch. It is layered over any existing pitch curve (anchor points / brush strokes), so slides and manual pitch edits are preserved — the vibrato simply oscillates around the curve's current value.</p>
+      <p data-lang="zh">颤音在音符基础音高之上叠加正弦调制。它会叠加在任何已有的音高曲线（锚点 / 画笔笔触）之上，因此滑音与手动音高编辑都会保留——颤音只是围绕曲线当前值上下振荡。</p>
+      <p data-lang="en">The switch at the top of the menu enables or disables vibrato; the parameters below fine-tune it.</p>
+      <p data-lang="zh">菜单顶部的开关启用或关闭颤音，以下参数用于微调。</p>
+      <p data-lang="en"><strong>Auto / Manual badge.</strong> With the auto curve active and this note untouched, the menu shows the audible values derived from the note and the auto parameters, tagged <em>Auto</em>. Moving any slider copies those values onto the note as <em>Manual</em>, after which the auto layer leaves the note alone. Switching <strong>off</strong> also pins the note to manual so the auto layer cannot re-enable it. Badge states: <em>Auto</em>, <em>Manual</em>, <em>Manual · off</em>, and <em>Auto · off</em> when the auto layer gives this note no vibrato. <em>Clear Effects</em> returns the note to the auto layer.</p>
+      <p data-lang="zh"><strong>自动 / 手动 徽标。</strong>自动曲线生效且该音符未手动修改时，菜单显示由音符与自动参数派生的实际听感值，标记为「自动」。拖动任一滑块，将该组值写入音符并标记为「手动」，此后自动层不再修改该音符。<strong>关闭</strong>开关同样钉为手动，避免自动层重新开启。徽标状态包括「自动」「手动」「手动·不颤」，以及自动层判定该音无颤音时的「自动·不颤」。「清除效果」将音符交还自动层。</p>
+      <figure class="fig">
+        <img src="../images/verify/editor-note-vibrato-source.png" alt="Note context menu showing the Auto badge and the derived vibrato values" loading="lazy">
+        <figcaption><span data-lang="en">The menu shows the audible values. <strong>Auto</strong> marks values derived by the auto layer; moving any slider copies them onto the note as <strong>Manual</strong>.</span><span data-lang="zh">菜单显示实际听到的值。<strong>自动</strong>表示由自动层派生；拖动任一滑块即将其写入音符并标记为<strong>手动</strong>。</span></figcaption>
+      </figure>
+      <table class="doc-table">
+        <thead>
+          <tr>
+            <th><span data-lang="en">Parameter</span><span data-lang="zh">参数</span></th>
+            <th><span data-lang="en">Range</span><span data-lang="zh">范围</span></th>
+            <th><span data-lang="en">Description</span><span data-lang="zh">说明</span></th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><span data-lang="en"><strong>Depth</strong></span><span data-lang="zh"><strong>幅度</strong></span></td>
+            <td>0–200¢</td>
+            <td><span data-lang="en">Modulation amplitude in cents. 100¢ = one semitone.</span><span data-lang="zh">调制幅度，单位为音分。100¢ = 一个半音。</span></td>
+          </tr>
+          <tr>
+            <td><span data-lang="en"><strong>Rate</strong></span><span data-lang="zh"><strong>频率</strong></span></td>
+            <td>2.0–10.0 Hz</td>
+            <td><span data-lang="en">Oscillation frequency. Typical vocal vibrato is around 5–6 Hz.</span><span data-lang="zh">振荡频率。典型人声颤音约 5–6 Hz。</span></td>
+          </tr>
+          <tr>
+            <td><span data-lang="en"><strong>Start</strong></span><span data-lang="zh"><strong>起始点</strong></span></td>
+            <td>0–80%</td>
+            <td><span data-lang="en">Where vibrato begins within the note (0% = from the very start, 80% = near the end).</span><span data-lang="zh">颤音在音符内开始的相对位置（0% = 从音符最开头，80% = 接近末尾）。</span></td>
+          </tr>
+          <tr>
+            <td><span data-lang="en"><strong>Length</strong></span><span data-lang="zh"><strong>长度</strong></span></td>
+            <td>20–100%</td>
+            <td><span data-lang="en">How long the vibrato lasts, as a fraction of the remaining note after the start point.</span><span data-lang="zh">颤音持续的长度，占起始点之后音符剩余时长的比例。</span></td>
+          </tr>
+          <tr>
+            <td><span data-lang="en"><strong>Fade In</strong></span><span data-lang="zh"><strong>渐入</strong></span></td>
+            <td>0–100%</td>
+            <td><span data-lang="en">Vibrato amplitude fade-in ramp (0% = full depth immediately, 100% = linear ramp across the whole vibrato region). Prevents abrupt pitch jumps at the vibrato onset.</span><span data-lang="zh">颤音幅度的渐入比例（0% = 一开始即满幅度，100% = 整个颤音区间线性渐入）。避免颤音起始处出现突兀的音高跳变。</span></td>
+          </tr>
+        </tbody>
+      </table>
+      <ul>
+        <li><span data-lang="en"><strong>Presets</strong> — <em>Soft</em> / <em>Medium</em> / <em>Strong</em> apply common vibrato profiles in one click.</span><span data-lang="zh"><strong>预设</strong>——<em>柔和</em> / <em>中等</em> / <em>强烈</em>一键套用常用颤音参数组合。</span></li>
+        <li><span data-lang="en"><strong>Visual feedback</strong> — a small sine-wave marker is drawn at the top-left of notes with vibrato enabled, and the pitch curve in Pitch mode shows the actual oscillation.</span><span data-lang="zh"><strong>视觉反馈</strong>——启用颤音的音符左上角会绘制一个小正弦波标记，Pitch 模式下的音高曲线会显示实际振荡。</span></li>
+      </ul>
+      <div class="callout note">
+        <div class="callout-icon">ℹ️</div>
+        <div class="callout-body">
+          <p data-lang="en"><strong>Imported from Synthesizer V projects</strong> — note vibrato parameters in an <code>.svp</code> file are translated into the host's per-note vibrato: depth, rate, start, length and fade-in are converted from Synthesizer V's seconds / semitones / Hz values, and written back to <code>note.attributes</code> when saving as <code>.svp</code>. Only notes with explicit parameters are imported, so an automatically generated Synthesizer V vibrato will not double up with the host's auto pitch layer. Group-level vibrato envelopes, the starting phase and the fade-out have no host equivalent and are reported as warnings on import. The depth (0–200¢) and rate (2–10 Hz) ranges below are also the ranges enforced by the automation interface.</p>
+          <p data-lang="zh"><strong>从 Synthesizer V 工程导入</strong>——<code>.svp</code> 文件中的音符颤音参数会转译为宿主的逐音符颤音：幅度、频率、起始点、长度与渐入由 Synthesizer V 的秒 / 半音 / Hz 换算而来，另存为 <code>.svp</code> 时写回 <code>note.attributes</code>。只导入显式设置了参数的音符，避免 Synthesizer V 自动生成的颤音与宿主的自动音高层叠加成双重颤音。组级颤音包络、起始相位与渐出在宿主中没有承载，导入时逐类告警。下表的幅度（0–200¢）与频率（2–10 Hz）范围，同时也是自动化接口校验时采用的范围。</p>
+        </div>
+      </div>
+
+      <h3>
+        <span data-lang="en">Fade In / Fade Out</span>
+        <span data-lang="zh">渐强 / 渐弱</span>
+      </h3>
+      <p data-lang="en">Fade applies a per-note volume envelope: <strong>Fade In</strong> ramps the note's volume from 0 → 1 over the given duration at the note's start; <strong>Fade Out</strong> ramps 1 → 0 at the note's end. This is applied as a post-processing gain on top of the synthesized audio, in both real-time preview and WAV export.</p>
+      <p data-lang="zh">渐入渐出对单个音符施加音量包络：<strong>渐强</strong>在音符起始处将音量从 0 → 1 渐变；<strong>渐弱</strong>在音符末尾将音量从 1 → 0 渐变。该效果作为后处理增益叠加在合成音频之上，实时预览与 WAV 导出均生效。</p>
+      <table class="doc-table">
+        <thead>
+          <tr>
+            <th><span data-lang="en">Parameter</span><span data-lang="zh">参数</span></th>
+            <th><span data-lang="en">Range</span><span data-lang="zh">范围</span></th>
+            <th><span data-lang="en">Description</span><span data-lang="zh">说明</span></th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><span data-lang="en"><strong>Fade In</strong></span><span data-lang="zh"><strong>渐强</strong></span></td>
+            <td>0–500 ms</td>
+            <td><span data-lang="en">Fade-in duration at the note's start. 0 = no fade-in.</span><span data-lang="zh">音符起始处的渐入时长。0 = 无渐入。</span></td>
+          </tr>
+          <tr>
+            <td><span data-lang="en"><strong>Fade Out</strong></span><span data-lang="zh"><strong>渐弱</strong></span></td>
+            <td>0–500 ms</td>
+            <td><span data-lang="en">Fade-out duration at the note's end. 0 = no fade-out.</span><span data-lang="zh">音符末尾的渐出时长。0 = 无渐出。</span></td>
+          </tr>
+        </tbody>
+      </table>
+      <ul>
+        <li><span data-lang="en"><strong>Presets</strong> — <em>Fade In</em> / <em>Fade Out</em> / <em>Both</em> apply common fade profiles in one click.</span><span data-lang="zh"><strong>预设</strong>——<em>渐强</em> / <em>渐弱</em> / <em>渐入渐出</em>一键套用常用渐变组合。</span></li>
+        <li><span data-lang="en"><strong>Visual feedback</strong> — a semi-transparent triangle is drawn at the left edge (fade in) and/or right edge (fade out) of the note, sized proportionally to the fade duration.</span><span data-lang="zh"><strong>视觉反馈</strong>——音符左边缘（渐入）和 / 或右边缘（渐出）会绘制半透明三角形，宽度按渐变时长比例缩放。</span></li>
+      </ul>
+
+      <h3>
+        <span data-lang="en">Other Menu Actions</span>
+        <span data-lang="zh">其他菜单操作</span>
+      </h3>
+      <ul>
+        <li><span data-lang="en"><strong>Clear Effects</strong> — disables vibrato and resets both fade durations to 0 for all targeted notes.</span><span data-lang="zh"><strong>清除效果</strong>——对所有目标音符关闭颤音，并将两个渐变时长重置为 0。</span></li>
+        <li><span data-lang="en"><strong>Kanji Settings</strong> — appears only when a single kanji / kana-group note is right-clicked; opens the Kanji Settings menu (same as right-clicking the group bracket).</span><span data-lang="zh"><strong>汉字设置</strong>——仅在右键单个汉字 / 假名分组音符时出现；打开汉字设置菜单（与右键分组连接线效果相同）。</span></li>
+        <li><span data-lang="en"><strong>Undo / Redo</strong> — all vibrato and fade adjustments support full undo/redo. Slider drags commit one history entry when you release the slider (the <em>change</em> event), while live dragging updates the preview without spamming history.</span><span data-lang="zh"><strong>撤销 / 重做</strong>——所有颤音与渐变调整均支持完整撤销 / 重做。拖动滑块时实时预览不入历史，松开滑块（<em>change</em> 事件）时提交一条历史记录。</span></li>
+      </ul>
+      <div class="callout note">
+        <div class="callout-icon">ℹ️</div>
+        <div class="callout-body">
+          <p data-lang="en"><strong>Compatibility with pitch curves</strong> — vibrato is an additive pitch modulation layered on top of the pitch curve, so it works alongside anchor points and brush strokes. If a note has no custom pitch curve, vibrato modulates around the note's base MIDI pitch (and the note will be treated as having a customized pitch curve so that F0 data is generated for synthesis). Enabling, disabling, or changing vibrato on a note automatically invalidates the synthesis cache for that fragment, so the next preview reflects the new vibrato.</p>
+          <p data-lang="zh"><strong>与音高曲线的兼容性</strong>——颤音是叠加在音高曲线之上的音高调制，因此可与锚点、画笔笔触共存。若音符没有自定义音高曲线，颤音会围绕音符的基础 MIDI 音高振荡（该音符会被视为已自定义音高曲线，从而为其生成 F0 数据用于合成）。启用、关闭或修改音符颤音会自动使该分片的合成缓存失效，下一次预览将反映新的颤音。</p>
+          <p data-lang="en"><strong>Backward compatibility</strong> — old projects created before vibrato/fade support are automatically normalized on load. Any pre-existing pitch curve data is preserved; vibrato and fade parameters default to disabled (no effect) unless explicitly set.</p>
+          <p data-lang="zh"><strong>向后兼容</strong>——在支持颤音/渐变之前创建的旧项目在加载时会自动归一化。已有的音高曲线数据会被保留；颤音和渐变参数默认为禁用（无效果），除非显式设置。</p>
+        </div>
+      </div>
+
+      <nav class="doc-pager">
+        <a href="fragment-editor-midi.html">
+          <div class="pager-card">
+            <div class="pager-label" data-i18n="pager.prev">Previous</div>
+            <div class="pager-title"><span data-lang="en">MIDI &amp; Lyrics</span><span data-lang="zh">MIDI 与歌词</span></div>
+          </div>
+        </a>
+        <a href="fragment-editor-controls.html" class="next">
+          <div class="pager-card">
+            <div class="pager-label" data-i18n="pager.next">Next</div>
+            <div class="pager-title"><span data-lang="en">Controls &amp; Tracks</span><span data-lang="zh">参数与音轨</span></div>
+          </div>
+        </a>
+      </nav>
+    </main>
+
+    <aside class="docs-toc scrollbar-thin">
+      <div class="toc-title" data-i18n="toc.title">On this page</div>
+      <div data-toc></div>
+    </aside>
+  </div>
+
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <div class="footer-links">
+        <a href="../index.html" data-i18n="footer.docs">Documentation</a>
+        <a href="faq.html" data-i18n="footer.help">Help &amp; FAQ</a>
+        <a href="https://github.com/Henley04/SXSEditor" target="_blank" rel="noopener" data-i18n="footer.github">GitHub Repository</a>
+        <a href="https://gitcode.com/qq_50331623/SXSEditor" target="_blank" rel="noopener" data-i18n="footer.gitcode">GitCode Mirror</a>
+        <a href="https://github.com/Henley04/SXSEditor/issues" target="_blank" rel="noopener" data-i18n="footer.issues">Issue Tracker</a>
+      </div>
+      <div class="footer-copy" data-i18n="footer.copy">© 2026 SXSEditor. MIT License.</div>
+    </div>
+  </footer>
+
+  <button class="back-to-top" data-back-to-top type="button" aria-label="Back to top">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M18 15l-6-6-6 6"/></svg>
+  </button>
+
+  <script src="../js/i18n.js"></script>
+  <script src="../js/docs-nav.js"></script>
+  <script src="../js/layout.js"></script>
+</body>
+</html>
