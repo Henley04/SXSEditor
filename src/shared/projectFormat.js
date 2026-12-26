@@ -94,6 +94,34 @@ export function checkProjectHeader(obj, currentVersion = PROJECT_FORMAT_VERSION)
   return { action: 'ok', reason: 'same', version, unknownFeatures };
 }
 
+function isPlainObject(v) {
+  return v !== null && typeof v === 'object' && Object.prototype.toString.call(v) === '[object Object]';
+}
+
+function isObjectArray(value) {
+  return Array.isArray(value) && value.every(isPlainObject);
+}
+
+/**
+ * 装载前只查结构，不用插件的宽容归一化：把损坏的轨道列表换成 [] 再保存会丢数据。
+ * 旧工程可以省略部分字段；版本、BPM、拍号及重复 ID 仍由各自的兼容逻辑处理。
+ */
+export function hasProjectDocumentShape(raw) {
+  if (!isPlainObject(raw)) return false;
+  const { project, singers, fragments } = raw;
+  if (project === undefined && singers === undefined && fragments === undefined) return false;
+  if (project !== undefined && !isPlainObject(project)) return false;
+  if (singers !== undefined && !isObjectArray(singers)) return false;
+  if (fragments !== undefined) {
+    if (!Array.isArray(fragments)) return false;
+    for (const fragment of fragments) {
+      if (!isPlainObject(fragment)) return false;
+      if (fragment.notes != null && !isObjectArray(fragment.notes)) return false;
+    }
+  }
+  return true;
+}
+
 // ---------------------------------------------------------------------------
 // 插件产出的工程文档
 // ---------------------------------------------------------------------------
@@ -143,10 +171,6 @@ const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const EMBEDDED_AUDIO_KEYS = new Set(['wavBase64']);
 
 const TIME_SIGNATURE_DENOMS = new Set([1, 2, 4, 8, 16, 32]);
-
-function isPlainObject(v) {
-  return v !== null && typeof v === 'object' && Object.prototype.toString.call(v) === '[object Object]';
-}
 
 /**
  * 把插件给的对象收敛成"可安全进入宿主"的纯 JSON 结构。

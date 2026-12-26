@@ -449,6 +449,31 @@ describe('流式播放自然结束的收尾与 bpm 兜底', () => {
       .to.be.closeTo(1, 0.05);
   });
 
+  it('playAll 将 VOL 快照发给流式混音，顺序播放在首音符补零后施加相同包络', async () => {
+    const singer = trackManager.addSinger({ id: 's-end', type: 'singer' });
+    const volume = { keyframes: [{ time: 0, value: 0, smoothness: 50 }, { time: 2, value: 1 }] };
+    trackManager.addFragment({
+      id: 'vol', singerId: singer.id, startTime: 2, duration: 2, envelopes: { volume },
+      notes: [{ id: 'n', start: 0.5, duration: 1, pitch: 60, lyric: 'a' }],
+    });
+    installStreamingElectronApi(SR * 2);
+    const stream = sinon.spy(global.window.electronAPI, 'synthesizeMultiStreaming');
+    await ap.playAll();
+    const [request] = stream.firstCall.args[0].fragments;
+    expect(request.volumeEnvelope.keyframes[0]).to.deep.equal(volume.keyframes[0]);
+    expect(request.volumeEnvelope.keyframes[0]).not.to.equal(volume.keyframes[0]);
+    expect(request.options).not.to.have.property('volumeEnvelope');
+    ap.stopPlayback();
+
+    const raw = new Float32Array(SR / 2).fill(0.5);
+    global.window.electronAPI.getSettings = async () => ({ previewDiffStepChunkEnabled: false });
+    global.window.electronAPI.synthesizeSVS = async () => raw;
+    await ap.playAll();
+    expect(state.currentAudioData[30000]).to.be.closeTo(0.5 * 0.203125, 1e-6);
+    expect(state.trackSegments[0].audio[6000]).to.equal(state.currentAudioData[30000]);
+    expect(raw[0]).to.equal(0.5);
+  });
+
   it('P2: bpm=0 的工程（文件可写入）内容末尾仍为有限值且能正常收尾', async () => {
     state.project = { bpm: 0 };
     addVocalAndLongAccompaniment();

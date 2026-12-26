@@ -71,17 +71,23 @@ export function overlapEpsFor(spanA, spanB) {
 export function computeInactiveNoteIds(notes) {
   const inactive = new Set();
   const activeRanges = []; // 已激活 note 的时间区间
+  let latestEnd = -Infinity;
   for (const n of notes) {
     const nEnd = n.start + n.duration;
     let overlapped = false;
-    for (const r of activeRanges) {
-      // 容差内相接（含 float32 舍入造成的"假重叠"）视为不重叠；
-      // 容差按较窄区间收缩，退化音符仍能被真实重叠检出。
-      const eps = overlapEpsFor(n.duration, r.end - r.start);
-      if (n.start < r.end - eps && nEnd > r.start + eps) { overlapped = true; break; }
+    // 顺序、不重叠的音符无需回扫。乱序或可能重叠时仍按插入顺序和原容差判定。
+    if (n.start < latestEnd) {
+      for (const r of activeRanges) {
+        const eps = overlapEpsFor(n.duration, r.end - r.start);
+        if (n.start < r.end - eps && nEnd > r.start + eps) { overlapped = true; break; }
+      }
     }
-    if (overlapped) inactive.add(n.id);
-    else activeRanges.push({ start: n.start, end: nEnd });
+    if (overlapped) {
+      inactive.add(n.id);
+    } else {
+      activeRanges.push({ start: n.start, end: nEnd });
+      if (nEnd > latestEnd) latestEnd = nEnd;
+    }
   }
   return inactive;
 }

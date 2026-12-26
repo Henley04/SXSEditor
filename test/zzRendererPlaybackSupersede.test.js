@@ -24,9 +24,12 @@ if (!global.requestAnimationFrame) {
   global.requestAnimationFrame = (cb) => global.window.requestAnimationFrame(cb);
   global.cancelAnimationFrame = (id) => global.window.cancelAnimationFrame(id);
 }
+global.Node = global.window.Node;
 
 const { state, dom, trackManager } = require('../src/renderer/state.js');
-const { playAll, stopPlayback } = require('../src/renderer/audioPlayback.js');
+const { playAll, playFromCursor, refreshPreviewSettings, stopPlayback } = require('../src/renderer/audioPlayback.js');
+const { getPreviewStatus, setPreviewStatus } = require('../src/shared/previewStatus.js');
+const { markDirty } = require('../src/renderer/projectManager.js');
 const { TRANSPORT, setTransport, getTransportState } = require('../src/renderer/transport.js');
 
 /** 造一个可观测的假 AudioBufferSourceNode */
@@ -101,6 +104,10 @@ function resetState() {
   state.isPlaying = false;
   state.playbackPauseOffset = 0;
   state.currentAudioData = null;
+  state.currentAudioSignature = null;
+  state.trackSegments = [];
+  state.trackSegmentsReady = false;
+  setPreviewStatus('idle');
   state.currentAudioChannels = null;
   state.currentAudioBuffer = null;
   state.streamingSources = [];
@@ -199,6 +206,7 @@ describe('renderer playAll — 推理进行中再次播放', () => {
     const pending = playAll();
     await initCalled;
     expect(getTransportState(), '加载阶段必须可见').to.equal(TRANSPORT.LOADING);
+    expect(getPreviewStatus()).to.equal('loading');
 
     stopPlayback();
     expect(getTransportState()).to.equal(TRANSPORT.IDLE);
@@ -208,6 +216,7 @@ describe('renderer playAll — 推理进行中再次播放', () => {
     releaseInit({ success: true });
     await pending;
 
+    expect(getPreviewStatus()).to.equal('idle');
     expect(calls.synth, '加载完成后旧会话不得发起推理').to.equal(0);
     expect(state.isSynthesizing).to.equal(false);
     expect(state.isPlaying).to.equal(false);
@@ -217,6 +226,7 @@ describe('renderer playAll — 推理进行中再次播放', () => {
 
   it('加载中停止后立刻重新播放：新会话照常推理，旧会话不再插手', async () => {
     const { calls, initCalled, releaseInit } = installPendingInit();
+    global.__sinonSandbox.stub(require('../src/alertDialog.js'), 'showAlertDialog');
     // jsdom 没有 index.html 里的复选框，这个字段只被读取 checked。
     dom.autoShiftCheck = { checked: false };
     // 走流式路径：空 chunk 结果不会触发真实 AudioContext（jsdom 没有 WebAudio）。
@@ -232,8 +242,118 @@ describe('renderer playAll — 推理进行中再次播放', () => {
 
     expect(calls.synth, '只有新会话允许发起一次推理').to.equal(1);
     expect(state.isSynthesizing).to.equal(false);
+    expect(getPreviewStatus(), '空音频不是可用的渲染结果').to.equal('error');
     expect(getTransportState()).to.equal(TRANSPORT.IDLE);
     stopPlayback(); // 清掉流式 watchdog，避免 timer 泄漏到后续用例
+  });
+
+  it('keeps inference visible while streaming and only marks a reusable result ready', async () => {
+    const started = Promise.withResolvers();
+    const finish = Promise.withResolvers();
+    let chunk, progress, chunkId, progressId;
+    installElectronApi({
+      onSVSChunkAudio: (fn, id) => { chunk = fn; chunkId = id; return () => {}; },
+      onSVSProgress: (fn, id) => { progress = fn; progressId = id; return () => {}; },
+      synthesizeMultiStreaming: ({ synthesisId }) => { started.resolve(synthesisId); return finish.promise; },
+    });
+    dom.autoShiftCheck = { checked: false };
+    addOneFragment();
+    installFakeAudioContext();
+    const pending = playAll();
+    const id = await started.promise;
+    expect(id).to.be.a('string').and.not.empty;
+    expect(chunkId).to.equal(id);
+    expect(progressId).to.equal(id);
+    const audio = new Float32Array(24000).fill(0.1);
+    await chunk({ audio, sampleOffset: 0, sampleEnd: audio.length });
+    progress(100);
+    expect(getTransportState()).to.equal(TRANSPORT.PLAYING);
+    expect(getPreviewStatus()).to.equal('inferring');
+    finish.resolve({ audio, segments: [{ trackId: 's-load-stop', audio, startSample: 0 }] });
+    await pending;
+    stopPlayback();
+    expect(state.trackSegmentsReady).to.equal(true);
+    expect(state.trackSegments[0].audio).to.equal(audio);
+    expect(getPreviewStatus()).to.equal('ready');
+    progress(4);
+    expect(getPreviewStatus()).to.equal('ready');
+    setPreviewStatus('idle');
+    await playFromCursor();
+    expect(getPreviewStatus()).to.equal('ready');
+    stopPlayback();
+    trackManager.getFragments()[0].notes[0].pitch++;
+    markDirty();
+    expect(getPreviewStatus()).to.equal('idle');
+  });
+
+  it('does not submit the next sequential fragment when a stopped request resolves', async () => {
+    const started = Promise.withResolvers();
+    const finish = Promise.withResolvers();
+    const synth = global.__sinonSandbox.stub().callsFake(() => { started.resolve(); return finish.promise; });
+    installElectronApi({ getSettings: async () => ({ previewDiffStepChunkEnabled: false }), synthesizeSVS: synth });
+    dom.autoShiftCheck = { checked: false };
+    addOneFragment();
+    trackManager.addFragment({
+      singerId: 's-load-stop', startTime: 4, duration: 4,
+      notes: [{ id: 'second', start: 0, duration: 1, pitch: 63, lyric: 'a' }],
+    });
+    const pending = playAll();
+    await started.promise;
+    stopPlayback();
+    finish.resolve(new Float32Array(24000));
+    await pending;
+    expect(synth.callCount).to.equal(1);
+    expect(state.currentAudioData).to.equal(null);
+    expect(getPreviewStatus()).to.equal('idle');
+  });
+
+  it('keeps a completed render if Stop interrupts device startup, until the model changes', async () => {
+    const opening = Promise.withResolvers();
+    const device = Promise.withResolvers();
+    const settings = { previewDiffStepChunkEnabled: false, audioOutputMode: 'exclusive', modelPrecision: 'fp32' };
+    const calls = installElectronApi({
+      getSettings: async () => ({ ...settings }),
+      synthesizeSVS: async () => new Float32Array(24000).fill(0.1),
+      audioPlay: () => { opening.resolve(); return device.promise; },
+    });
+    dom.autoShiftCheck = { checked: false };
+    addOneFragment();
+    const pending = playAll();
+    await opening.promise;
+    expect(getPreviewStatus()).to.equal('ready');
+    stopPlayback();
+    device.resolve({ success: true });
+    await pending;
+    expect(calls.cancel).to.equal(0);
+    expect(state.isPlaying).to.equal(false);
+    expect(getPreviewStatus()).to.equal('ready');
+    settings.modelPrecision = 'fp16';
+    await refreshPreviewSettings();
+    expect(getPreviewStatus()).to.equal('idle');
+    expect(state.pipelineInitialized).to.equal(false);
+  });
+
+  it('discards a stream stopped during the final IPC delivery turn', async () => {
+    const started = Promise.withResolvers();
+    const finish = Promise.withResolvers();
+    installElectronApi({
+      synthesizeMultiStreaming: () => { started.resolve(); return finish.promise; },
+    });
+    dom.autoShiftCheck = { checked: false };
+    addOneFragment();
+    state.playbackPauseOffset = 0.5;
+    const audio = installFakeAudioContext();
+    const pending = playAll();
+    await started.promise;
+    finish.resolve(new Float32Array(24000));
+    // The invoke continuation runs first, then Stop, before the queued timers.
+    await Promise.resolve();
+    stopPlayback();
+    await pending;
+    expect(state.currentAudioData).to.equal(null);
+    expect(state.currentAudioSignature).to.equal(null);
+    expect(audio.sourceCount).to.equal(0);
+    expect(getPreviewStatus()).to.equal('idle');
   });
 
   it('停止后迟到的流式 chunk 不得重启播放头与重复播放', async () => {

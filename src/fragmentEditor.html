@@ -7,29 +7,6 @@
   </head>
   <body>
     <div id="app">
-      <!-- Loading overlay -->
-      <div id="model-loading-overlay" role="alert" aria-live="polite">
-        <div class="loading-content">
-          <div class="loading-spinner"></div>
-          <div class="loading-text" data-i18n="fragment.loadingModel">正在加载推理模型，请稍候...</div>
-          <!-- 主进程其实一直在推 svs:loadProgress（stage/percent/current/total），
-               之前没人订阅，遮罩只能干等。这里接上：进度条 + 阶段 + 文件计数。
-               没有进度事件时（旧后端 / CLI）这行保持隐藏，退回"已等待 N 秒"。 -->
-          <div class="loading-progress" id="model-loading-progress" hidden>
-            <div class="loading-progress-track">
-              <div class="loading-progress-fill" id="model-loading-progress-fill"></div>
-            </div>
-            <div class="loading-progress-meta" id="model-loading-progress-meta"></div>
-          </div>
-          <div class="loading-elapsed" id="model-loading-elapsed"></div>
-          <!-- 真取消做不到（主进程的 init 没有中止通道），但"继续在前台干等"不该是
-               唯一选项：音符编辑不依赖模型，用户可以先把音符改完。 -->
-          <button type="button" id="btn-loading-background" class="loading-background"
-                  data-i18n="fragment.loadingBackground"
-                  data-i18n-title="fragment.loadingBackgroundHint">先在后台加载</button>
-        </div>
-      </div>
-
       <!-- Toolbar -->
       <div id="toolbar">
       <div class="toolbar-group">
@@ -95,6 +72,7 @@
         </div>
         <div id="right-content">
           <div id="piano-roll-container">
+            <div id="preview-line" aria-hidden="true"></div>
             <!-- a11y(U3)：钢琴卷帘是可交互画布（选音符、拖拽、缩放），role="img" 会
                  让读屏把它当成静态图片。改为 role="application" + tabindex 让键盘可
                  达，并用 aria-live 容器播报音符数与选中状态。 -->
@@ -211,9 +189,13 @@
 
       <!-- Status bar -->
       <div id="statusbar" class="statusbar">
-        <div class="s-item" id="status-model"><span class="led" id="status-model-led"></span><span id="status-model-text" data-i18n="fragment.statusReady">Ready</span></div>
-        <div class="s-div"></div>
-        <div class="s-item"><span class="led led-accent"></span><span data-i18n="fragment.statusPipeline">推理管线</span></div>
+        <div id="preview-status" class="preview-status">
+          <button type="button" id="preview-models" data-icon="sliders" data-icon-size="14"
+                  data-i18n="preview.models" data-i18n-title="resourceManager.title">模型</button>
+          <span id="preview-status-text"></span>
+          <button type="button" id="preview-retry" data-i18n="resourceManager.retry" hidden>重试</button>
+          <span id="preview-announcement" class="sr-only" role="status" aria-atomic="true"></span>
+        </div>
         <div class="s-div"></div>
         <div class="s-item"><span data-i18n="fragment.statusSampleRate">采样率</span> <b>24kHz</b></div>
         <div class="s-right">

@@ -22,6 +22,7 @@ function installDom() {
   document.body.innerHTML =
     '<div id="piano-roll-wrap"><canvas id="piano-roll"></canvas></div>' +
     '<canvas id="piano-keys"></canvas>';
+  cr = require('../src/fragmentEditor/canvasRenderer');
   // canvasRenderer 在模块加载时绑定了某个 canvas 节点；全量跑时该节点可能已被
   // 别的测试文件替换出文档。把它的绑定节点换回来，render() 才不会因 detached 提前返回。
   const live = document.getElementById('piano-roll');
@@ -55,10 +56,7 @@ function staticStrokeCount() {
 
 describe('钢琴卷帘静态层缓存 — 分页跟随期间不重建', () => {
   before(() => {
-    // 先 require 让模块绑定到当前文档里的 canvas 节点，再 installDom 用
-    // replaceWith 把它换回文档（应对全量跑时模块被其他测试文件先加载的情况）。
     state = require('../src/fragmentEditor/state');
-    cr = require('../src/fragmentEditor/canvasRenderer');
     installDom();
     cr.invalidateLayoutCache();
     installSyncRaf();
@@ -75,6 +73,21 @@ describe('钢琴卷帘静态层缓存 — 分页跟随期间不重建', () => {
     state.setScrollY(0);
     cr.invalidateStaticCache();
     cr.ctx.__reset();
+  });
+
+  it('9/8：缩放后跨页的小节号和格线以缓存带起点为基准', () => {
+    cr.render();
+    lastBlittedStatic().getContext('2d').__reset();
+    state.setCurrentProject({ bpm: 120, timeSignature: [9, 8] });
+    state.setZoomX(0.75); // 60px/拍；第二页从第 15 拍开始
+    state.setScrollX(W + 15);
+    cr.render();
+    const grid = lastBlittedStatic().getContext('2d');
+    const labels = grid.__ops('fillText').slice(0, 3).map(({ args }) => args.slice(0, 2));
+    expect(labels).to.deep.equal([['5', 180], ['6', 450], ['7', 720]]);
+    const xs = grid.__ops('moveTo').map(({ args }) => args[0]);
+    expect(xs).to.include.members([420, 450, 480]);
+    expect(xs.filter(x => x === 720)).to.have.length(1);
   });
 
   it('页内小步滚动：静态网格不重建', () => {

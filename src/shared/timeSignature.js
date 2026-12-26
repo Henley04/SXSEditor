@@ -41,6 +41,25 @@ export function isMeasureBoundary(beat, beatsPerMeasure) {
 }
 
 /**
+ * 在拍区间内分别枚举整拍和小节线。小节线按小节序号定位，不能靠筛选整拍：
+ * 例如 9/8 的第 2 小节起于 4.5 拍，第 3 小节起于 9 拍（只画一次）。
+ * draw(beat, measureNumber) 的小节号从 1 开始，普通拍线传 0。
+ */
+export function forEachGridLine(firstBeat, lastBeat, beatsPerMeasure, showBeats, draw) {
+  if (!(beatsPerMeasure > 0) || !Number.isFinite(beatsPerMeasure) || !Number.isFinite(lastBeat)) return;
+  if (showBeats) {
+    for (let beat = Math.max(0, Math.ceil(firstBeat)); beat <= lastBeat; beat++) {
+      if (!isMeasureBoundary(beat, beatsPerMeasure)) draw(beat, 0);
+    }
+  }
+  const firstBar = Math.max(0, Math.ceil(firstBeat / beatsPerMeasure - 1e-9));
+  const lastBar = Math.floor(lastBeat / beatsPerMeasure + 1e-9);
+  for (let bar = firstBar; bar <= lastBar; bar++) {
+    draw(bar * beatsPerMeasure, bar + 1);
+  }
+}
+
+/**
  * 拍位置对应的小节号（从 1 开始）。
  * @param {number} beat
  * @param {number} beatsPerMeasure

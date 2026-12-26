@@ -207,6 +207,27 @@ describe('分片编辑器播放会话（结构性根因回归）', () => {
     global.window.electronAPI = undefined;
   });
 
+  it('applies VOL at the same fragment beat for a later chunk, full replay and exclusive output', async () => {
+    setup();
+    const original = state.getEnvelopes();
+    state.setEnvelopes({ volume: { keyframes: [{ time: 0, value: 0 }, { time: 2, value: 1 }] } });
+    const pcm = new Float32Array(SAMPLE_RATE).fill(0.1);
+    try {
+      const stream = sessionModule.createSession('stream');
+      stream.beginStreaming();
+      stream.pushChunk(chunkAt(0.5, 0.5, false));
+      await stream.drain();
+      expect(ctx.sources[0].buffer.getChannelData(0)[0]).to.be.closeTo(0.05, 1e-6);
+      await sessionModule.createSession('full').playFullBuffer(pcm);
+      expect(ctx.sources.at(-1).buffer.getChannelData(0)[SAMPLE_RATE / 2]).to.be.closeTo(0.05, 1e-6);
+      await sessionModule.createSession('exclusive').playExclusive(pcm);
+      expect(electronAPI.audioPlay.firstCall.args[0][SAMPLE_RATE / 2]).to.be.closeTo(0.05, 1e-6);
+      expect(pcm[SAMPLE_RATE / 2]).to.be.closeTo(0.1, 1e-6);
+    } finally {
+      state.setEnvelopes(original);
+    }
+  });
+
   it('冷启动：invoke 回执先于首块处理 → inferenceDone 不被 activate 抹掉，播完不挂死', async () => {
     setup({ cold: true });
     playPromise = audioPlayback.playFragment();

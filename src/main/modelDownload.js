@@ -11,6 +11,7 @@ const { checkMissingFilesAsync, deleteModelFiles, downloadMissingFiles, DEFAULT_
 const { createModelDownloadWindow, getModelDownloadWindow, getMainWindow } = require('./windowManager');
 const { safeHandle } = require('./ipcSafe');
 const { IPC_CHANNELS } = require('../shared/ipcChannels');
+const { usesSoulX } = require('../shared/pipelineDecision');
 
 // W5: Per-download-key AbortController map. Replaces the single shared
 // `downloadAbortController` global so concurrent downloads (main/JP/SiFiGAN)
@@ -322,8 +323,8 @@ async function startJpModelDownload(precision, revision) {
 }
 
 async function checkAndDownloadModels() {
+  const settings = loadSettings();
   if (require('electron').app.isPackaged) {
-    const settings = loadSettings();
     if (settings.modelDir && typeof settings.modelDir === 'string' && isPathAllowed(settings.modelDir)) {
       try {
         fs.mkdirSync(settings.modelDir, { recursive: true });
@@ -334,8 +335,10 @@ async function checkAndDownloadModels() {
     }
   }
 
+  if (!usesSoulX(settings.inferenceProvider)) return;
+
   const modelDir = getModelDir();
-  const precision = loadSettings().modelPrecision || DEFAULT_PRECISION;
+  const precision = settings.modelPrecision || DEFAULT_PRECISION;
   console.log('[Main] Check model files, dir:', modelDir, 'precision:', precision);
   const { missing } = await checkMissingFilesAsync(modelDir, precision);
 

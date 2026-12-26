@@ -87,6 +87,7 @@ Commands:
                            --steps <N>        diffusion steps (default 4)
                            --notes <json>     notes JSON string
                            --bpm <N>          tempo (default 120)
+                           --singer <file.sxssinger>  required for FCSinger
   synth-project   Synthesize a real .sxsproj window (with its singer reference)
                   and print the execution provider actually used.
                   Options: --file <project.sxsproj>   required
@@ -398,13 +399,32 @@ function cmdSettings() {
   }
 }
 
+function createCliPipeline(settings, modelDir, overrides = {}) {
+  if (settings.inferenceProvider === 'fcsinger') {
+    return require('./svsFrontend').createFCSingerFrontend(settings);
+  }
+  const { OnnxSVSPipeline } = require('../inference/pipeline');
+  return new OnnxSVSPipeline(modelDir, {
+    deviceId: settings.preferredDeviceId ?? settings.deviceId ?? undefined,
+    deviceMode: settings.deviceMode || 'smart',
+    preferredDeviceType: settings.preferredDeviceType || undefined,
+    modelDeviceMapping: settings.modelDeviceMapping || undefined,
+    modelPrecision: settings.modelPrecision || 'fp32',
+    ...overrides,
+  });
+}
+
 async function cmdInitPipeline() {
   section('SVS Pipeline Init');
-  const { OnnxSVSPipeline } = require('../inference/pipeline');
   const { getModelDir } = require('./modelDir');
   const { loadSettings } = require('./settings');
 
   const settings = loadSettings();
+  if (settings.inferenceProvider === 'fcsinger') {
+    await require('../inference/fcsinger/render').checkFCSinger();
+    log('[OK] FCSinger offline files found. The runtime loads weights on synthesis.');
+    return 0;
+  }
   const modelDir = getModelDir();
   const modelPrecision = settings.modelPrecision || 'fp32';
   log(`modelDir     : ${modelDir}`);
@@ -414,13 +434,7 @@ async function cmdInitPipeline() {
   log(`preferredType: ${settings.preferredDeviceType || 'N/A'}`);
 
   const t0 = Date.now();
-  const pipeline = new OnnxSVSPipeline(modelDir, {
-    deviceId: settings.preferredDeviceId ?? settings.deviceId ?? undefined,
-    deviceMode: settings.deviceMode || 'smart',
-    preferredDeviceType: settings.preferredDeviceType || undefined,
-    modelDeviceMapping: settings.modelDeviceMapping || undefined,
-    modelPrecision,
-  });
+  const pipeline = createCliPipeline(settings, modelDir);
 
   try {
     await pipeline.init();
@@ -442,36 +456,41 @@ async function cmdInitPipeline() {
 
 async function cmdSynth(opts) {
   section('Synth Test');
-  const { OnnxSVSPipeline, SAMPLE_RATE } = require('../inference/pipeline');
+  const { SAMPLE_RATE } = require('../inference/shared/constants');
   const { getModelDir } = require('./modelDir');
   const { loadSettings } = require('./settings');
 
   const settings = loadSettings();
-  const modelDir = getModelDir();
+  const fc = settings.inferenceProvider === 'fcsinger';
+  const modelDir = fc ? null : getModelDir();
   const modelPrecision = settings.modelPrecision || 'fp32';
   const steps = opts.steps || 4;
   const bpm = parsePositiveBpm(opts.bpm) ?? 120;
 
-  // 默认 2 个音符（中文音素），agent 可通过 --notes 覆盖
+  let reference;
+  if (fc) {
+    if (!opts.singer) { logErr('FCSinger requires --singer <file.sxssinger>'); return 2; }
+    const { buildSingerEditPayload } = require('../shared/singerFileEdit');
+    const singer = buildSingerEditPayload(fs.readFileSync(opts.singer, 'utf8'), opts.singer);
+    if (!singer.ok) { logErr(singer.error); return 2; }
+    reference = singer.payload.wavBuffer;
+  }
   const defaultNotes = [
-    { pitch: 60, start: 0, duration: 1, lyric: 'zh_a1' },
-    { pitch: 64, start: 1, duration: 1, lyric: 'zh_a4' },
+    { pitch: 60, start: 0, duration: 1, lyric: fc ? 'a' : 'zh_a1' },
+    { pitch: 64, start: 1, duration: 1, lyric: fc ? 'i' : 'zh_a4' },
   ];
   const notes = opts.notes || defaultNotes;
 
-  log(`modelDir : ${modelDir}`);
-  log(`precision: ${modelPrecision}`);
+  if (fc) log('frontend : FCSinger');
+  else {
+    log(`modelDir : ${modelDir}`);
+    log(`precision: ${modelPrecision}`);
+    log(`steps    : ${steps}`);
+  }
   log(`bpm      : ${bpm}`);
-  log(`steps    : ${steps}`);
   log(`notes    : ${JSON.stringify(notes)}`);
 
-  const pipeline = new OnnxSVSPipeline(modelDir, {
-    deviceId: settings.preferredDeviceId ?? settings.deviceId ?? undefined,
-    deviceMode: settings.deviceMode || 'smart',
-    preferredDeviceType: settings.preferredDeviceType || undefined,
-    modelDeviceMapping: settings.modelDeviceMapping || undefined,
-    modelPrecision,
-  });
+  const pipeline = createCliPipeline(settings, modelDir);
 
   try {
     const tInit = Date.now();
@@ -481,7 +500,7 @@ async function cmdSynth(opts) {
     const tSynth = Date.now();
     let lastProgress = -1;
     const audio = await pipeline.synthesize(notes, bpm, {
-      nSteps: steps,
+      ...(fc ? { refAudioWavBuffer: reference, seed: opts.seed, pitchControl: opts.pitchControl } : { nSteps: steps }),
       onProgress: (p) => {
         if (p !== lastProgress) {
           lastProgress = p;
@@ -516,12 +535,12 @@ async function cmdSynth(opts) {
       log(`\nWAV written: ${opts.out} (${fmtBytes(wavBuf.length)})`);
     }
 
-    try { pipeline.dispose(); } catch (_) {}
     return 0;
   } catch (e) {
     logErr(`[FAIL] synth failed: ${e.stack || e.message}`);
-    try { pipeline.dispose(); } catch (_) {}
     return 1;
+  } finally {
+    pipeline.dispose?.();
   }
 }
 
@@ -538,12 +557,13 @@ async function cmdSynth(opts) {
 async function cmdSynthProject(opts) {
   section('Synth Project');
   if (!opts.file) { logErr('--file <project.sxsproj> is required'); return 2; }
-  const { OnnxSVSPipeline, SAMPLE_RATE } = require('../inference/pipeline');
+  const { SAMPLE_RATE } = require('../inference/shared/constants');
   const { getModelDir } = require('./modelDir');
   const { loadSettings } = require('./settings');
 
   const settings = loadSettings();
-  const modelDir = getModelDir();
+  const fc = settings.inferenceProvider === 'fcsinger';
+  const modelDir = fc ? null : getModelDir();
   const precision = opts.precision || settings.modelPrecision || 'fp32';
   const steps = opts.steps || 32;
 
@@ -559,7 +579,10 @@ async function cmdSynthProject(opts) {
   const singerPath = opts.singer || (singerMeta && singerMeta.singerFilePath) || null;
   let refAudioWavBuffer = null, refF0Data = null, refMidiNotes = null, refSingerData = null;
   let singerName = null, singerLanguage = null;
-  if (singerPath && fs.existsSync(singerPath)) {
+  if (fc && !opts.singer && singerMeta?.embeddedSingerData?.wavBase64) {
+    refAudioWavBuffer = Buffer.from(singerMeta.embeddedSingerData.wavBase64, 'base64');
+    log(`singer     : embedded ref=${fmtBytes(refAudioWavBuffer.length)}`);
+  } else if (singerPath && fs.existsSync(singerPath)) {
     const sj = JSON.parse(fs.readFileSync(singerPath, 'utf-8'));
     singerName = sj.singerName || path.basename(singerPath);
     singerLanguage = (sj.singerData && sj.singerData.language) || null;
@@ -568,6 +591,9 @@ async function cmdSynthProject(opts) {
     refMidiNotes = Array.isArray(sj.midiNotes) ? sj.midiNotes : null;
     refSingerData = sj.singerData && typeof sj.singerData === 'object' ? sj.singerData : null;
     log(`singer     : ${singerName} lang=${singerLanguage} ref=${refAudioWavBuffer ? fmtBytes(refAudioWavBuffer.length) : 'none'} f0=${refF0Data ? refF0Data.length : 0} midi=${refMidiNotes ? refMidiNotes.length : 0}`);
+  } else if (fc) {
+    logErr('FCSinger requires a singer reference in the project or --singer <file.sxssinger>');
+    return 2;
   } else {
     log(`singer     : none (${singerPath || 'no singerFilePath'}) → 无参考音色，只反映音符层面的误差`);
   }
@@ -598,8 +624,11 @@ async function cmdSynthProject(opts) {
   log(`window     : ${fromSec}s → ${toSec}s  (${(toSec - fromSec).toFixed(2)}s = ${(to - from).toFixed(2)} 拍 @${bpm}bpm)`);
   log(`notes      : ${notes.length} / ${allNotes.length}（全曲 ${(spanBeats * secPerBeat).toFixed(1)}s = ${spanBeats.toFixed(1)} 拍）`);
   log(`bpm        : ${bpm}`);
-  log(`precision  : ${precision}`);
-  log(`steps      : ${steps}  sampler=${opts.sampler || 'default'}  cfg=${Number.isFinite(opts.cfg) ? opts.cfg : 'default'}  rescale=${Number.isFinite(opts.cfgRescale) ? opts.cfgRescale : 'default'}  schedule=${opts.cfgSchedule || 'default'}  qdrift=${opts.qdrift === true}`);
+  if (fc) log('frontend   : FCSinger');
+  else {
+    log(`precision  : ${precision}`);
+    log(`steps      : ${steps}  sampler=${opts.sampler || 'default'}  cfg=${Number.isFinite(opts.cfg) ? opts.cfg : 'default'}  rescale=${Number.isFinite(opts.cfgRescale) ? opts.cfgRescale : 'default'}  schedule=${opts.cfgSchedule || 'default'}  qdrift=${opts.qdrift === true}`);
+  }
   if (opts.dryRun) { log('\n[dry-run] 未执行推理'); return 0; }
 
   // WinML 的 EP 选择读的是 globalThis.__SXS_SETTINGS_SNAPSHOT__（应用里由 svsWorker 注入）。
@@ -621,13 +650,9 @@ async function cmdSynthProject(opts) {
     globalThis.__SXS_SETTINGS_SNAPSHOT__.winmlEnabled = false;
     globalThis.__SXS_SETTINGS_SNAPSHOT__.nativeInferenceBackend = 'dml';
   }
-  log(`[ep] requested: winmlEnabled=${settings.winmlEnabled === true} backend=${settings.nativeInferenceBackend || 'auto'} preferredEp=${opts.winmlEp || settings.winmlPreferredEp || '(auto) NV TRT-RTX preferred'}${!opts.winmlEp && settings.winmlPreferredDevice ? '|' + settings.winmlPreferredDevice : ''}`);
+  if (!fc) log(`[ep] requested: winmlEnabled=${settings.winmlEnabled === true} backend=${settings.nativeInferenceBackend || 'auto'} preferredEp=${opts.winmlEp || settings.winmlPreferredEp || '(auto) NV TRT-RTX preferred'}${!opts.winmlEp && settings.winmlPreferredDevice ? '|' + settings.winmlPreferredDevice : ''}`);
 
-  const pipeline = new OnnxSVSPipeline(modelDir, {
-    deviceId: settings.preferredDeviceId ?? settings.deviceId ?? undefined,
-    deviceMode: settings.deviceMode || 'smart',
-    preferredDeviceType: settings.preferredDeviceType || undefined,
-    modelDeviceMapping: settings.modelDeviceMapping || undefined,
+  const pipeline = createCliPipeline(settings, modelDir, {
     modelPrecision: precision,
     japaneseVocalization: settings.japaneseVocalization || 'en-phonemes',
     inferenceProvider: settings.inferenceProvider || 'ortnode',
@@ -637,7 +662,7 @@ async function cmdSynthProject(opts) {
     const _tInit = Date.now();
     await pipeline.init();
     let eps = pipeline.sessionEPs || {};
-    log(`[ep] diffStep=${eps.diffStep || '?'}  vocoder=${eps.vocoder || '?'}`);
+    if (!fc) log(`[ep] diffStep=${eps.diffStep || '?'}  vocoder=${eps.vocoder || '?'}`);
 
     const synthOpts = {
       nSteps: steps,
@@ -686,7 +711,7 @@ async function cmdSynthProject(opts) {
     const durationSec = audio.length / SAMPLE_RATE;
     log(`\n[OK] ${synthMs}ms  samples=${audio.length}  ${durationSec.toFixed(3)}s @${SAMPLE_RATE}Hz  peak=${peak.toFixed(4)}  mean=${(sum / audio.length).toFixed(6)}`);
     eps = pipeline.sessionEPs || {};
-    log(`[ep] actually used: diffStep=${eps.diffStep || '?'}  vocoder=${eps.vocoder || '?'}`);
+    if (!fc) log(`[ep] actually used: diffStep=${eps.diffStep || '?'}  vocoder=${eps.vocoder || '?'}`);
 
     if (opts.out) {
       const { encodeWav } = require('../audio/wavEncoder');
@@ -703,12 +728,12 @@ async function cmdSynthProject(opts) {
       log(`WAV(f32) written: ${opts.outF32}`);
     }
 
-    try { pipeline.dispose(); } catch (_) {}
     return 0;
   } catch (e) {
     logErr(`[FAIL] synth-project failed: ${e.stack || e.message}`);
-    try { pipeline.dispose(); } catch (_) {}
     return 1;
+  } finally {
+    pipeline.dispose?.();
   }
 }
 

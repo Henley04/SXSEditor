@@ -1,5 +1,6 @@
 import { t, tOr } from '../i18n/index.js';
 import { setLabel } from '../icons/iconHelper.js';
+import { getPreviewStatus, setPreviewStatus } from '../shared/previewStatus.js';
 // pitchCurve 归一化：补齐 auto/bakedSegments 默认值，并保留未来字段
 import { normalizePitchCurve } from '../shared/pitchCurveState.js';
 import {
@@ -41,12 +42,12 @@ import {
   setFragmentDataReceived,
   getKanjiGroups, setKanjiGroups,
   setPostprocess, invalidateTimbreCache, getSelectedTimbreAnchors,
-  setFragmentAudioDataSignature,
 } from './state.js';
 import { PARAM_MODES } from './constants.js';
 import { normalizePostprocessState } from '../shared/postprocessCurves.js';
 import { render, resizeCanvases, computeInitialScrollY, convertExistingBrushSegmentsToAnchorPoints, resolvePhonemesFromPipeline, genNoteId } from './canvasRenderer.js';
 import { updateParamModeButtons, syncPostprocessUi, updateFragmentPlayButton } from './uiControls.js';
+import { invalidateFragmentPreview, refreshFragmentPreview } from './audioPlayback.js';
 import { normalizeTrackBackend } from './pluginEditorMode.js';
 import projectMeta from '../shared/projectMeta.js';
 
@@ -67,19 +68,24 @@ export function setupIpcHandlers() {
 
   const cleanupProgress = window.electronAPI.onFragmentSVSProgress((info) => {
     const data = info && typeof info === 'object' ? info : { progress: info };
-    const progress = Math.max(0, Math.min(100, Math.round(Number(data.progress) || 0)));
-    // 旧任务的迟到进度不得覆盖当前合成任务的按钮文案。
-    if (data.synthesisId && getFragmentSynthesisId()
-        && data.synthesisId !== getFragmentSynthesisId()) return;
+    if (!Number.isFinite(data.progress) || data.progress < 0 || data.progress > 100) return;
+    const progress = Math.round(data.progress);
+    if (data.synthesisId && data.synthesisId !== getFragmentSynthesisId()) return;
+    if (data.streamId && data.streamId !== getFragmentSynthesisId()) return;
 
+    // 导出不带预览 token；并发时只把明确属于后台预览的进度交给状态栏。
+    if (getFragmentIsExporting() && !data.synthesisId && !data.streamId) {
+      const btnExportFragment = document.getElementById('btn-export-fragment');
+      if (btnExportFragment) setLabel(btnExportFragment, t('fragment.exportingProgress', { progress }), { icon: 'download' });
+      return;
+    }
+    if (!getFragmentSynthesisId() || getPreviewStatus() !== 'inferring') return;
+    setPreviewStatus('inferring', progress);
     if (getFragmentIsSynthesizing()) {
       // 只更新状态，按钮文案统一由 updateFragmentPlayButton 派生；避免
       // IPC 回调直接写 DOM 后遗留陈旧"100%"。
       setFragmentSynthesisProgress(progress);
       updateFragmentPlayButton();
-    } else if (getFragmentIsExporting()) {
-      const btnExportFragment = document.getElementById('btn-export-fragment');
-      if (btnExportFragment) setLabel(btnExportFragment, t('fragment.exportingProgress', { progress }), { icon: 'download' });
     }
   });
   if (cleanupProgress) _ipcCleanups.push(cleanupProgress);
@@ -97,7 +103,10 @@ export function setupIpcHandlers() {
       const currentFragment = getCurrentFragment();
       if (currentFragment && currentFragment.id === fragmentId) {
         if (startTime !== undefined) currentFragment.startTime = startTime;
-        if (duration !== undefined) currentFragment.duration = duration;
+        if (duration !== undefined && duration !== currentFragment.duration) {
+          currentFragment.duration = duration;
+          invalidateFragmentPreview();
+        }
         applyRoutingChange(currentFragment, data);
         render();
       } else {
@@ -121,7 +130,10 @@ export function setupIpcHandlers() {
     const cleanup = window.electronAPI.onProjectSettingsChanged((data) => {
       const currentProject = getCurrentProject();
       if (currentProject) {
-        if (data.bpm !== undefined) currentProject.bpm = normalizeBpm(data.bpm, currentProject.bpm || 120);
+        if (data.bpm !== undefined) {
+          currentProject.bpm = normalizeBpm(data.bpm, currentProject.bpm || 120);
+          refreshFragmentPreview();
+        }
         if (data.timeSignature !== undefined) {
           currentProject.timeSignature = normalizeTimeSignature(data.timeSignature, currentProject.timeSignature || [4, 4]);
         }
@@ -153,15 +165,15 @@ function applyRoutingChange(fragment, data) {
     changed = true;
   }
   if (typeof data.color === 'string') fragment.color = data.color;
-  if (data.voice) {
-    setWavFileBuffer(data.voice.wavBuffer || null);
-    setSingerAnnotation(data.voice.singerAnnotation || null);
-    setTrackBackend(normalizeTrackBackend(data.voice.backend));
+  if (data.voice !== undefined) {
+    setWavFileBuffer(data.voice?.wavBuffer || null);
+    setSingerAnnotation(data.voice?.singerAnnotation || null);
+    setTrackBackend(normalizeTrackBackend(data.voice?.backend));
     getPhonemeCache().clear();
     invalidateTimbreCache();
     changed = true;
   }
-  if (changed) setFragmentAudioDataSignature(null);
+  if (changed) invalidateFragmentPreview();
 }
 
 /**
@@ -242,6 +254,7 @@ function applyFragmentPatch(payload) {
   }
 
   if (!changed) return;
+  refreshFragmentPreview();
   // 刷新自动曲线控件（开关/预设/参数面板）与画布
   try { document.dispatchEvent(new CustomEvent('sxse:fragment-loaded')); } catch (_e) { /* 非 DOM 环境忽略 */ }
   render();

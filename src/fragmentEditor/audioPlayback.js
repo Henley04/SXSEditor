@@ -12,6 +12,7 @@ function currentProjectBpm() {
 import { showAlertDialog } from '../alertDialog.js';
 import { t } from '../i18n/index.js';
 import { setLabel } from '../icons/iconHelper.js';
+import { getPreviewStatus, setPreviewStatus } from '../shared/previewStatus.js';
 import { initPipeline, getFragmentPreviewInferenceOptions, getFragmentExportInferenceOptions } from './pipeline.js';
 import {
   getSampleRate,
@@ -20,7 +21,7 @@ import {
   getFragmentIsSynthesizing,
   beginFragmentSynthesis, finishFragmentSynthesis,
   getFragmentSynthesisId, waitForFragmentPlayheadDragEnd,
-  getFragmentIsAutoInferring, setFragmentIsAutoInferring,
+  getFragmentIsAutoInferring,
   getFragmentIsExporting, setFragmentIsExporting,
   getFragmentCurrentTime as _getFragmentCurrentTime, setFragmentCurrentTime,
   getFragmentUseExclusiveMode as _getFragmentUseExclusiveMode,
@@ -38,6 +39,7 @@ import {
 } from './state.js';
 import { getClippedNotes, buildPitchCurveF0Data, isScorePitchMode, render, resetPlayheadFollow } from './canvasRenderer.js';
 import { firstNoteStart } from '../shared/activeNotes.js';
+import { frontendCacheKey, isPluginBackend } from '../shared/pipelineDecision.js';
 // 哈希算法与主进程合成缓存键、主窗口播放签名共用一份（src/shared/hashSignature.js）。
 import { hashNumberArray, hashString } from '../shared/hashSignature.js';
 import { computePromptCondSignature } from '../shared/promptCondSignature.js';
@@ -100,7 +102,7 @@ function _buildNoteFadesForExport() {
 }
 
 export function stopFragmentPlayback() {
-  stopPlayback();
+  if (!cancelFragmentSynthesis()) stopPlayback();
 }
 
 /**
@@ -116,15 +118,17 @@ export function cancelFragmentSynthesis() {
   if (!getFragmentIsSynthesizing()) return false;
   // 模型加载阶段不能发 cancel：主进程会落到"无活跃任务 → resetSvsPipeline()"，
   // 把正在初始化的 lazy 实例作废，下次播放要重新加载（与主页面同一守卫）。
-  const sess = getCurrentSession();
-  if (getPipelineInitialized() && window.electronAPI?.cancelSVSSynthesis) {
+  const streamId = getFragmentSynthesisId();
+  const inferring = getPreviewStatus() === 'inferring';
+  if (inferring && streamId && getPipelineInitialized() && window.electronAPI?.cancelSVSSynthesis) {
     // 带 streamId：主进程若已在跑新一轮，会忽略这次迟到的取消。
-    window.electronAPI.cancelSVSSynthesis(sess?.streamId ? { streamId: sess.streamId } : undefined).catch(() => {});
+    window.electronAPI.cancelSVSSynthesis({ streamId }).catch(() => {});
   }
   // 立即放开重入锁：否则 IDLE 下按钮可点、playFragment 的 guard 却静默 return，
   // 用户看到的是"点了没反应"。旧会话会在最近的检查点（sess.isCurrent）退出。
   // 只有当前 token 的拥有者才允许清合成状态；旧任务迟到结束时不能误清新任务。
-  finishFragmentSynthesis(getFragmentSynthesisId());
+  finishFragmentSynthesis(streamId);
+  if (inferring) setPreviewStatus('idle');
   // dispose 会话 → 在途 chunk / 收尾 / 兜底播放全部作废
   stopPlayback();
   updateFragmentPlayButton();
@@ -159,7 +163,9 @@ export async function seekFragmentPlayback(newStartTime) {
 
   setFragmentPlayStartPosition(newStartTime);
   const audioData = getFragmentAudioData();
-  if (!audioData || audioData.length === 0) {
+  const signature = getFragmentAudioDataSignature();
+  if (!audioData?.length || !signature || signature !== readPreviewSignature()) {
+    if (signature || getPreviewStatus() === 'ready') invalidateFragmentPreview();
     // 无可播音频：不能静默返回 —— 播放状态已停但视觉未更新，用户会以为点击无效。
     stopPlayback();
     setFragmentCurrentTime(newStartTime);
@@ -169,6 +175,7 @@ export async function seekFragmentPlayback(newStartTime) {
   }
 
   const exclusive = getFragmentAudioSettings()?.audioOutputMode === 'exclusive';
+  setPreviewStatus('ready');
   const sess = createSession(exclusive ? 'exclusive' : 'full');
   if (exclusive) await sess.playExclusive(audioData);
   else await sess.playFullBuffer(audioData);
@@ -192,6 +199,73 @@ function padAudioToFragmentDuration(audioData) {
   const padded = new Float32Array(requiredLength);
   padded.set(audioData, firstNoteOffsetSample);
   return padded;
+}
+
+// 推理中 / 失败的目标也有输入签名，但绝不能把它当作可复用音频的签名。
+let _previewInput = null;
+
+function startPreview(signature) {
+  _previewInput = signature;
+  setFragmentAudioDataSignature(null);
+  setPreviewStatus('inferring');
+}
+
+function commitPreview(audioData, signature) {
+  if (!ArrayBuffer.isView(audioData) || !audioData.length) throw new Error(t('preview.noAudio'));
+  const padded = padAudioToFragmentDuration(audioData);
+  setFragmentAudioData(padded);
+  setFragmentAudioDataSignature(signature);
+  setPreviewStatus('ready');
+  return padded;
+}
+
+function isCancellation(error) {
+  return /cancel|superseded|abort/i.test(`${error?.code || ''} ${error?.message || ''}`);
+}
+
+/** 换歌手等强制失效路径也要收回在途任务的提交权，不能只清缓存键。 */
+export function invalidateFragmentPreview() {
+  _previewInput = null;
+  setFragmentAudioDataSignature(null);
+  const phase = getPreviewStatus();
+  if (getFragmentIsAutoInferring()) {
+    finishFragmentSynthesis(getFragmentSynthesisId());
+    updateFragmentPlayButton();
+  } else if (getFragmentIsSynthesizing()) {
+    // 回执与起播之间可能还在等 chunk 队列或拖拽结束，不能续播旧版本。
+    cancelFragmentSynthesis();
+  }
+  if ((phase === 'loading' || phase === 'load-error') && !isPluginBackend(getTrackBackend())) return;
+  if (getPreviewStatus() !== 'idle') setPreviewStatus('idle');
+}
+
+function readPreviewSignature() {
+  try {
+    return computeFragmentAudioSignature();
+  } catch (error) {
+    // 签名无法校验时不能复用音频，也不能让预览故障阻断编辑和自动保存。
+    console.warn('[FragmentAudio] Cannot verify preview inputs:', error);
+    return null;
+  }
+}
+
+/** 只在提交编辑或低频轮询时校验；音量、声像等播放期改动不作废合成结果。 */
+export function refreshFragmentPreview() {
+  const phase = getPreviewStatus();
+  if (!['ready', 'inferring', 'error'].includes(phase)) return null;
+  const expected = phase === 'ready' ? getFragmentAudioDataSignature() : _previewInput;
+  const current = readPreviewSignature();
+  if (expected !== current || (phase === 'ready' && !getFragmentAudioData()?.length)) {
+    invalidateFragmentPreview();
+  }
+  return current;
+}
+
+function isCurrentPreview(id, signature) {
+  if (getFragmentSynthesisId() !== id) return false;
+  if (signature === readPreviewSignature()) return true;
+  invalidateFragmentPreview();
+  return false;
 }
 
 /**
@@ -305,7 +379,8 @@ export function computeFragmentAudioSignature() {
   const refAudioWavBuffer = getWavFileBuffer();
   const autoShiftEl = document.getElementById('autoShiftCheck');
   const autoShift = autoShiftEl ? autoShiftEl.checked : false;
-  const singerId = getCurrentFragment()?.singerId || null;
+  const fragment = getCurrentFragment();
+  const singerId = fragment?.singerId || null;
 
   // notes hash — 与服务端 computeSynthCacheKey 保持一致的字段拼接
   // （含 noteType：3=连音。MIDI 导入的连音音符只带 noteType、没有 isSlur 标志。）
@@ -355,7 +430,9 @@ export function computeFragmentAudioSignature() {
   // CFG 曲线 / 动态阈值都会改变输出，漏进签名就会"改了设置却播旧音频"。
   const schedSig = `${previewOpts.cfgScheduleMode || 'constant'}:${previewOpts.cfgStrengthStart ?? ''}:${JSON.stringify(previewOpts.cfgScheduleKeyframes || null)}`;
   const dynSig = previewOpts.dynamicThresholdEnabled ? `1:${previewOpts.dynamicThresholdPercentile}` : '0';
-  return `${notesHash}_${bpm}_${f0Hash}_${refHash}_p${promptHash}_${previewOpts.nSteps}_${previewOpts.cfg}_${previewOpts.cfgRescale}_${autoShift}_${singerId || 'noid'}_${previewOpts.diffStepChunk ? 1 : 0}_${previewOpts.diffStepChunkFrames || 500}_${previewOpts.diffStepOverlapFrames !== undefined ? previewOpts.diffStepOverlapFrames : 50}_pp${ppHash}_${pitchControl}_sm${previewOpts.sampler || 'euler'}_qd${previewOpts.qdrift ? 1 : 0}_pm${previewOpts.modelPrecision || 'fp32'}_cs${schedSig}_dt${dynSig}`;
+  return `${notesHash}_${bpm}_${f0Hash}_${refHash}_p${promptHash}_${previewOpts.nSteps}_${previewOpts.cfg}_${previewOpts.cfgRescale}_${autoShift}_${singerId || 'noid'}_${previewOpts.diffStepChunk ? 1 : 0}_${previewOpts.diffStepChunkFrames || 500}_${previewOpts.diffStepOverlapFrames !== undefined ? previewOpts.diffStepOverlapFrames : 50}_pp${ppHash}_${pitchControl}_sm${previewOpts.sampler || 'euler'}_qd${previewOpts.qdrift ? 1 : 0}_pm${previewOpts.modelPrecision || 'fp32'}_cs${schedSig}_dt${dynSig}`
+    + `_frag${fragment?.id ?? ''}_dur${fragment?.duration ?? 0}`
+    + frontendCacheKey(getFragmentAudioSettings());
 }
 
 /** 合成 options 的公共部分（预览 / 后台推理共用，避免两处字段漂移）。 */
@@ -411,6 +488,7 @@ export async function playFragment() {
   // 重入保护：防止连续调用导致前一次 finally 提前把 fragmentIsSynthesizing
   // 置 false，使后续进度回调失效。
   if (getFragmentIsSynthesizing() || getFragmentIsExporting()) return;
+  if (getFragmentIsAutoInferring()) invalidateFragmentPreview();
   // 新一轮播放：清掉上一次会话残留的分页动画；若播放头在视口外，第一帧就回填。
   resetPlayheadFollow({ reveal: true });
 
@@ -432,19 +510,28 @@ export async function playFragment() {
   beginFragmentSynthesis(sess.streamId);
   updateFragmentPlayButton();
 
+  let currentSignature;
   try {
     if (!getPipelineInitialized()) await initPipeline();
+    if (!sess.isCurrent) return;
     await loadFragmentAudioSettings();
     if (!sess.isCurrent) return;
+    const notes = getClippedNotes();
+    if (!notes.length) {
+      invalidateFragmentPreview();
+      return;
+    }
 
     // 缓存优化：签名相同且已有音频 → 直接整段播放，跳过 IPC 合成。
-    const currentSignature = computeFragmentAudioSignature();
+    currentSignature = computeFragmentAudioSignature();
     const cachedAudio = getFragmentAudioData();
     if (cachedAudio && cachedAudio.length > 0 && getFragmentAudioDataSignature() === currentSignature) {
+      setPreviewStatus('ready');
       await playWholeBuffer(sess, cachedAudio);
       return;
     }
 
+    startPreview(currentSignature);
     // chunk 监听归会话所有：直到会话 dispose 才摘除。
     // 旧实现在 invoke 回执后立刻摘监听，而 chunk 与回执走不同 IPC 通道，
     // 仍在队列里的块被永久丢弃 → "前面有声音、后面整段静音"。
@@ -459,28 +546,14 @@ export async function playFragment() {
 
     const previewOpts = getFragmentPreviewInferenceOptions();
     const audioData = await window.electronAPI.synthesizeFragmentSVS({
-      notes: getClippedNotes(),
+      notes,
       bpm: currentProjectBpm(),
       options: buildPreviewOptions(previewOpts, { streamId: sess.streamId }),
     });
-    // 会话已被取消/取代（用户点了停止 / 又开了新一轮）：结果作废。
-    if (!sess.isCurrent) return;
+    // 旧输入的缓存和已排程的 chunk 都必须作废。
+    if (!sess.isCurrent || !isCurrentPreview(sess.streamId, currentSignature)) return;
 
-    // 推理期间用户改了音符 / 音高曲线 / 音色：这份音频属于**旧输入**。
-    // 无条件写签名会把旧音频标成"当前内容"的缓存，之后每次播放都命中它。
-    if (computeFragmentAudioSignature() !== currentSignature) {
-      console.warn('[FragmentAudio] Inputs changed during synthesis — discarding result');
-      setFragmentAudioDataSignature(null);
-      // 不能只丢缓存：此时旧输入的 chunk 可能已经在播、甚至有 future source
-      // 已排程。必须先停掉本会话的旧音频，否则用户编辑后会继续听到旧音符。
-      sess.stopStreamAudio();
-      await sess.setInferenceDone();
-      return;
-    }
-
-    const padded = padAudioToFragmentDuration(audioData);
-    setFragmentAudioData(padded);
-    setFragmentAudioDataSignature(currentSignature);
+    const padded = commitPreview(audioData, currentSignature);
     console.log(`[FragPlay] INFERENCE RETURNED | session=${sess.id} streamingStarted=${sess.streamStarted} pendingSeek=${sess.pendingSeek !== null} t=${Date.now()}`);
 
     // 结束屏障优先：END 在 invoke 回执之前由主进程发出，处理完它的队列项
@@ -491,12 +564,12 @@ export async function playFragment() {
       sess.markLegacyDelivery();
     }
     await sess.drain();
-    if (!sess.isCurrent) return;
+    if (!sess.isCurrent || getFragmentAudioDataSignature() !== currentSignature) return;
 
     // 只有确认交付完成后才标记推理完成：过早置位会让 checkUnderrun 直接
     // 返回 false，尾段 chunk 未到时 source 播完 → 播放头冲进静音区、提前收尾。
     await sess.setInferenceDone();
-    if (!sess.isCurrent) return;
+    if (!sess.isCurrent || getFragmentAudioDataSignature() !== currentSignature) return;
     // 交付确认到位后再给收尾判据一次机会（isLast 可能早于 END 到达）。
     sess._maybeFinish();
 
@@ -505,7 +578,8 @@ export async function playFragment() {
       // 若合成恰好在拖拽过程中完成，先等最终位置落定，避免从 mousedown
       // 的旧位置抢先起播（慢速拖动/长按时尤其明显）。
       await waitForFragmentPlayheadDragEnd();
-      if (!sess.isCurrent) return;
+      if (!sess.isCurrent || getFragmentAudioDataSignature() !== currentSignature
+          || !isCurrentPreview(sess.streamId, currentSignature)) return;
       const pos = sess.pendingSeek;
       sess.pendingSeek = null;
       sess.startPositionSec = pos;
@@ -533,11 +607,14 @@ export async function playFragment() {
     }
   } catch (error) {
     if (!sess.isCurrent) return;
-    const msg = String((error && error.message) || '');
-    // 协作式取消（SYNTHESIS_CANCELLED / 被新请求取代）不是错误。
-    if (/cancel|superseded|abort/i.test(msg)) {
+    if (currentSignature && !isCurrentPreview(sess.streamId, currentSignature)) return;
+    // 初始化失败由 initPipeline 处理，保留“重试加载”而不是改成“重试推理”。
+    if (isCancellation(error)) {
+      if (getPreviewStatus() === 'inferring') setPreviewStatus('idle');
       console.log('[FragmentAudio] Synthesis cancelled');
-    } else {
+    } else if (getPreviewStatus() !== 'load-error') {
+      _previewInput = currentSignature;
+      setPreviewStatus('error');
       console.error(t('fragment.synthesisFailed') + ':', error);
       showAlertDialog(t('fragment.synthesisFailedDetail', { detail: error.message }));
     }
@@ -554,6 +631,14 @@ export async function playFragment() {
   }
 }
 
+export function canAutoInferFragment() {
+  // 已成功预览过和“旧预览现在仍能播”是两件事。换歌手会主动清空签名。
+  return !!getCurrentFragment() && getFragmentAudioData()?.length > 0
+    && !getFragmentIsPlaying() && !getFragmentIsSynthesizing()
+    && !getFragmentIsAutoInferring() && !getFragmentIsExporting()
+    && !['loading', 'load-error'].includes(getPreviewStatus()) && getClippedNotes().length > 0;
+}
+
 /**
  * 后台静默合成：只重算音频并写入 fragmentAudioData，不播放、不弹错误对话框。
  * 供"编辑后自动实时推理"（设置项 autoRealtimeInference）使用。
@@ -565,51 +650,50 @@ export async function playFragment() {
  * @returns {Promise<'ok'|'skip'|'error'>}
  */
 export async function synthesizeFragmentInBackground(opts = {}) {
-  if (getFragmentIsPlaying() || getFragmentIsSynthesizing() || getFragmentIsExporting()) return 'skip';
-  if (getFragmentIsAutoInferring()) return 'skip';
-
-  const notes = getClippedNotes();
-  if (!notes || notes.length === 0) return 'skip';
-  // 只有已经合成过（存在旧预览音频）时"改动"才有意义。
-  if (getFragmentAudioDataSignature() === null) return 'skip';
-
+  if (!canAutoInferFragment()) return 'skip';
   const currentSignature = computeFragmentAudioSignature();
   if (currentSignature === getFragmentAudioDataSignature()) return 'skip';
 
-  setFragmentIsAutoInferring(true);
+  const streamId = nextFragmentStreamId();
+  beginFragmentSynthesis(streamId, { background: true });
   updateFragmentPlayButton();
   try {
     if (!getPipelineInitialized()) await initPipeline();
+    if (getFragmentSynthesisId() !== streamId) return 'skip';
     await loadFragmentAudioSettings();
 
-    if (getFragmentIsPlaying() || getFragmentIsSynthesizing() || getFragmentIsExporting()) return 'skip';
-    if (computeFragmentAudioSignature() !== currentSignature) return 'skip';
+    if (!isCurrentPreview(streamId, currentSignature)) return 'skip';
+    if (getFragmentIsPlaying() || getFragmentIsExporting()
+        || getFragmentAudioSettings()?.autoRealtimeInference === false) return 'skip';
 
+    startPreview(currentSignature);
     const previewOpts = getFragmentPreviewInferenceOptions();
     const audioData = await window.electronAPI.synthesizeFragmentSVS({
-      notes,
+      notes: getClippedNotes(),
       bpm: currentProjectBpm(),
       options: buildPreviewOptions(previewOpts, {
         // 后台推理：主进程不下发流式 chunk，避免无意义的分片间 IPC 拷贝。
         background: true,
+        streamId,
         priorityTimeSec: Number.isFinite(opts.priorityTimeSec) ? opts.priorityTimeSec : 0,
       }),
     });
 
-    if (computeFragmentAudioSignature() !== currentSignature) return 'skip';
-    if (getFragmentIsPlaying() || getFragmentIsSynthesizing()) return 'skip';
+    if (!isCurrentPreview(streamId, currentSignature)) return 'skip';
 
-    setFragmentAudioData(padAudioToFragmentDuration(audioData));
-    setFragmentAudioDataSignature(currentSignature);
+    commitPreview(audioData, currentSignature);
     console.log('[FragmentAudio] Background inference done (preview audio refreshed)');
     return 'ok';
   } catch (error) {
     // 取消/被取代不算推理失败（归为 'error' 会误触发 15 秒冷却）。
-    const code = (error && error.code) || '';
+    if (!isCurrentPreview(streamId, currentSignature)) return 'skip';
+    if (isCancellation(error)) {
+      if (getPreviewStatus() === 'inferring') setPreviewStatus('idle');
+      return 'skip';
+    }
+    if (getPreviewStatus() === 'load-error') return 'error';
+    setPreviewStatus('error');
     const msg = (error && error.message) || '';
-    const isCancelled = code === 'SVS_SUPERSEDED' || code === 'SYNTHESIS_CANCELLED'
-      || /superseded|cancelled|canceled|abort/i.test(msg);
-    if (isCancelled) return 'skip';
     // 远程 API 的失败必须显式提示：401/403、429、超时、网络不通都是用户能
     // 立刻处理的问题，静默吞掉会让用户以为"合成还在跑"或"没声音"。
     if (/\[API[ \]]/i.test(msg)) {
@@ -620,8 +704,7 @@ export async function synthesizeFragmentInBackground(opts = {}) {
     console.warn('[FragmentAudio] Background inference failed:', error && error.message);
     return 'error';
   } finally {
-    setFragmentIsAutoInferring(false);
-    updateFragmentPlayButton();
+    if (finishFragmentSynthesis(streamId)) updateFragmentPlayButton();
   }
 }
 
@@ -633,7 +716,7 @@ export async function exportFragment() {
   setLabel(btnExportFragment, t('fragment.exporting'), { icon: 'download' });
   setFragmentIsExporting(true);
   try {
-    if (!getPipelineInitialized()) await initPipeline();
+    if (!getPipelineInitialized()) await initPipeline({ preview: false });
     await loadFragmentAudioSettings();
 
     const exportOpts = getFragmentExportInferenceOptions();

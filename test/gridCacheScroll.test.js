@@ -14,7 +14,8 @@
 const { expect } = require('chai');
 
 const { state, dom, trackManager } = require('../src/renderer/state.js');
-const { renderFragmentTimeline, invalidateGridCache } = require('../src/renderer/timelineRenderer.js');
+const { getBeatWidth, renderFragmentTimeline, invalidateGridCache } = require('../src/renderer/timelineRenderer.js');
+const { HEADER_HEIGHT } = require('../src/renderer/constants.js');
 
 function installDom() {
   document.body.innerHTML = `
@@ -72,6 +73,22 @@ describe('网格缓存 — 分页跟随期间不重建', () => {
     installDom();
     seedProject();
     state.isPlaying = false;
+  });
+
+  it('9/8 跨页缩放：标尺和轨道都画半拍小节线，整拍小节线不重叠', () => {
+    state.project.timeSignature = [9, 8];
+    state.fragmentZoomX = 1.5;
+    state.fragmentScrollX = 1220;
+    renderFragmentTimeline();
+    const grid = lastBlittedGrid().getContext('2d');
+    const bw = getBeatWidth();
+    const labels = grid.__ops('fillText').slice(0, 3).map(({ args: [text, x] }) => [text, (x - 2) / bw]);
+    expect(labels).to.deep.equal([['6', 22.5], ['7', 27], ['8', 31.5]]);
+    const beats = grid.__ops('moveTo').map(({ args }) => args[0] / bw);
+    expect(beats).to.include.members([22, 22.5, 23]);
+    expect(beats.filter(b => b === 27)).to.have.length(1);
+    const rows = mainCtx().__ops('moveTo').filter(({ args }) => args[1] === HEADER_HEIGHT);
+    expect(rows.slice(0, 3).map(({ args }) => args[0] / bw)).to.deep.equal([22.5, 27, 31.5]);
   });
 
   it('页内小步滚动：网格不重建，只有带偏移的 drawImage', () => {

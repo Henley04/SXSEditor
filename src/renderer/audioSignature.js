@@ -34,7 +34,7 @@
  *
  * 字段覆盖对照（任一变化都必须改变签名）：
  *   分片：id / singerId / startTime / duration / 音符内容 / 音高模式 /
- *         音高曲线 F0 / 频谱后处理载荷
+ *         音高曲线 F0 / 频谱后处理载荷 / 分片音量包络
  *   歌手：后端（内置 or 插件 + 参数）/ 参考音频字节 / 参考 MIDI / 参考 F0
  *   全局：bpm / 自动变调 / 扩散步数与引导强度 / 分块参数 / CFG 调度 /
  *         动态阈值
@@ -43,6 +43,7 @@
 import { hashNumberArray, hashString } from '../shared/hashSignature.js';
 import { computePromptCondSignature } from '../shared/promptCondSignature.js';
 import { computeActiveClippedNotes } from '../shared/activeNotes.js';
+import { normalizeVolumeEnvelope } from '../shared/volumeEnvelope.js';
 import { buildMelPostprocessPayload, hasF0PostprocessEffect } from '../shared/postprocessCurves.js';
 import { fragmentPitchMode } from '../shared/pitchControl.js';
 import { buildFragmentPitchCurveF0 } from './f0Utils.js';
@@ -415,7 +416,9 @@ export function computeFragmentSignature(fragment, singer, bpm, voiceCache = nul
     }
   }
 
-  return [
+  // VOL 只烘焙进播放音频，不影响音符、F0 或 mel 的预处理缓存。
+  const volume = normalizeVolumeEnvelope(fragment.envelopes?.volume);
+  const parts = [
     fragment.id || 'noid',
     singerVoice,
     fragment.startTime,
@@ -424,7 +427,9 @@ export function computeFragmentSignature(fragment, singer, bpm, voiceCache = nul
     prepared.pitchMode,
     f0Hash,
     prepared.ppKey,
-  ].join('~');
+  ];
+  if (volume) parts.push(`vol:${JSON.stringify(volume.keyframes)}`);
+  return parts.join('~');
 }
 
 /** 全局合成选项里会影响输出音频的字段（顺序固定，便于稳定对比）。 */

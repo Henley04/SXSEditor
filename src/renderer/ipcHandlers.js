@@ -6,6 +6,7 @@ import { showAlertDialog } from '../alertDialog.js';
 // 2.2: 与主题管理共用同一份 token 注入实现，不再在本文件里复制一份。
 import { injectTokens } from '../themes/themeInit.js';
 import { refreshTransportLabels } from './transport.js';
+import { refreshPreviewStatus } from '../shared/previewStatus.js';
 import { normalizePostprocessState } from '../shared/postprocessCurves.js';
 import { normalizePitchMode } from '../shared/pitchControl.js';
 
@@ -125,6 +126,7 @@ function _refreshLocalizedUI() {
   // applyLocale 会把三个传输按钮的 title/aria-label 重写成静态的
   // main.play/pause/stop；合成期间它们应该是"取消推理"，必须重新派生一次。
   refreshTransportLabels();
+  refreshPreviewStatus();
 }
 
 document.addEventListener('localeChanged', () => {

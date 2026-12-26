@@ -1,5 +1,6 @@
 const { IPC_CHANNELS } = require('../../shared/ipcChannels');
 const { ownsWholeBuffer } = require('../../shared/pcmTransfer');
+const { normalizeVolumeEnvelope, applyVolumeEnvelopeInPlace } = require('../../shared/volumeEnvelope');
 // 崩溃安全日志：分段/会话级面包屑，worker 内生效，主进程/测试内为 no-op。
 const crashLog = require('../workerCrashLog');
 const path = require('node:path');
@@ -4152,7 +4153,7 @@ class OnnxSVSPipeline {
      * 3. 按时间顺序执行：diffusion chunk → vocoder → 流式推送
      * 4. 混合所有分片音频到最终输出
      *
-     * @param {Array} fragments - 分片规格数组 [{notes, startTimeBeat, durationBeats, options}]
+     * @param {Array} fragments - 分片规格数组 [{notes, startTimeBeat, durationBeats, volumeEnvelope, options}]
      * @param {number} bpm
      * @param {Object} options - {onProgress, onChunkAudio}
      * @returns {Promise<Float32Array>} 混合后的完整音频
@@ -4265,6 +4266,8 @@ class OnnxSVSPipeline {
 
         console.log(`[OnnxSVSPipeline] synthesizeMultiStreaming: ${fragments.length} fragments, chunkEnabled=${chunkEnabled}, chunkFrames=${chunkFrames}`);
 
+        // VOL 属于来源分片，不进模型 options：只有整轮混音和重放块烘焙了增益。
+        const volumeEnvelopes = fragments.map(frag => normalizeVolumeEnvelope(frag.volumeEnvelope));
         const multiStreamCacheKey = [
             'multi-stream-v2', bpm, totalSteps, cfgStrength, cfgRescale,
             chunkEnabled, chunkFrames, overlapFrames,
@@ -4275,11 +4278,12 @@ class OnnxSVSPipeline {
             this._japaneseVocalization || '',
             ...fragments.map((frag, idx) => [
                 idx, frag.startTimeBeat, frag.durationBeats,
+                JSON.stringify(volumeEnvelopes[idx]),
                 this._computeSynthCacheKey(frag.notes || [], bpm, frag.options || {}),
             ].join(':')),
         ].join('|');
         const fullCached = this._multiStreamResultCache;
-        if (fullCached && fullCached.key === multiStreamCacheKey) {
+        if (fullCached && fullCached.key === multiStreamCacheKey && (!onChunkAudio || fullCached.chunks.length)) {
             console.log(`[MultiStream][result-cache] hit chunks=${fullCached.chunks.length}`);
             for (const chunk of fullCached.chunks) {
                 throwIfCancelled(abortSignal);
@@ -4519,6 +4523,7 @@ class OnnxSVSPipeline {
                 // 分轨路由（计划 4.4）：把来源轨道 id 透传到每个 chunk，渲染层据此
                 // 把 chunk 送到对应轨的 GainNode，M/S 才能实时静音/取消静音。
                 trackId: frag.trackId || frag.options?.singerId || null,
+                volumeEnvelope: volumeEnvelopes[frag.sourceFragIdx],
                 regionStartBeat: frag.regionStartBeat,
                 regionEndBeat: frag.regionEndBeat,
                 startTimeBeat: frag.startTimeBeat,
@@ -4635,8 +4640,10 @@ class OnnxSVSPipeline {
             if (!onChunkAudio || !chunkInfo || !chunkInfo.audio) return;
             const audio = chunkInfo.audio.slice();
             const fragStartSample = Math.round((p.startTimeBeat / bpm) * 60 * SAMPLE_RATE);
-            const relativeStartBeat = ((chunkInfo.sampleOffset - fragStartSample) / SAMPLE_RATE) * (bpm / 60);
+            const relativeStartSample = chunkInfo.sampleOffset - fragStartSample;
+            const relativeStartBeat = (relativeStartSample / SAMPLE_RATE) * (bpm / 60);
             this._silenceNonVocalRegions(audio, p.filledNotes, bpm, relativeStartBeat);
+            applyVolumeEnvelopeInPlace(audio, p.volumeEnvelope, bpm, SAMPLE_RATE, relativeStartSample);
             // trackId 随每个 chunk 下发（streamManifest 与 chunk 两处都带），供渲染层路由。
             const safeChunk = { ...chunkInfo, trackId: p.trackId || null, audio, streamManifest };
             emittedChunks.push({ ...safeChunk, audio: audio.slice() });
@@ -4914,40 +4921,54 @@ class OnnxSVSPipeline {
             }
         }
         const mixedAudio = new Float32Array(totalMixedSamples);
-        for (const p of prepared) {
-            // Enforce score silence in the stored waveform too. Streaming callbacks
-            // are masked independently above because they are emitted before this phase.
-            this._silenceNonVocalRegions(p.segAudio, p.filledNotes, bpm, p.firstNoteStartBeat);
-            // segAudio[0] 对应 filledNotes[0].start，需加 firstNoteOffsetSample
-            // 使音频放置在正确的绝对工程位置 (fragment.startTime + firstNote.start)
-            const firstNoteOffsetSample = Math.floor((p.firstNoteStartBeat / bpm) * 60 * SAMPLE_RATE);
-            const startSample = Math.round((p.startTimeBeat / bpm) * 60 * SAMPLE_RATE) + firstNoteOffsetSample;
-            for (let i = 0; i < p.segAudio.length; i++) {
-                const targetIdx = startSample + i;
-                if (targetIdx < totalMixedSamples) {
-                    mixedAudio[targetIdx] += p.segAudio[i];
-                }
-            }
-        }
-        // 上游出现异常时 numpy 不会在这里抛错：NaN 采样点会一路写进导出 WAV
-        // （表现为爆音/静音块）。只清洗有限性，再丢弃整 stream 的结果缓存，
-        // 保证"换设备重试"不会命中这份损坏结果。
+        const hasVolume = prepared.some(p => p.volumeEnvelope);
         let _badSamples = 0;
-        for (let i = 0; i < mixedAudio.length; i++) {
-            if (!Number.isFinite(mixedAudio[i])) { mixedAudio[i] = 0; _badSamples++; }
+        const mixRegions = (withVolume) => {
+            for (const p of prepared) {
+                const firstNoteOffsetSample = Math.floor((p.firstNoteStartBeat / bpm) * 60 * SAMPLE_RATE);
+                const startSample = Math.round((p.startTimeBeat / bpm) * 60 * SAMPLE_RATE) + firstNoteOffsetSample;
+                if (withVolume) {
+                    applyVolumeEnvelopeInPlace(p.segAudio, p.volumeEnvelope, bpm, SAMPLE_RATE, firstNoteOffsetSample);
+                } else {
+                    this._silenceNonVocalRegions(p.segAudio, p.filledNotes, bpm, p.firstNoteStartBeat);
+                }
+                const length = Math.min(p.segAudio.length, totalMixedSamples - startSample);
+                for (let i = 0; i < length; i++) mixedAudio[startSample + i] += p.segAudio[i];
+            }
+            let peakIndex = 0;
+            for (let i = 0; i < mixedAudio.length; i++) {
+                if (!Number.isFinite(mixedAudio[i])) { mixedAudio[i] = 0; _badSamples++; }
+                if (hasVolume && Math.abs(mixedAudio[i]) > Math.abs(mixedAudio[peakIndex])) peakIndex = i;
+            }
+            return peakIndex;
+        };
+
+        // 与顺序播放一样，先做成品响度归一化，再施加 VOL，否则 −14 LUFS
+        // 会抵消整片衰减。归一化是统一增益；用原峰值点读出系数，复用混音
+        // 缓冲重混，避免为长工程再分配一份整轨 PCM。无自动化时仍只混一次。
+        const peakIndex = mixRegions(false);
+        const dryPeak = mixedAudio[peakIndex];
+        applyFinalOutputGain(mixedAudio, SAMPLE_RATE);
+        if (hasVolume) {
+            const outputGain = dryPeak ? mixedAudio[peakIndex] / dryPeak : 1;
+            mixedAudio.fill(0);
+            const wetPeakIndex = mixRegions(true);
+            const wetPeak = Math.abs(mixedAudio[wetPeakIndex]);
+            // 减弱一轨也可能解除相消，仍须防止叠加削波。
+            const gain = wetPeak ? Math.min(outputGain, 0.95 / wetPeak) : 1;
+            if (gain !== 1) {
+                for (let i = 0; i < mixedAudio.length; i++) mixedAudio[i] *= gain;
+            }
         }
         if (_badSamples > 0) {
             console.error(`[MultiStream] mixed audio contained ${_badSamples} non-finite samples — zeroed and NOT cached`);
         }
-        // 多 fragment 叠加后峰值可能超过 1.0（如两个 0.95 峰值片段同时段叠加达 1.9），
-        // Int16 转换时会严重削波。统一归一化到 0.95 防止削波。
-        // 响度归一化（−14 LUFS）只对最终混音成品做一次，不再逐 segment 改写动态。
-        applyFinalOutputGain(mixedAudio, SAMPLE_RATE);
 
         this._multiStreamResultCache = _badSamples > 0 ? null : {
             key: multiStreamCacheKey,
             audio: mixedAudio.slice(),
-            chunks: emittedChunks.map(chunk => ({ ...chunk, audio: chunk.audio.slice() })),
+            // emitPreparedChunk 已在移交回调之前保留私有 PCM，重放时才再复制。
+            chunks: emittedChunks,
         };
         console.log(`[SegInfer][MAIN] synthesis complete | fragments=${prepared.length} chunks=${globalChunks.length} samples=${totalMixedSamples} t=${Date.now()}`);
         onProgress(100);

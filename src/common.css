@@ -291,10 +291,79 @@ input[type="radio"]:disabled {
 
 /* 兼容已有容器：保留 accent-color 回退（appearance:none 下无效，仅作向后兼容） */
 
+/* Fixed to the ruler viewport, not the scrollable score or playhead canvas. */
+#preview-line {
+  position: absolute;
+  inset-inline: 0;
+  height: 3px;
+  z-index: 1;
+  overflow: hidden;
+  pointer-events: none;
+}
+#preview-line[data-phase="loading"] { background: var(--success-soft); }
+#preview-line[data-phase="loading"]::after {
+  content: '';
+  display: block;
+  width: 25%;
+  height: 100%;
+  background: var(--success);
+  animation: preview-loading 1.15s ease-in-out infinite alternate;
+}
+@keyframes preview-loading {
+  to { transform: translateX(300%); }
+}
+#preview-line[data-phase="ready"] { background: var(--success); }
+#preview-line[data-phase="inferring"] { background: var(--warning); }
+#preview-line[data-phase="error"],
+#preview-line[data-phase="load-error"] { background: var(--danger); }
+
+.preview-status {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--font-sm);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: normal;
+  white-space: nowrap;
+}
+#preview-status-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+#preview-status-text:empty,
+#preview-retry[hidden] { display: none; }
+.preview-status[data-phase="ready"] { color: var(--success-fg); }
+.preview-status[data-phase="inferring"] { color: var(--warning-fg); }
+.preview-status[data-phase="error"],
+.preview-status[data-phase="load-error"] { color: var(--danger-fg); }
+.preview-status button {
+  height: 22px;
+  padding: 0 6px;
+  border-radius: var(--radius-sm);
+  gap: 4px;
+  font: inherit;
+  color: var(--fg-secondary);
+  background: transparent;
+}
+.preview-status button:hover { background: var(--accent-soft); }
+.preview-status .icon { width: 14px; height: 14px; margin: 0; }
+#preview-retry {
+  color: var(--danger-fg);
+  text-decoration: underline;
+}
+
 /* ==================== Reduced Motion Support ==================== */
 /* Respect user OS-level preference for reduced motion. Disables non-essential
    animations while keeping functional transitions (e.g. dialog enter/exit). */
 @media (prefers-reduced-motion: reduce) {
+  #preview-line[data-phase="loading"]::after {
+    animation: none;
+    width: 100%;
+    background: transparent;
+    border-top: 3px dashed var(--success);
+  }
   *, *::before, *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;

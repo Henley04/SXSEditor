@@ -16,6 +16,7 @@
 // 5000 行 pipeline（该常量模块本就是 pipeline/constants.js 的唯一来源）。
 const { SAMPLE_RATE } = require('../inference/shared/constants.js');
 const { parsePositiveBpm } = require('../shared/projectMeta');
+const { normalizeVolumeEnvelope, applyVolumeEnvelopeInPlace } = require('../shared/volumeEnvelope');
 let _pipelineModule = null;
 function getPipelineModule() {
   if (!_pipelineModule) _pipelineModule = require('../inference/pipeline');
@@ -27,27 +28,13 @@ const { getModelDir } = require('./modelDir');
 const { checkJpModelsExist } = require('../modelManager');
 const { t } = require('./locale');
 const { createLazyInitializer } = require('./lazyInitializer');
+const { createDirectFrontend } = require('./svsFrontend');
 
-// ---- 远程 API 推理（设置里「推理系统 = API」）----
-// 惰性 require：这两个模块只依赖 shared/constants 与 locale，不会触发 ONNX 加载。
-// 放在这里而不是文件顶层，是为了不拖慢冷启动（与主注释的惰性化策略一致）。
-let _apiModules = null;
-function apiModules() {
-  if (!_apiModules) {
-    _apiModules = {
-      store: require('./apiProviderStore'),
-      inference: require('./apiInference'),
-    };
+function checkLanguagePack(frontend, settings, language) {
+  if (!frontend && language === 'ja' && !checkJpModelsExist(getModelDir(), settings.modelPrecision || 'fp32')) {
+    return { error: 'JP_MODELS_MISSING', message: t('error.jpModelNotDownloaded') };
   }
-  return _apiModules;
-}
-function isApiMode() {
-  try { return loadSettings().inferenceProvider === 'api'; } catch (_) { return false; }
-}
-function apiRuntime() {
-  const rt = apiModules().store.getActiveRuntime();
-  if (!rt) throw new Error(t('error.apiNoProvider'));
-  return rt;
+  return null;
 }
 
 // 模型加载进度的目标窗口集合。
@@ -60,7 +47,7 @@ const _loadProgressSenders = new Set();
 const { getRmvpeDetector, getBaseModelDir } = require('./pitchMidiIpc');
 const { SvsWorkerClient } = require('./svsWorkerClient');
 const { detectJapaneseNotes: _detectJapaneseNotes, detectEnglishNotes: _detectEnglishNotes, resolveLanguage: _resolveLanguage } = require('./languageDetection');
-const { safeHandle } = require('./ipcSafe');
+const { safeHandle, sanitizeErrorMessage } = require('./ipcSafe');
 // 插件宿主：registerPluginIpc 由 registerSvsIpc() 在末尾调用（main.js 暂不可改）；
 // runPluginBackend 是三个 synthesize handler 的参数透传入口。
 const { runPluginBackend, registerPluginIpc } = require('./pluginIpc');
@@ -113,6 +100,10 @@ function _withSynthMutex(fn, cancellable) {
     release();
   });
   return p;
+}
+
+function runSynthesis(frontend, fn) {
+  return frontend.concurrent ? fn() : _withSynthMutex(fn, frontend);
 }
 
 async function _createPipeline(languageOverride) {
@@ -424,6 +415,23 @@ function _scopeProgress(opts, startPercent, endPercent) {
 // （约 170 MB），足以覆盖任何真实工程；超出的按错误处理而不是硬撑。
 const MAX_PLUGIN_MIX_SECONDS = 30 * 60;
 
+// Each provider returns one part per fragment in request order. Keep the
+// provider's PCM raw; the mix and sparse segments must share the adjusted part.
+function _mixFragmentParts(parts, fragments, totalSamples, bpm, sampleRate) {
+  const mixed = new Float32Array(totalSamples);
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
+    const frag = fragments[i];
+    const envelope = normalizeVolumeEnvelope(frag.volumeEnvelope);
+    if (envelope) {
+      const fragmentStart = Math.round((frag.startTimeBeat / bpm) * 60 * sampleRate);
+      part.audio = applyVolumeEnvelopeInPlace(part.audio.slice(), envelope, bpm, sampleRate, part.offset - fragmentStart);
+    }
+    for (let j = 0; j < part.audio.length; j++) mixed[part.offset + j] += part.audio[j];
+  }
+  return mixed;
+}
+
 /**
  * 单组插件分片：逐分片调用插件，再按 startTimeBeat 混合成一条单声道，
  * 与内置 synthesizeMultiStreaming 的返回形态（Float32Array，beat 0 起算）保持一致。
@@ -481,25 +489,17 @@ async function _runPluginGroup({ group, bpm, sender, sampleRate }) {
     totalSamples = Math.max(totalSamples, endSample);
   }
 
-  // 只有最后一次分配（混音缓冲），分片音频是插件直接产出的，不再逐样本拷贝中间态
-  const mixed = new Float32Array(totalSamples);
-  for (const part of parts) {
-    for (let i = 0; i < part.audio.length; i++) mixed[part.offset + i] += part.audio[i];
-  }
+  const mixed = _mixFragmentParts(parts, group.fragments, totalSamples, effectiveBpm, sr);
   // 分轨片段：每片按自己的 trackId + 绝对起点保留，供渲染层实时 M/S。
   const segments = parts.map(p => ({ trackId: p.trackId, startSample: p.offset, audio: p.audio }));
   return { ok: true, audio: mixed, segments };
 }
 
 /**
- * 单组 API 分片：逐分片调用远程 /v1/synthesize，再按 startTimeBeat 混合成
- * 一条 beat 0 起算的单声道，与内置 synthesizeMultiStreaming / _runPluginGroup
- * 的返回形态完全一致。任何一个分片报错都直接抛出（含 429/401 明确文案），
- * 不降级、不静默。
- * @returns {Promise<Float32Array>}
+ * 非流式模型逐分片合成，再按各自的音频起点放到同一条时间轴。
+ * @returns {Promise<{audio: Float32Array, segments: Array}>}
  */
-async function _runApiGroup({ group, bpm, runtime, options, startPercent, endPercent }) {
-  const { inference } = apiModules();
+async function _runFrontendGroup({ group, bpm, frontend, options, startPercent, endPercent }) {
   const sr = getSampleRate();
   const maxSamples = Math.floor(MAX_PLUGIN_MIX_SECONDS * sr);
   const effectiveBpm = parsePositiveBpm(bpm) ?? 120;
@@ -519,22 +519,17 @@ async function _runApiGroup({ group, bpm, runtime, options, startPercent, endPer
     };
     let audio;
     try {
-      audio = await inference.synthesize({
-        runtime,
-        notes: frag.notes || [],
-        bpm: effectiveBpm,
-        options: { ...(frag.options || {}), onProgress },
-        onProgress,
-      });
+      audio = await frontend.synthesize(frag.notes || [], effectiveBpm, { ...frag.options, onProgress });
     } catch (err) {
-      // 带分片位置，便于定位是哪个轨道触发了限流/鉴权失败。
+      if (err.code === 'SYNTHESIS_CANCELLED') throw err;
       throw new Error(`分片 ${i + 1}/${group.fragments.length}（trackId=${frag.trackId || frag.id || `#${i + 1}`}）：${err.message}`);
     }
     const startBeat = Number(frag.startTimeBeat);
     if (!Number.isFinite(startBeat) || startBeat < 0) {
       throw new Error(`分片 ${i + 1}/${group.fragments.length} 的 startTimeBeat 非法：${frag.startTimeBeat}`);
     }
-    const offset = Math.max(0, Math.round(((startBeat / effectiveBpm) * 60) * sr));
+    const origin = frontend.audioOrigin?.(frag.notes) ?? 0;
+    const offset = Math.round((startBeat / effectiveBpm) * 60 * sr) + Math.floor((origin / effectiveBpm) * 60 * sr);
     const endSample = offset + audio.length;
     if (!Number.isFinite(endSample) || endSample > maxSamples) {
       throw new Error(`分片 ${i + 1}/${group.fragments.length} 的混音长度超出上限（${MAX_PLUGIN_MIX_SECONDS} 秒）`);
@@ -542,10 +537,7 @@ async function _runApiGroup({ group, bpm, runtime, options, startPercent, endPer
     parts.push({ audio, offset, trackId: frag.trackId || frag.id || null });
     totalSamples = Math.max(totalSamples, endSample);
   }
-  const mixed = new Float32Array(totalSamples);
-  for (const part of parts) {
-    for (let i = 0; i < part.audio.length; i++) mixed[part.offset + i] += part.audio[i];
-  }
+  const mixed = _mixFragmentParts(parts, group.fragments, totalSamples, effectiveBpm, sr);
   const segments = parts.map(p => ({ trackId: p.trackId, startSample: p.offset, audio: p.audio }));
   return { audio: mixed, segments };
 }
@@ -741,9 +733,9 @@ function registerSvsIpc() {
     if (options && options.needsBuiltin === false) {
       return { success: true, skipped: true, diffStepLegacyInt8Incompatible: false };
     }
-    // API 模式不需要任何本地 ONNX 模型：必须在 svsPipelineLazy.get() 之前短路，
-    // 否则没下载 SoulX-Singer 模型的用户仍会被要求加载 882MB 权重并卡在进度条。
-    if (isApiMode()) {
+    const frontend = createDirectFrontend(loadSettings());
+    if (frontend) {
+      await frontend.init?.();
       return { success: true, skipped: true, diffStepLegacyInt8Incompatible: false };
     }
     await _withLoadProgress(event, () => svsPipelineLazy.get());
@@ -752,7 +744,7 @@ function registerSvsIpc() {
     return { success: true, diffStepLegacyInt8Incompatible: incompatible };
   });
 
-  safeHandle(IPC_CHANNELS.SVS_SYNTHESIZE, async (event, { notes, bpm: rawBpm, options }) => {
+  safeHandle(IPC_CHANNELS.SVS_SYNTHESIZE, async (event, { notes, bpm: rawBpm, options, synthesisId }) => {
     const bpm = parsePositiveBpm(rawBpm) ?? rawBpm;
     // Load japaneseVocalization setting: 'en-phonemes' (default) / 'hybrid' use English phonemes on base model;
     // 'jp-lora' uses JP LoRA models (in development)
@@ -772,7 +764,7 @@ function registerSvsIpc() {
     // 之前主页面合成无进度推送，导致推理预览百分比不显示。
     const win = event.sender;
     // 进度推送节流（100ms / 2% 阈值），与 fragment-svs:synthesize 共用同一实现。
-    opts.onProgress = _makeThrottledSender(win, IPC_CHANNELS.SVS_PROGRESS);
+    opts.onProgress = _makeThrottledSender(win, IPC_CHANNELS.SVS_PROGRESS, synthesisId ? { synthesisId } : null);
     // 注入 RMVPE F0 提取器（仅在 autoShift + refAudio 路径下使用）。
     // 插件路径下 RMVPE 往往压根没初始化（用户没装内置模型），这里容错处理：
     // 取不到就不注入，由插件自己的 F0 逻辑兜底，不能因为内置模型缺失而阻塞插件。
@@ -804,39 +796,17 @@ function registerSvsIpc() {
       return pluginResult.audio;
     }
 
-    // ---- 远程 API 后端（设置里「推理系统 = API」）----
-    // 与插件分支同处"内置管线初始化之前"：API 模式不加载本地模型。
-    // 错误（401/403 鉴权、429 限流、超时、网络）由 apiInference 生成已本地化、
-    // 带 [API ...] 前缀的消息，经 safeHandle 抛给渲染层弹窗，绝不静默返回空音频。
-    if (isApiMode()) {
-      const { inference } = apiModules();
-      return await inference.synthesize({
-        runtime: apiRuntime(),
-        notes,
-        bpm,
-        options: opts,
-        onProgress: opts.onProgress,
-      });
-    }
-
-    // Check if JP models are needed but missing (only in jp-lora mode)
-    if (language === 'ja') {
-      const settings = loadSettings();
-      const precision = settings.modelPrecision || 'fp32';
-      const modelDir = getModelDir();
-      if (!checkJpModelsExist(modelDir, precision)) {
-        // W19: use i18n key instead of hardcoded Chinese error message.
-        return { error: 'JP_MODELS_MISSING', message: t('error.jpModelNotDownloaded') };
-      }
-    }
+    const frontend = createDirectFrontend(settingsForLang);
+    const packError = checkLanguagePack(frontend, settingsForLang, language);
+    if (packError) return packError;
 
     try {
-      const pipeline = await ensurePipelineLanguage(language);
+      const pipeline = frontend || await ensurePipelineLanguage(language);
       if (!pipeline) {
         throw new Error(t('error.svsNotInitialized'));
       }
 
-      return await _withSynthMutex(() => pipeline.synthesize(notes, bpm, opts), pipeline);
+      return await runSynthesis(pipeline, () => pipeline.synthesize(notes, bpm, opts));
     } catch (err) {
       console.error('[Main] svs:synthesize failed:', err.message);
       throw err;
@@ -845,7 +815,7 @@ function registerSvsIpc() {
 
   // 多分片时间交错流式合成（主页面 Play All 启用分块时使用）
   // 接收所有分片，按时间顺序交错推理各分片的 diffusion chunk，边推理边推送音频
-  safeHandle(IPC_CHANNELS.SVS_SYNTHESIZE_MULTI_STREAMING, async (event, { fragments, bpm: rawBpm }) => {
+  safeHandle(IPC_CHANNELS.SVS_SYNTHESIZE_MULTI_STREAMING, async (event, { fragments, bpm: rawBpm, synthesisId }) => {
     const bpm = parsePositiveBpm(rawBpm) ?? rawBpm;
     const settingsForLang = loadSettings();
     const japaneseVocalization = settingsForLang.japaneseVocalization || 'en-phonemes';
@@ -866,7 +836,7 @@ function registerSvsIpc() {
     // chunk 只负责"边合成边听"；渲染层最终以这里返回的 segments 为准（4.4）。
     const builtinSegments = [];
     const opts = {
-      onProgress: _makeThrottledSender(win, IPC_CHANNELS.SVS_PROGRESS),
+      onProgress: _makeThrottledSender(win, IPC_CHANNELS.SVS_PROGRESS, synthesisId ? { synthesisId } : null),
       onChunkAudio: (chunkInfo) => {
         try {
           if (chunkInfo && chunkInfo.trackId && chunkInfo.audio && chunkInfo.audio.length) {
@@ -880,7 +850,7 @@ function registerSvsIpc() {
         } catch (_) {}
         try {
           if (win && !win.isDestroyed()) {
-            win.send(IPC_CHANNELS.SVS_CHUNK_AUDIO, chunkInfo);
+            win.send(IPC_CHANNELS.SVS_CHUNK_AUDIO, synthesisId ? { ...chunkInfo, synthesisId } : chunkInfo);
           }
         } catch (_) {}
       },
@@ -902,15 +872,9 @@ function registerSvsIpc() {
     // 两组结果都在 beat 0 起算的同一条时间轴上，最后叠加成一条单声道。
     // 只有真的存在内置分片时才初始化内置管线 —— 纯插件工程依旧不需要 SXS 模型
     // （这是“插件派发排在 ensurePipelineLanguage 之前”的那条硬约束）。
-    if (builtinGroup && language === 'ja') {
-      const settings = loadSettings();
-      const precision = settings.modelPrecision || 'fp32';
-      const modelDir = getModelDir();
-      if (!checkJpModelsExist(modelDir, precision)) {
-        // W19: use i18n key instead of hardcoded Chinese error message.
-        return { error: 'JP_MODELS_MISSING', message: t('error.jpModelNotDownloaded') };
-      }
-    }
+    const frontend = builtinGroup && createDirectFrontend(settingsForLang);
+    const packError = builtinGroup && checkLanguagePack(frontend, settingsForLang, language);
+    if (packError) return packError;
 
     const totalFragments = groups.reduce((n, g) => n + g.fragments.length, 0);
     const tracks = [];
@@ -931,18 +895,10 @@ function registerSvsIpc() {
           throw new Error(`PLUGIN_SYNTHESIS_FAILED: ${pluginResult.error}`);
         }
         tracks.push({ audio: pluginResult.audio, segments: pluginResult.segments || [] });
-      } else if (isApiMode()) {
-        // API 模式：内置组分片逐个走远程合成，再按 startTimeBeat 混合成绝对路径
-        // 布局的单声道，与内置 synthesizeMultiStreaming 返回形态一致。
-        const apiAudio = await _runApiGroup({
-          group,
-          bpm,
-          runtime: apiRuntime(),
-          options: opts,
-          startPercent,
-          endPercent,
-        });
-        tracks.push(apiAudio); // { audio, segments }
+      } else if (frontend) {
+        tracks.push(await runSynthesis(frontend, () => _runFrontendGroup({
+          group, bpm, frontend, options: opts, startPercent, endPercent,
+        })));
       } else {
         try {
           const pipeline = await ensurePipelineLanguage(language);
@@ -993,9 +949,8 @@ function registerSvsIpc() {
       return { success: true };
     }
     // API 模式没有可取消的本地 pipeline，但要中止在途 HTTP 请求（Fetch AbortController）。
-    if (isApiMode()) {
-      try { apiModules().inference.cancelAll(); } catch (_) { /* 尚未加载 API 模块 */ }
-    }
+    const settings = loadSettings();
+    if (settings.inferenceProvider === 'api') createDirectFrontend(settings).cancelActiveSynthesis();
     // 优先命中当前持有 mutex 的实例（覆盖 lazy 实例尚未注册的初始化窗口，
     // 以及延迟重置清空 getInstance() 后仍在收尾的场景）。
     const target = _activeCancellable || svsPipelineLazy.getInstance();
@@ -1029,9 +984,9 @@ function registerSvsIpc() {
     if (options && options.needsBuiltin === false) {
       return { success: true, skipped: true, diffStepLegacyInt8Incompatible: false };
     }
-    // API 模式不需要任何本地 ONNX 模型：必须在 svsPipelineLazy.get() 之前短路，
-    // 否则没下载 SoulX-Singer 模型的用户仍会被要求加载 882MB 权重并卡在进度条。
-    if (isApiMode()) {
+    const frontend = createDirectFrontend(loadSettings());
+    if (frontend) {
+      await frontend.init?.();
       return { success: true, skipped: true, diffStepLegacyInt8Incompatible: false };
     }
     await _withLoadProgress(event, () => svsPipelineLazy.get());
@@ -1084,7 +1039,6 @@ function registerSvsIpc() {
     const fragmentTask = !isBackground && fragmentStreamId
       ? { state: 'queued', cancel: null }
       : null;
-    if (fragmentTask) _fragmentStreamTasks.set(fragmentStreamId, fragmentTask);
     /**
      * 流结束屏障。接收端必须能区分"正常完成 / 合成失败 / 用户取消"，
      * 否则失败或取消都会被当成完整交付（seq 连续但尾段根本没合成）。
@@ -1181,54 +1135,19 @@ function registerSvsIpc() {
       return { data: pluginResult.audio };
     }
 
-    // ---- 远程 API 后端 ----
-    // 返回 {error} 而不是 throw：preload 的 synthesizeFragmentSVS 会把它转成
-    // Error 抛出，渲染层（含后台自动推理路径）据此显式报错。
-    if (isApiMode()) {
-      const { inference } = apiModules();
-      try {
-        const data = await inference.synthesize({
-          runtime: apiRuntime(),
-          notes,
-          bpm,
-          options: opts,
-          onProgress: opts.onProgress,
-        });
-        return { data };
-      } catch (err) {
-        console.error('[Main] fragment-svs:synthesize (API) failed:', err.message);
-        return { error: err.message };
-      }
-    }
-
-    // Check if JP models are needed but missing (only in jp-lora mode)
-    if (language === 'ja') {
-      const settings = loadSettings();
-      const precision = settings.modelPrecision || 'fp32';
-      const modelDir = getModelDir();
-      if (!checkJpModelsExist(modelDir, precision)) {
-        // W19: use i18n key instead of hardcoded Chinese error message.
-        return { error: 'JP_MODELS_MISSING', message: t('error.jpModelNotDownloaded') };
-      }
-    }
-
-    let pipeline;
-    try {
-      pipeline = await ensurePipelineLanguage(language);
-    } catch (err) {
-      return { error: err.message };
-    }
-
-    if (!pipeline) {
-      return { error: t('error.fragmentSvsNotInitialized') };
-    }
+    const frontend = createDirectFrontend(settingsForLang);
+    const packError = checkLanguagePack(frontend, settingsForLang, language);
+    if (packError) return packError;
+    if (fragmentTask) _fragmentStreamTasks.set(fragmentStreamId, fragmentTask);
 
     /** @type {{complete:boolean, failed:boolean, cancelled:boolean, errorCode:string|null}} */
     let outcome = { complete: false, failed: false, cancelled: false, errorCode: null };
     try {
+      const pipeline = frontend || await ensurePipelineLanguage(language);
+      if (!pipeline) throw new Error(t('error.fragmentSvsNotInitialized'));
       // active ID 必须在实际进入 mutex、真正要用 GPU 时才置位；排队中的
       // 请求不能被当成"当前执行者"，否则取消会命中错任务。
-      const data = await _withSynthMutex(() => {
+      const data = await runSynthesis(pipeline, () => {
         if (fragmentTask && fragmentTask.state === 'cancelled') {
           const err = new Error('Synthesis cancelled');
           err.code = 'SYNTHESIS_CANCELLED';
@@ -1236,11 +1155,11 @@ function registerSvsIpc() {
         }
         if (fragmentTask) {
           fragmentTask.state = 'running';
-          fragmentTask.cancel = pipeline;
+          fragmentTask.cancel = pipeline.concurrent ? null : pipeline;
           _activeFragmentStreamId = fragmentStreamId;
         }
         return pipeline.synthesize(notes, bpm, opts);
-      }, pipeline);
+      });
       outcome = { complete: true, failed: false, cancelled: false, errorCode: null };
       return { data };
     } catch (err) {
@@ -1250,7 +1169,7 @@ function registerSvsIpc() {
         cancelled: err && err.code === 'SYNTHESIS_CANCELLED',
         errorCode: (err && err.code) || null,
       };
-      return { error: err.message };
+      return { error: sanitizeErrorMessage(err.message) };
     } finally {
       // 必须在 invoke 回执之前投递结束屏障；win.send 与 handle 的回复同属
       // main→renderer 方向，Electron 保证顺序，renderer 处理回执时 END 已排队。
@@ -1266,6 +1185,8 @@ function registerSvsIpc() {
 
   safeHandle(IPC_CHANNELS.FRAGMENT_SVS_RESOLVE_PHONEMES, async (event, { lyrics }) => {
     try {
+      const frontend = createDirectFrontend(loadSettings());
+      if (frontend?.resolvePhonemes) return frontend.resolvePhonemes(lyrics);
       const pipeline = svsPipelineLazy.getInstance();
       if (!pipeline || !pipeline.initialized) {
         await svsPipelineLazy.get();
@@ -1305,5 +1226,5 @@ module.exports = {
   detectEnglishNotes: _detectEnglishNotes,
   resolveLanguage: _resolveLanguage,
   // 供测试：分轨 segments 汇总（4.4）。这些是纯函数，导出不改变运行时行为。
-  __test: { _mixTrackAudio, _runPluginGroup, _runApiGroup, _alignBuiltinSegmentsToMix },
+  __test: { _mixTrackAudio, _runPluginGroup, _runFrontendGroup, _alignBuiltinSegmentsToMix },
 };

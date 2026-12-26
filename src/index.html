@@ -33,10 +33,10 @@
                改版时它被误删过一次，结果每帧抛 TypeError 打断播放头动画
                —— 删除前先看 src/renderer/state.js 里的 dom.timeDisplay。 -->
           <span id="time-display">00:00:000</span>
-          <!-- 推理 / 模型加载进度：DAW 风格的常驻状态条（宽度固定、始终占位，
+          <!-- 传输进度：DAW 风格的常驻状态条（宽度固定、始终占位，
                避免文本出现/消失时两侧控件左右跳动）。等待推理（百分比未知）时
                轨道仍在、填充停在原处；进度条本身不做 display:none。 -->
-          <div id="transport-status" class="transport-status" role="status" aria-live="polite">
+          <div id="transport-status" class="transport-status">
             <span id="transport-status-text" class="transport-status-text"></span>
             <div id="transport-progress" class="transport-progress">
               <div id="transport-progress-fill" class="transport-progress-fill"></div>
@@ -124,7 +124,15 @@
             <div id="fragment-timeline">
               <div id="fragment-header">
                 <span data-i18n="main.fragmentTimeline">分片时间轴</span>
+                <div id="preview-status" class="preview-status">
+                  <span id="preview-status-text"></span>
+                  <button type="button" id="preview-retry" data-i18n="resourceManager.retry" hidden>重试</button>
+                  <button type="button" id="preview-models" data-icon="sliders" data-icon-size="14"
+                          data-i18n="preview.models" data-i18n-title="resourceManager.title" data-i18n-aria-label="preview.models">模型</button>
+                  <span id="preview-announcement" class="sr-only" role="status" aria-atomic="true"></span>
+                </div>
                 <span id="bpm-display-badge"><span data-icon="music-note" data-icon-class="icon--md"></span><span id="bpm-display-text">120 BPM</span></span>
+                <div id="preview-line" aria-hidden="true"></div>
               </div>
               <div id="fragment-canvas-container">
                 <!-- a11y(U3)：分片时间轴是**可交互控件**而不是一张图片。role="img" 会让

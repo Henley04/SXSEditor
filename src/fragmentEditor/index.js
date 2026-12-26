@@ -4,6 +4,8 @@ import { initI18n, applyLocale, getLocale, t } from '../i18n/index.js';
 import { initWindowTheme } from '../themes/themeInit.js';
 import { hydrateIcons } from '../icons/iconHelper.js';
 import { initPipeline } from './pipeline.js';
+import { playFragment } from './audioPlayback.js';
+import { getPreviewStatus, installPreviewStatus, refreshPreviewStatus } from '../shared/previewStatus.js';
 import { isPluginBackend } from '../shared/pipelineDecision.js';
 import { registerEditorMcpAutomation } from './mcpAutomation.js';
 import { resizeCanvases } from './canvasRenderer.js';
@@ -29,6 +31,13 @@ import {
 // 设对，后面的 setupUiControls() 才能用正确语言生成音色参数名等动态文案。
 // 异步部分（向主进程要 locale）由下面的 i18nReady.then 兜底刷新。
 const i18nReady = initI18n();
+getIpcCleanups().push(installPreviewStatus(() => {
+  if (getPreviewStatus() === 'load-error') {
+    initPipeline().catch(err => console.error('[FragmentEditor] Model retry failed:', err));
+  } else {
+    void playFragment();
+  }
+}));
 
 // 推理管线不再开窗口就无条件加载。先等分片数据里的 backend 到达：只有内置
 // 轨道才需要 9 个 ONNX 模型，插件轨道由插件后端自己负责。backend 迟迟未到时
@@ -196,6 +205,7 @@ startAutoInferenceWatcher();
 // 必须再刷一遍这些动态文案（切语言时同理，监听 localeChanged）。
 i18nReady.then(() => {
   applyLocale();
+  refreshPreviewStatus();
   refreshPostprocessLabels();
   document.documentElement.lang = getLocale();
   hydrateIcons(document);

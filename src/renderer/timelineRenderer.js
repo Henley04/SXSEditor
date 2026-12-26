@@ -17,7 +17,7 @@ import { createIcon } from '../icons/iconHelper.js';
 import { describeTrackBackend, ensurePluginCatalog, hasPluginCatalog } from './pluginBackend.js';
 import { isPluginTrack } from '../editor/trackManager.js';
 import { pitchCurveBadgeKind, PITCH_BADGE_MIXED } from '../shared/pitchControl.js';
-import { beatsPerMeasureOf, isMeasureBoundary, measureNumberAt } from '../shared/timeSignature.js';
+import { beatsPerMeasureOf, forEachGridLine, measureNumberAt } from '../shared/timeSignature.js';
 import { createPlayheadFollower } from '../shared/playheadFollow.js';
 // 底部钢琴卷帘：时间轴是"唯一重绘入口"，卷帘的重绘与播放头都挂在这里。
 // 循环依赖（pianoRoll 也 import 本模块的 refreshAll）只发生在函数调用层，
@@ -90,21 +90,19 @@ function _buildGridLayer(key, view) {
   g.lineWidth = 1;
   const firstBeat = Math.max(0, Math.floor(view.anchorX / view.beatWidth));
   const lastBeat = Math.min(view.totalBeats, Math.ceil((view.anchorX + view.stripWidth) / view.beatWidth));
-  for (let i = firstBeat; i <= lastBeat; i++) {
-    const x = i * view.beatWidth;
-    const isMeasureLine = isMeasureBoundary(i, view.beatsPerMeasure);
-    g.strokeStyle = isMeasureLine ? view.colors.gridLineMeasure : view.colors.gridLineMajor;
+  forEachGridLine(firstBeat, lastBeat, view.beatsPerMeasure, true, (beat, measureNum) => {
+    const x = beat * view.beatWidth;
+    g.strokeStyle = measureNum ? view.colors.gridLineMeasure : view.colors.gridLineMajor;
     g.beginPath();
     g.moveTo(x, view.viewTop);
     g.lineTo(x, view.viewBottom);
     g.stroke();
-    if (isMeasureLine && HEADER_HEIGHT >= view.viewTop) {
-      const measureNum = measureNumberAt(i, view.beatsPerMeasure);
+    if (measureNum && HEADER_HEIGHT >= view.viewTop) {
       g.fillStyle = view.colors.timeText;
       g.font = '10px sans-serif';
       g.fillText(String(measureNum), x + 2, HEADER_HEIGHT - 4);
     }
-  }
+  });
   return { canvas, key };
 }
 
@@ -127,13 +125,9 @@ function _getNoteFillFor(color) {
   return fill;
 }
 
-// 分片音符数组的音高范围缓存。key 为 notes 数组本身（WeakMap 不阻止 GC），
-// value 记录 length 以便音符增删后自动失效。
-const _pitchRangeCache = new WeakMap();
 const EMPTY_FRAGMENTS = [];
+// 仅建图或直画少量音符时计算。原地移调或移出分片时，数组长度不变，音域却会变。
 function _getFragmentPitchRange(notes, fragDuration) {
-  const hit = _pitchRangeCache.get(notes);
-  if (hit && hit.len === notes.length && hit.dur === fragDuration) return hit;
   let minPitch = 127;
   let maxPitch = 0;
   for (let i = 0; i < notes.length; i++) {
@@ -143,9 +137,7 @@ function _getFragmentPitchRange(notes, fragDuration) {
     if (n.pitch > maxPitch) maxPitch = n.pitch;
   }
   if (minPitch > maxPitch) { minPitch = 60; maxPitch = 72; }
-  const res = { minPitch, maxPitch, len: notes.length, dur: fragDuration };
-  _pitchRangeCache.set(notes, res);
-  return res;
+  return { minPitch, maxPitch };
 }
 
 // ---------------------------------------------------------------------------
@@ -389,19 +381,10 @@ const NOTE_SPRITE_MAX_CSS_W = 3072; // 位图上限：64 拍分片在 4× 缩放
                                     // 不设上限会瞬间分配出十几 MB 的位图
 const NOTE_SPRITE_MIN_CSS_W = 24;   // 极小分片（<24px）没必要为它建位图
 const NOTE_SPRITE_GROWTH = 2;       // 建图时超采样倍数 = 下一次重建前的放大余量
-// 缓存总字节预算：条目数不是好的内存度量（一张 3072px 宽的位图在 dpr=2 下约
-// 1.4MB）。超预算整表清空（与旧的条目数上限同一策略），避免长工程缩放浏览时
-// 驻留位图无限增长。
+// 位图与音符几何快照共用字节预算，超预算按 LRU 逐出。
 const NOTE_SPRITE_MAX_BYTES = 48 * 1024 * 1024;
-let _noteSpriteCache = new Map();
+const _noteSpriteCache = new Map();
 let _noteSpriteCacheBytes = 0;
-// 分片音符内容指纹缓存（精灵缓存的失效判据，详见 _notesFingerprint 的说明）。
-// 声明必须早于 invalidateFragmentNoteSprites：转译后的 CJS 里 const 不提升，
-// 放后面会让 clear() 拿到 undefined。
-const _notesFingerprintCache = new WeakMap();
-// 记录当前缓存过指纹的 notes 数组引用，供 invalidateFragmentNoteSprites 逐键
-// 删除（jsdom 的 WeakMap 实例没有 clear()，见该函数注释）。
-const _trackedNotesArrays = new Set();
 
 /** 当前屏宽下精灵至少需要的 CSS 宽度（夹到 [MIN, MAX]，MAX 之上不再重建）。 */
 function _spriteNeedWidth(fragWidth) {
@@ -412,20 +395,18 @@ function _spriteNeedWidth(fragWidth) {
 export function invalidateFragmentNoteSprites() {
   _noteSpriteCache.clear();
   _noteSpriteCacheBytes = 0;
-  // 指纹缓存与精灵缓存同源（都是"内容是否变了"的判据）：只清精灵不清指纹，
-  // 复用同一 notes 数组的调用方（测试重置工程、undo 后重放同一数组等）会拿到
-  // 陈旧指纹，精灵永远命中旧位图。
-  // 不用 WeakMap.clear()：jsdom（测试环境）的 WeakMap 实例没有 clear 方法
-  // （原生 Node / Chromium 才有），逐键删除在两种环境都成立。
-  for (const notes of _trackedNotesArrays) {
-    _notesFingerprintCache.delete(notes);
-  }
-  _trackedNotesArrays.clear();
 }
 
-/** 单张精灵位图的近似字节数（RGBA 4 字节/像素）。 */
-function _spriteBytes(cssW, dpr) {
-  return Math.max(1, Math.floor(cssW * dpr)) * Math.max(1, Math.floor(FRAGMENT_HEIGHT * dpr)) * 4;
+// 外部原地改写可能绕过卷帘的 notesVersion。仅在建图时保存几何快照，命中时
+// 直接比数值，不排序、不拼串，也不让缓存持有已被替换的 notes 数组。
+function _sameNoteGeometry(notes, geometry) {
+  if (geometry.length !== notes.length * 3) return false;
+  for (let i = 0; i < notes.length; i++) {
+    const note = notes[i];
+    if (geometry[i * 3] !== note.start || geometry[i * 3 + 1] !== note.duration
+        || geometry[i * 3 + 2] !== note.pitch) return false;
+  }
+  return true;
 }
 
 function _buildNoteSprite(fragment, cssW, fragDuration, dpr) {
@@ -446,8 +427,12 @@ function _buildNoteSprite(fragment, cssW, fragDuration, dpr) {
   const noteFill = _getNoteFillFor(fragment.color);
   const noteH = Math.max(2, midiAreaHeight / pitchRange);
   c2.fillStyle = noteFill;
+  const geometry = new Float64Array(notes.length * 3);
   for (let i = 0; i < notes.length; i++) {
     const note = notes[i];
+    geometry[i * 3] = note.start;
+    geometry[i * 3 + 1] = note.duration;
+    geometry[i * 3 + 2] = note.pitch;
     if (note.start >= fragDuration) continue;
     const noteEnd = Math.min(note.start + note.duration, fragDuration);
     const noteX = (note.start / fragDuration) * cssW;
@@ -456,47 +441,7 @@ function _buildNoteSprite(fragment, cssW, fragDuration, dpr) {
     const noteY = midiAreaTop + ((maxPitch - note.pitch) / pitchRange) * midiAreaHeight;
     c2.fillRect(noteX, noteY, noteW, noteH);
   }
-  return cv;
-}
-
-// ---------------------------------------------------------------------------
-// 分片音符内容指纹（精灵缓存的失效判据）
-// ---------------------------------------------------------------------------
-// 精灵缓存旧键只比较 notes.length / duration / color / dpr：在**同一数组内**
-// 改音符（底部钢琴卷帘的全部编辑路径：移动、改长度、量化、歌词、删除后补回）
-// 时长度不变、分片时长也不变，键完全命中 → 时间轴上的分片块一直显示旧音符
-// 预览。改成携带与顺序无关的内容指纹：
-//   · 指纹 = 每个音符 "start|duration|pitch"（定长 6 位小数）的排序拼接；
-//   · 按 notes 数组引用缓存：引用变化（load / undo / 编辑器回写）即重扫；
-//   · 同一数组原地改写时先比缓存串、不同才重扫。只读帧（平移/跟随/悬停）
-//     是 O(n) 读 + 一次字符串比较，无分配；内容变化（哪怕只动一个音符）
-//     指纹必然不同 → 精灵重建。
-// 缓存本体 _notesFingerprintCache 声明在精灵缓存旁（见上），这里只放函数。
-
-function _notesFingerprint(notes) {
-  if (!Array.isArray(notes) || notes.length === 0) return '';
-  const parts = new Array(notes.length);
-  for (let i = 0; i < notes.length; i++) {
-    const n = notes[i];
-    if (!n) { parts[i] = 'null'; continue; }
-    parts[i] = `${Number(n.start).toFixed(6)}|${Number(n.duration).toFixed(6)}|${n.pitch}`;
-  }
-  parts.sort();
-  return parts.join(';');
-}
-
-function _getCachedNotesFingerprint(notes) {
-  const hit = _notesFingerprintCache.get(notes);
-  // 只有"数组引用未变 **且内容指纹也未变**"才能复用缓存。
-  // notes 数组常被原地改写（卷帘编辑、undo 重放），引用相同不代表内容相同；
-  // 只比引用会永远命中旧指纹，精灵缓存 consequently 吞掉编辑。
-  // 这里每次都用当前内容重算指纹再比较：内容不变时重算结果与缓存相同，
-  // 缓存仍有效；内容变化时重算结果不同，自动走重算路径更新缓存。
-  if (hit && hit.arr === notes && hit.fp === _notesFingerprint(notes)) return hit.fp;
-  const fp = _notesFingerprint(notes);
-  _notesFingerprintCache.set(notes, { arr: notes, fp });
-  _trackedNotesArrays.add(notes);
-  return fp;
+  return { canvas: cv, geometry };
 }
 
 function _getNoteSprite(fragment, fragWidth, fragDuration, dpr) {
@@ -504,16 +449,11 @@ function _getNoteSprite(fragment, fragWidth, fragDuration, dpr) {
   if (!notes || notes.length < NOTE_SPRITE_MIN_NOTES) return null;
   const needW = _spriteNeedWidth(fragWidth);
   const hit = _noteSpriteCache.get(fragment.id);
-  // 内容指纹：与顺序无关的 "start|duration|pitch" 拼接。按 notes 数组引用缓存，
-  // 引用变化（load / undo / 编辑器回写）即重扫；同一数组原地改写（卷帘的全部
-  // 编辑路径）时先比缓存串、不同才重扫 —— 只读帧（平移/跟随/悬停）零分配。
-  // 内容变化 → 指纹必然改变 → 精灵重建，时间轴预览不再显示旧音符。
-  const fp = _getCachedNotesFingerprint(notes);
   // 命中条件：内容未变，且位图分辨率 ≥ 当前需求。
   // 位图比需求大是好事（缩小/轻微放大都直接插值复用），不要为此重建 ——
   // 旧实现要求精确相等，导致缩放时每帧重建全部精灵。
   if (hit && hit.w >= needW && hit.color === fragment.color
-      && hit.fp === fp && hit.dur === fragDuration && hit.dpr === dpr) {
+      && hit.dur === fragDuration && hit.dpr === dpr && _sameNoteGeometry(notes, hit.geometry)) {
     // 刷新新近度：Map 迭代序 = 插入序，delete + set 把命中条目移到尾部，
     // 逐出才是真正的 LRU（不刷新的话只是按重建时间的 FIFO）。
     _noteSpriteCache.delete(fragment.id);
@@ -526,15 +466,17 @@ function _getNoteSprite(fragment, fragWidth, fragDuration, dpr) {
     NOTE_SPRITE_MAX_CSS_W,
     Math.max(needW * NOTE_SPRITE_GROWTH, hit ? hit.w : 0),
   );
-  const cv = _buildNoteSprite(fragment, buildW, fragDuration, dpr);
-  if (!cv) return null;
+  const sprite = _buildNoteSprite(fragment, buildW, fragDuration, dpr);
+  if (!sprite) return null;
   // 记账：替换旧条目时先扣掉它的占用，并把旧条目从 Map 里摘掉——
   // 下面的逐出循环若命中同一个 key（旧条目可能恰是最老的），会对它再扣一次。
   if (hit) {
-    _noteSpriteCacheBytes -= _spriteBytes(hit.w, hit.dpr);
+    _noteSpriteCacheBytes -= hit.bytes;
     _noteSpriteCache.delete(fragment.id);
   }
-  const bytes = _spriteBytes(buildW, dpr);
+  const { canvas, geometry } = sprite;
+  const bytes = canvas.width * canvas.height * 4 + geometry.byteLength;
+  if (bytes > NOTE_SPRITE_MAX_BYTES) return canvas;
   // 超预算时逐出最久未用的条目（头部 = 上次 use/build 最早；命中路径已把
   // 新近度移到尾部）。旧实现整体 clear()：长项目跨多片段平移时会把
   // 全部精灵一次丢光、随后反复重建。
@@ -543,15 +485,14 @@ function _getNoteSprite(fragment, fragWidth, fragDuration, dpr) {
     const oldest = _noteSpriteCache.keys().next();
     if (oldest.done) break;
     const evicted = _noteSpriteCache.get(oldest.value);
-    _noteSpriteCacheBytes -= _spriteBytes(evicted.w, evicted.dpr);
+    _noteSpriteCacheBytes -= evicted.bytes;
     _noteSpriteCache.delete(oldest.value);
   }
   _noteSpriteCache.set(fragment.id, {
-    canvas: cv, w: buildW, color: fragment.color,
-    fp, dur: fragDuration, dpr,
+    canvas, geometry, bytes, w: buildW, color: fragment.color, dur: fragDuration, dpr,
   });
   _noteSpriteCacheBytes += bytes;
-  return cv;
+  return canvas;
 }
 
 function _ensureCanvasSize(canvas, cssW, cssH, dpr) {
@@ -779,14 +720,13 @@ export function renderFragmentTimeline() {
   ctx.save();
   ctx.globalAlpha = 0.25;
   ctx.lineWidth = 1;
-  for (let i = _firstBeat; i <= _lastBeat; i++) {
-    if (!isMeasureBoundary(i, beatsPerMeasure)) continue;
-    const x = i * beatWidth;
+  forEachGridLine(_firstBeat, _lastBeat, beatsPerMeasure, false, (beat) => {
+    const x = beat * beatWidth;
     ctx.beginPath();
     ctx.moveTo(x, HEADER_HEIGHT);
     ctx.lineTo(x, _viewBottom);
     ctx.stroke();
-  }
+  });
   ctx.restore();
 
   // Draw dynamic content (fragments) on top of cached grid
@@ -933,7 +873,6 @@ export function renderFragmentTimeline() {
           const midiAreaHeight = FRAGMENT_HEIGHT - 26;
           const fragDuration = fragment.duration;
 
-          // Calculate pitch range（带缓存：音符未增删时直接复用上次结果）
           const { minPitch, maxPitch } = _getFragmentPitchRange(fragment.notes, fragDuration);
           const pitchRange = Math.max(maxPitch - minPitch + 1, 6);
 

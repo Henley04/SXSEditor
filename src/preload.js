@@ -191,8 +191,11 @@ const _fullElectronAPI = {
   // 主页面不传，行为与原来逐字一致。
   cancelSVSSynthesis: (options) => invokeHeavy('svs:cancel', options),
   disposeSVSPipeline: () => invokeHeavy('svs:dispose'),
-  onSVSProgress: (callback) => {
-    const handler = (event, data) => callback(data.progress);
+  // Preview, export and superseded requests share the same renderer channels.
+  onSVSProgress: (callback, synthesisId) => {
+    const handler = (_event, data) => {
+      if (data.synthesisId === synthesisId) callback(data.progress);
+    };
     ipcRenderer.on(IPC_CHANNELS.SVS_PROGRESS, handler);
     return () => ipcRenderer.removeListener(IPC_CHANNELS.SVS_PROGRESS, handler);
   },
@@ -202,8 +205,10 @@ const _fullElectronAPI = {
     ipcRenderer.on(IPC_CHANNELS.SVS_LOAD_PROGRESS, handler);
     return () => ipcRenderer.removeListener(IPC_CHANNELS.SVS_LOAD_PROGRESS, handler);
   },
-  onSVSChunkAudio: (callback) => {
-    const handler = (event, data) => callback(data);
+  onSVSChunkAudio: (callback, synthesisId) => {
+    const handler = (_event, data) => {
+      if (data.synthesisId === synthesisId) callback(data);
+    };
     ipcRenderer.on(IPC_CHANNELS.SVS_CHUNK_AUDIO, handler);
     return () => ipcRenderer.removeListener(IPC_CHANNELS.SVS_CHUNK_AUDIO, handler);
   },

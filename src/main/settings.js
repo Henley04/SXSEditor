@@ -1,6 +1,7 @@
 const path = require('node:path');
 const fs = require('node:fs');
 const { setLocale } = require('./locale');
+const { INFERENCE_PROVIDERS } = require('../shared/pipelineDecision');
 
 const DEFAULT_THEME = 'acg';
 const DEFAULT_THEME_PER_WINDOW = {};
@@ -13,8 +14,7 @@ const DEFAULT_SESSION_RELEASE_SETTINGS = Object.freeze({
 
 const ENUM_SETTINGS = {
   deviceMode: ['smart', 'manual', 'advanced'],
-  // 'api' = 远程 API 推理（Settings → 推理与硬件 → API）。不加载本地 ONNX 模型。
-  inferenceProvider: ['ortnode', 'ortweb', 'api'],
+  inferenceProvider: INFERENCE_PROVIDERS,
   modelPrecision: ['fp32', 'fp16', 'int8', 'int8-npu'],  midiExtractTool: ['fcpe', 'basicpitch', 'rmvpe'],
   audioOutputMode: ['shared', 'exclusive'],
   audioBitDepth: ['float32', 'int32', 'int24', 'int16'],
@@ -352,8 +352,7 @@ function loadSettings() {
     _settingsCache.autoRealtimeInference = false;
   }
 
-  // 推理提供者: 'ortnode'(默认, onnxruntime-node DirectML/CPU) | 'ortweb'(WebNN) | 'api'(远程 HTTP)
-  if (!['ortweb', 'ortnode', 'api'].includes(_settingsCache.inferenceProvider)) {
+  if (!INFERENCE_PROVIDERS.includes(_settingsCache.inferenceProvider)) {
     _settingsCache.inferenceProvider = 'ortnode';
   }
   // 'cpu' 是用户显式选择的全局强制 CPU 后端：所有模型都不再尝试 WinML/DML。

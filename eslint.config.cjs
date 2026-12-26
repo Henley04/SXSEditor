@@ -62,6 +62,7 @@ module.exports = [
         files: [
             'src/main/**/*.js',
             'src/inference/pipeline/**/*.js',
+            'src/inference/fcsinger/**/*.js',
             'src/inference/basicPitch.js',
             'src/inference/midiParser.js',
             'src/inference/rmvpePitchDetector.js',
@@ -191,6 +192,7 @@ module.exports = [
             'src/fragmentEditor/**/*.js',
             // 仅渲染进程引用的共享模块（使用 window/document/ResizeObserver 等浏览器全局）
             'src/shared/autoRelayout.js',
+            'src/shared/previewStatus.js',
             // 插件契约：ESM，被主进程 pluginHost 与渲染层共用（含 console.warn）
             'src/shared/pluginContract.js',
             // 流式调度器：ESM，被渲染层 bundle（watchdog 用 setTimeout/console）

@@ -93,6 +93,16 @@ describe('runExportJob — 导出内容（mix / vocal / accompaniment）', () =>
     expect(sampleAt(r.mixedAudio, r.numChannels, ACC_SAMPLES + 100)).to.be.closeTo(VOCAL_VALUE, 1e-6);
   });
 
+  it('applies the fragment VOL curve to the exported vocal but not the accompaniment', async () => {
+    trackManager.getFragment('f1').envelopes.volume = {
+      keyframes: [{ time: 0, value: 0 }, { time: 1, value: 1 }],
+    };
+    const { mixedAudio, numChannels } = await runExportJob({ autoShift: false });
+    expect(sampleAt(mixedAudio, numChannels, 0)).to.equal(ACC_VALUE);
+    expect(sampleAt(mixedAudio, numChannels, ACC_SAMPLES / 2)).to.equal(ACC_VALUE + VOCAL_VALUE / 2);
+    expect(sampleAt(mixedAudio, numChannels, ACC_SAMPLES)).to.equal(VOCAL_VALUE);
+  });
+
   it('scope=vocal：成品不含伴奏，且总长按人声算', async () => {
     const mix = await runExportJob({ autoShift: false });
     const vocal = await runExportJob({ autoShift: false, scope: 'vocal' });

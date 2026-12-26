@@ -15,7 +15,7 @@ import { t } from '../i18n/index.js';
 import { dom, state, trackManager } from './state.js';
 import { resolveQDriftDefault } from '../inference/pipeline/qdrift/defaults.js';
 import { showConfirmDialog } from '../alertDialog.js';
-import { runExportJob } from './audioPlayback.js';
+import { runExportJob, refreshPreviewSettings } from './audioPlayback.js';
 import { showAlertDialog } from '../alertDialog.js';
 import { SAMPLE_RATE } from './constants.js';
 import { createIcon } from '../icons/iconHelper.js';
@@ -469,7 +469,10 @@ function buildParamsSection(form) {
     onChange: (v) => {
       form.autoShift = v;
       // 同步到工具栏复选框，保持一致
-      if (dom.autoShiftCheck) dom.autoShiftCheck.checked = v;
+      if (dom.autoShiftCheck) {
+        dom.autoShiftCheck.checked = v;
+        dom.autoShiftCheck.dispatchEvent(new Event('change'));
+      }
     },
   }));
 
@@ -1264,6 +1267,7 @@ async function onStartClick(form, settings, panel, body, footer, fullCleanup) {
 
   try {
     await window.electronAPI.saveSettings(settingsToSave);
+    if (precisionChanged) await refreshPreviewSettings();
 
     // 切换到进度视图
     showProgressView(panel, body, footer, form, precisionChanged, fullCleanup);

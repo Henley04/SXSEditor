@@ -95,9 +95,11 @@
         <li><span data-lang="en"><strong>⏹ Stop</strong>: Stop playback and reset to the beginning. The rendered audio is kept, so pressing Play again resumes immediately instead of re-running inference. It is only discarded when synthesis itself is cancelled.</span><span data-lang="zh"><strong>⏹ Stop</strong>：停止播放并重置到开头。已渲染的音频会被保留，再按 Play 直接续播，不必重跑推理；只有「合成过程被取消」时才会丢弃。</span></li>
         <li><span data-lang="en"><strong>⟳ Retake</strong>: Re-render the current performance with the same settings and play the new take. Unlike editing a parameter, this deliberately bypasses cached results, so repeated retakes produce different results from the same input.</span><span data-lang="zh"><strong>⟳ 重新合成</strong>：用当前参数重新渲染一版演奏并播放。它有意绕过缓存，因此不改任何参数、连续点几次也能得到不同结果。</span></li>
       </ul>
+      <p data-lang="en"><strong>The line above the ruler shows preview status, not playback position.</strong> A green sweep (dashes with reduced motion) means models are loading. You can keep editing. Yellow means synthesis is still running, even if you already hear audio. Solid green means the current preview is ready. Red means loading or synthesis failed; choose <strong>Retry</strong> or open <strong>Models</strong> for details. Cancelled or outdated previews return to a neutral line.</p>
+      <p data-lang="zh"><strong>标尺上方的细线表示预览状态，而非播放位置。</strong>绿色滑动线（减少动态效果时为虚线）表示模型正在加载，此时可以继续编辑。黄色表示仍在合成，即使已经听到声音。绿色实线表示当前预览音频已就绪。红色表示加载或合成失败，可点击<strong>重试</strong>或打开<strong>模型</strong>查看详情。取消合成或预览失效后，细线恢复为中性色。</p>
       <p>
-        <span data-lang="en">The playback cache is keyed on the inputs that actually change the vocal audio: notes, pitch curves, singer voice files, reference audio, tempo, diffusion settings, and <strong>model precision</strong>. Switching between FP32 / FP16 / INT8 therefore triggers a fresh synthesis instead of replaying the previous precision's result.</span>
-        <span data-lang="zh">播放缓存以「真正会改变人声音频的输入」为键：音符、音高曲线、歌手音色文件、参考音频、速度、扩散参数，以及<strong>模型精度</strong>。因此在 FP32 / FP16 / INT8 之间切换会触发重新合成，而不是继续播放上一精度的结果。</span>
+        <span data-lang="en">The playback cache tracks changes to notes, pitch curves, VOL envelopes, singer voice files, reference audio, tempo, diffusion settings, and <strong>model precision</strong>. Changing only VOL updates the mix without invalidating the underlying model output.</span>
+        <span data-lang="zh">播放缓存会跟踪音符、音高曲线、VOL 音量包络、歌手音色文件、参考音频、速度、扩散参数和<strong>模型精度</strong>的变化。只修改 VOL 时会更新混音，不会使底层模型输出缓存失效。</span>
       </p>
       <h3>
         <span data-lang="en">Fragment-Level Playback</span>

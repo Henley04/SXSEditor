@@ -7,7 +7,9 @@ import {
 } from './state.js';
 import {
   loadFragmentAudioSettings,
+  canAutoInferFragment,
   computeFragmentAudioSignature,
+  refreshFragmentPreview,
   synthesizeFragmentInBackground,
 } from './audioPlayback.js';
 
@@ -72,8 +74,20 @@ async function _refreshSettingsIfStale() {
   }
 }
 
-function _scheduleWithDebounce() {
+function _clearPending() {
   if (_debounceTimer) clearTimeout(_debounceTimer);
+  _debounceTimer = null;
+  _pendingSignature = null;
+}
+
+function _canSchedule() {
+  return !!_pollTimer && !_running && Date.now() >= _blockedUntil
+    && _isEnabled() && getDragMode() === null && canAutoInferFragment();
+}
+
+function _scheduleWithDebounce(signature) {
+  _clearPending();
+  _pendingSignature = signature;
   _debounceTimer = setTimeout(() => {
     _debounceTimer = null;
     void _runPending();
@@ -81,18 +95,11 @@ function _scheduleWithDebounce() {
 }
 
 async function _runPending() {
-  if (_running) return;
-  if (Date.now() < _blockedUntil) return;
-  if (!_isEnabled() || !getCurrentFragment()) return;
-  // 拖拽过程中不抢占 GPU/显存，等下一轮轮询再决策。
-  if (getDragMode() !== null) return;
-
-  // 异步间隙里状态可能已变（用户手动播放同步了音频 / 内容又被改动），
-  // 一律放弃本次后台推理，让下次检测重新决策。
-  const lastSynth = getFragmentAudioDataSignature();
-  if (lastSynth === null) return;
   const pending = _pendingSignature;
-  if (!pending || pending === lastSynth) return;
+  _pendingSignature = null;
+  if (!pending || !_canSchedule() || pending === getFragmentAudioDataSignature()) return;
+  // 上一拍轮询与定时器触发之间仍可能有编辑，不能跳过新输入的防抖。
+  if (pending !== computeFragmentAudioSignature()) return;
 
   _running = true;
   try {
@@ -111,22 +118,21 @@ async function _runPending() {
 
 async function _tick() {
   try {
+    if (!getCurrentFragment()) return _clearPending();
     await _refreshSettingsIfStale();
-    if (!_isEnabled()) return;
-    if (!getCurrentFragment()) return;
+    if (!_pollTimer || !getCurrentFragment() || getDragMode() !== null) return _clearPending();
 
-    // 注意：**不能**在 lastSynth === null（从未合成过预览音频）时提前返回。
-    // 此时 getFragmentAudioDataSignature() 与刚算出的签名必然不等，原实现会继续
-    // 走到防抖调度；提前返回等于把「从未合成过的分片」永久排除在自动推理之外。
-    const lastSynth = getFragmentAudioDataSignature();
-    const sig = computeFragmentAudioSignature();
-    // 与已合成版本一致 → 没有需要追赶的改动
-    if (sig === lastSynth) return;
-    // 同一份内容已在防抖等待中 → 重置计时即可（内容又动了一次）
-    if (sig === _pendingSignature && _debounceTimer) return;
-
-    _pendingSignature = sig;
-    _scheduleWithDebounce();
+    // 即使未开启自动推理，设置或远端输入变化也应让旧预览回到待推理状态。
+    const current = refreshFragmentPreview();
+    if (current && current === getFragmentAudioDataSignature()) {
+      _blockedUntil = 0;
+      return _clearPending();
+    }
+    // 首次预览必须由用户发起，之前不计算待推理签名、不创建防抖任务。
+    if (!_canSchedule()) return _clearPending();
+    const sig = current ?? computeFragmentAudioSignature();
+    if (sig === getFragmentAudioDataSignature()) return _clearPending();
+    if (sig !== _pendingSignature) _scheduleWithDebounce(sig);
   } catch (_) {
     // 签名计算失败（如 DOM 尚未就绪 / fragment 未加载）直接跳过本轮
   }
@@ -148,9 +154,6 @@ export function stopAutoInferenceWatcher() {
     clearInterval(_pollTimer);
     _pollTimer = null;
   }
-  if (_debounceTimer) {
-    clearTimeout(_debounceTimer);
-    _debounceTimer = null;
-  }
-  _pendingSignature = null;
+  _clearPending();
+  _blockedUntil = 0;
 }

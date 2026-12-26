@@ -20,14 +20,18 @@ describe('svs init 守卫 — 纯插件工程不加载内置模型', function ()
   let svsIpc;
   let getStub;
   let originalLoad;
+  let settings;
 
   before(function () {
     originalLoad = Module._load;
     Module._load = function (request, parent) {
       const fromSvsIpc = parent && parent.filename
         && parent.filename.endsWith(path.join('main', 'svsIpc.js'));
+      if (fromSvsIpc && request === './settings') {
+        return { loadSettings: () => settings };
+      }
       if (fromSvsIpc && request === './ipcSafe') {
-        return { safeHandle: (channel, listener) => { handlers.set(channel, listener); } };
+        return { ...originalLoad.apply(this, arguments), safeHandle: (channel, listener) => { handlers.set(channel, listener); } };
       }
       if (fromSvsIpc && request === './pluginIpc') {
         return { runPluginBackend: async () => ({ ok: false }), registerPluginIpc() {} };
@@ -50,6 +54,7 @@ describe('svs init 守卫 — 纯插件工程不加载内置模型', function ()
   });
 
   beforeEach(function () {
+    settings = { inferenceProvider: 'ortnode' };
     getStub = sinon.stub(svsIpc.svsPipelineLazy, 'get').resolves({});
   });
 
@@ -101,5 +106,61 @@ describe('svs init 守卫 — 纯插件工程不加载内置模型', function ()
 
   it('两个通道注册的是同一套跳过语义', function () {
     for (const channel of CHANNELS) expect(handlers.has(channel)).to.equal(true);
+  });
+
+  it('keeps preview progress and chunks distinct from export on the same window', async () => {
+    const { IPC_CHANNELS } = require('../src/shared/ipcChannels');
+    const pcm = new Float32Array([0.25]);
+    const notes = [{ lyric: 'a', pitch: 60, start: 0, duration: 1 }];
+    const send = global.__sinonSandbox.spy(fakeEvent.sender, 'send');
+    global.__sinonSandbox.stub(svsIpc.svsPipelineLazy, 'getInstance').returns({
+      initialized: true,
+      synthesize: async (_notes, _bpm, opts) => { opts.onProgress(33); return pcm; },
+      synthesizeMultiStreaming: async (_fragments, _bpm, opts) => {
+        opts.onProgress(57);
+        opts.onChunkAudio({ trackId: 'lead', sampleOffset: 0, audio: pcm });
+        return pcm;
+      },
+    });
+    await callHandler('svs:synthesize', { synthesisId: 'A', notes, bpm: 120 });
+    await callHandler('svs:synthesize', { notes, bpm: 120 });
+    await callHandler('svs:synthesizeMultiStreaming', {
+      synthesisId: 'B', bpm: 120, fragments: [{ notes, trackId: 'lead', startTimeBeat: 0 }],
+    });
+    expect(send.args.map(([channel, data]) => [channel, data.synthesisId, data.progress ?? data.sampleOffset]))
+      .to.deep.equal([
+        [IPC_CHANNELS.SVS_PROGRESS, 'A', 33],
+        [IPC_CHANNELS.SVS_PROGRESS, undefined, 33],
+        [IPC_CHANNELS.SVS_PROGRESS, 'B', 57],
+        [IPC_CHANNELS.SVS_CHUNK_AUDIO, 'B', 0],
+      ]);
+  });
+
+  it('FCSinger bypasses SoulX and places the first note exactly once in a multi-fragment render', async function () {
+    settings = { inferenceProvider: 'fcsinger', japaneseVocalization: 'jp-lora' };
+    const fc = require('../src/inference/fcsinger/render');
+    const { encodeWav } = require('../src/audio/wavEncoder');
+    const check = sinon.stub(fc, 'checkFCSinger').resolves();
+    const audio = new Float32Array(3000).fill(0.25);
+    const render = sinon.stub(fc, 'renderScore').resolves(audio);
+    const notes = [{ lyric: 'あ', pitch: 69, start: 0.5, duration: 0.25 }];
+    const options = { refAudioWavBuffer: encodeWav(new Float32Array(100), 44100), seed: 0 };
+    try {
+      for (const channel of CHANNELS) await callHandler(channel, { needsBuiltin: true });
+      expect(check.callCount).to.equal(2);
+      const fragment = await callHandler('fragment-svs:synthesize', { notes, bpm: 120, options: { ...options } });
+      expect(fragment.data).to.equal(audio);
+      const result = await callHandler('svs:synthesizeMultiStreaming', {
+        fragments: [{ notes, options, startTimeBeat: 1, trackId: 'fc' }], bpm: 120,
+      });
+      expect(render.secondCall.args[0]).to.deep.equal({ phn_id: [6], phn_dur_ms: [125], note_pitch: [69] });
+      expect(result.segments[0]).to.deep.include({ trackId: 'fc', startSample: 18000 });
+      expect(result.audio[17999]).to.equal(0);
+      expect(result.audio[18000]).to.equal(0.25);
+      expect(getStub.called).to.equal(false);
+    } finally {
+      check.restore();
+      render.restore();
+    }
   });
 });

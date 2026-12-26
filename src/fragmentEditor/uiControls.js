@@ -46,7 +46,7 @@ import {
   getPitchAtTime, getClippedNotes,
   isScorePitchMode,
 } from './canvasRenderer.js';
-import { playFragment, stopFragmentPlayback, cancelFragmentSynthesis, exportFragment } from './audioPlayback.js';
+import { playFragment, stopFragmentPlayback, cancelFragmentSynthesis, exportFragment, refreshFragmentPreview } from './audioPlayback.js';
 import { exportFragmentMidi } from './midiExport.js';
 
 
@@ -321,10 +321,11 @@ export function setupUiControls() {
   const btnPlayFragment = document.getElementById('btn-play-fragment');
   const btnExportFragment = document.getElementById('btn-export-fragment');
   const btnExportFragmentMidi = document.getElementById('btn-export-fragment-midi');
+  document.getElementById('autoShiftCheck')?.addEventListener('change', refreshFragmentPreview);
 
   if (btnPlayFragment) {
     btnPlayFragment.addEventListener('click', async () => {
-      if (getNotes().length === 0) {
+      if (!getFragmentIsPlaying() && !getFragmentIsSynthesizing() && getNotes().length === 0) {
         showAlertDialog(t('fragment.noNotesToPlay'));
         return;
       }

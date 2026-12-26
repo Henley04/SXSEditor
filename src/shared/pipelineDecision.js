@@ -15,6 +15,20 @@
  * 三处共用同一份判定，避免各自手写 type === 'plugin' 逐渐漂移。
  */
 
+const INFERENCE_PROVIDERS = Object.freeze(['ortnode', 'ortweb', 'api', 'fcsinger']);
+
+function usesSoulX(provider) {
+  return provider !== 'api' && provider !== 'fcsinger';
+}
+
+function frontendCacheKey(settings) {
+  if (settings?.inferenceProvider === 'fcsinger') {
+    return `:fcsinger:${settings.fixedNoiseSeedEnabled ? settings.fixedNoiseSeed : 'random'}`;
+  }
+  if (settings?.inferenceProvider === 'api') return `:api:${settings.activeApiProviderId || ''}`;
+  return '';
+}
+
 function isPluginBackend(backend) {
   return !!(backend && typeof backend === 'object' && !Array.isArray(backend)
     && backend.type === 'plugin');
@@ -50,6 +64,9 @@ function needsBuiltinPipeline(fragments, singerMap) {
 }
 
 module.exports = {
+  INFERENCE_PROVIDERS,
+  usesSoulX,
+  frontendCacheKey,
   isPluginBackend,
   needsBuiltinForFragment,
   needsBuiltinPipeline,

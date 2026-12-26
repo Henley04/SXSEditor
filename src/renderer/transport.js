@@ -115,23 +115,16 @@ function _applyButtonState() {
  * @param {string} next TRANSPORT 之一
  */
 export function setTransport(next) {
-    if (next === _state) {
-        _applyButtonState();
-        return;
-    }
     _state = next;
-    // 离开忙态时清掉进度区，避免"合成中 100%"滞留在界面上
-    if (!_isBusy() && _progressVisible) clearTransportStatus();
+    // 流式播放可以先于合成结束。反之，即使仍在 PLAYING，合成结束也要清掉进度。
+    if (!_isBusy() && !state.isSynthesizing && _progressVisible) clearTransportStatus();
     _applyButtonState();
 }
 
 /**
  * 更新右侧进度区。
  *
- * 文本由调用方给出（"模型加载中" / "推理中"），百分比与 ETA 在这里统一拼装，
- * 保证两种阶段的时间估算方式一致。
- *
- * @param {string} label 阶段名（已本地化）
+ * @param {string|null} label 阶段名（已本地化）；时间轴已显示阶段和百分比时只显示 ETA
  * @param {number} [percent] 0–100；非有限值（含 null / undefined）→ 只显示阶段名（不确定进度）
  */
 export function setTransportProgress(label, percent) {
@@ -142,15 +135,19 @@ export function setTransportProgress(label, percent) {
     const pct = (percent === null || percent === undefined) ? NaN : Number(percent);
     const hasPct = Number.isFinite(pct) && pct >= 0 && pct <= 100;
 
-    let text = label;
+    let text = label || '';
     if (hasPct) {
         const eta = _updateEta(pct);
-        text = eta == null
-            ? t('main.statusWithPercent', { label, percent: Math.round(pct) })
-            : t('main.statusWithPercentEta', { label, percent: Math.round(pct), time: _formatEta(eta) });
+        if (!label) {
+            text = eta > 0 ? t('preview.timeLeft', { time: _formatEta(eta) }) : '';
+        } else {
+            text = eta == null
+                ? t('main.statusWithPercent', { label, percent: Math.round(pct) })
+                : t('main.statusWithPercentEta', { label, percent: Math.round(pct), time: _formatEta(eta) });
+        }
     }
 
-    dom.transportStatusText.textContent = text;
+    if (dom.transportStatusText.textContent !== text) dom.transportStatusText.textContent = text;
     dom.transportStatus.classList.add('active');
     _progressVisible = true;
 

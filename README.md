@@ -43,6 +43,23 @@ Supported singing languages: **English**, **Chinese (Mandarin)**, and **Japanese
 
 **MCP / AI assistants**: the stdio MCP server ships with the packaged application (`<install>/resources/mcp/sxseditor-mcp.js`; in a source tree use `npm run mcp`). Open **Help → MCP Connection…** for a copyable setup prompt with configuration blocks for Claude Code, WorkBuddy, OpenCode and Codex, plus the companion skill. Start SXSEditor before connecting. See [MCP usage](https://henley04.github.io/SXSEditor/user/plugins.html) and the [MCP reference](https://henley04.github.io/SXSEditor/MCP.html).
 
+### FCSinger (optional, offline)
+
+Select **Settings → Inference & Hardware → Inference system → FCSinger** to render non-plugin tracks with the non-autoregressive model instead of SoulX. Use a singer with a reference WAV (about four seconds of dry vocals is recommended).
+
+Before starting the editor, set `SXS_FCSINGER_HOME` to the absolute path of a trusted [FCSinger-Inference](https://github.com/Henley04/FCSinger-Inference) checkout, **not** the `nonauto-svs-score-driven` training tree. Use an existing Python environment with the release dependencies. `SXS_FCSINGER_PYTHON` can specify its interpreter; otherwise the editor uses `python` on Windows or `python3` elsewhere. Place these files under that checkout:
+
+```text
+weights/
+  fc_singer_p1_byol_direct_8000_heldout.pt
+  vaesifigan.pkl
+  byol/model.ts
+```
+
+The editor checks the local files before invoking `fcsinger.cli` once per fragment. It does not install packages, download weights or fall back to SoulX. `--cli init-pipeline` checks the files; `--cli synth --singer voice.sxssinger --out test.wav` exercises the runtime.
+
+Use Japanese kana, explicitly tagged kanji (`<jp>夢`), or supported phonemes (`jp_k-a`, `ɕ i`). A `-` continues the preceding vowel. Chinese lyrics are unsupported. Timing follows the score on a 5 ms grid; audio is mono at 24 kHz. Score mode uses natural F0; manual mode follows MIDI notes strictly, not drawn curves. SoulX diffusion, prompt shifting and mel controls do not apply.
+
 ### License
 
 [MIT](LICENSE)
@@ -73,6 +90,12 @@ SXSEditor 是一个开源的桌面歌声合成应用。基于 SoulX-Singer 神�
 
 **MCP 与 AI 助手**：stdio MCP 服务器随安装包分发（`<安装目录>/resources/mcp/sxseditor-mcp.js`；源码树可用 `npm run mcp`）。打开**帮助 → MCP 连接…** 可复制一段安装说明，内含 Claude Code、WorkBuddy、OpenCode、Codex 四端各自的配置片段与配套 skill。连接前请先启动 SXSEditor。详见 [MCP 用法](https://henley04.github.io/SXSEditor/user/plugins.html) 与 [MCP 方法参考](https://henley04.github.io/SXSEditor/MCP.html)。
 
+### FCSinger（可选，离线）
+
+启动前将 `SXS_FCSINGER_HOME` 设为可信的 [FCSinger-Inference](https://github.com/Henley04/FCSinger-Inference) 推理包根目录的绝对路径，按[上方说明](#fcsinger-optional-offline)放置本地权重。可用 `SXS_FCSINGER_PYTHON` 指定已具备依赖的 Python 解释器。编辑器不会自动安装或下载。
+
+在「设置 → 推理与硬件 → 推理系统」选择 FCSinger，并为轨道选择带参考 WAV 的歌手。支持日语假名、标注为日语的汉字（`<jp>夢`）和指定音素（`jp_k-a`），不支持中文歌词。乐谱模式使用自然音高，手动模式严格按 MIDI 音符合成，不使用手绘音高曲线或 SoulX 扩散参数。
+
 ### 许可证
 
 [MIT](LICENSE)
@@ -98,6 +121,12 @@ SXSEditor は歌声合成のためのオープンソースデスクトップア�
 - [アンインストール](https://henley04.github.io/SXSEditor/user/uninstall.html)
 - [API 標準（リモート推論 / サードパーティ連携）](https://henley04.github.io/SXSEditor/api-standard.html)
 - [Reddit コミュニティ](https://www.reddit.com/r/SXSEditor/s/7WK9Nnf7fw)——質問・プリセット共有・作品紹介
+
+### FCSinger（オプション、オフライン）
+
+起動前に `SXS_FCSINGER_HOME` に信頼できる [FCSinger-Inference](https://github.com/Henley04/FCSinger-Inference) のルートの絶対パスを指定し、[上記の構成](#fcsinger-optional-offline)で重みを配置します。必要に応じて `SXS_FCSINGER_PYTHON` で既存の Python 環境を指定します。自動インストールやダウンロードは行いません。
+
+設定の推論システムで FCSinger を選択し、参照 WAV を含む歌手を使います。仮名、`<jp>夢` のように明示した漢字、音素列（`jp_k-a`）に対応します。楽譜モードでは自然な音高、手動モードでは MIDI 音高を使います。手描きのピッチカーブや SoulX の拡散設定は適用されません。
 
 ### ライセンス
 

@@ -67,7 +67,7 @@ function installDom() {
 const { state, trackManager, dom } = require('../src/renderer/state.js');
 const pianoRoll = require('../src/renderer/pianoRoll/index.js');
 const { stopPlayheadAnimation, stopExclusivePlayback } = require('../src/renderer/audioPlayback.js');
-const { pr, touchNotesIndex, touchNotesContent } = require('../src/renderer/pianoRoll/state.js');
+const { PR_LAYOUT, pr, touchNotesIndex, touchNotesContent } = require('../src/renderer/pianoRoll/state.js');
 const { invalidateCanvasThemeCache } = require('../src/themes/canvasTheme.js');
 
 const { initPianoRoll, renderPianoRoll, drawPianoRollPlayhead } = pianoRoll;
@@ -376,6 +376,25 @@ it('选中集合内容相同（清空后重新选中同一批）不重画', () =
       state.project.timeSignature = [6, 8];
       renderPianoRoll();
       expect(canvasPaints()).to.equal(1);
+    });
+
+    it('9/8 网格与标尺对齐，缩小时只隐藏普通拍线', () => {
+      state.project.timeSignature = [9, 8];
+      for (const width of [30, 10]) {
+        resetCounters();
+        pr.beatWidth = width;
+        pr.scrollX = 27;
+        renderPianoRoll();
+        const ctx = pr.dom.canvas.getContext('2d');
+        const xAt = beat => PR_LAYOUT.keyboardWidth + beat * width - pr.scrollX;
+        const xs = ctx.__ops('moveTo').filter(({ args }) => args[1] === PR_LAYOUT.rulerHeight)
+          .map(({ args }) => args[0]);
+        const label = ctx.__ops('fillText').find(({ args }) => args[0] === '2');
+        expect(label.args[1]).to.equal(xAt(4.5) + 5);
+        expect(xs).to.include(xAt(4.5) + 0.5);
+        expect(xs.filter(x => x === xAt(9) + 0.5)).to.have.length(1);
+        expect(xs.includes(xAt(4) + 0.5)).to.equal(width === 30);
+      }
     });
 
     it('分片切换 / 清空选择', () => {

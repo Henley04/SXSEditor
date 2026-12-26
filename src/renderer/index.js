@@ -17,6 +17,8 @@ import { updateProjectSettings } from './projectManager.js';
 import { refreshAll, renderFragmentTimeline } from './timelineRenderer.js';
 import { state, dom, trackManager } from './state.js';
 import { installAutoRelayout } from '../shared/autoRelayout.js';
+import { installPreviewStatus, refreshPreviewStatus } from '../shared/previewStatus.js';
+import { playAll } from './audioPlayback.js';
 import { TRANSPORT, setTransport } from './transport.js';
 import { initWindowTheme } from '../themes/themeInit.js';
 import { hydrateIcons } from '../icons/iconHelper.js';
@@ -35,6 +37,7 @@ import { installWelcomePage, showWelcome } from './welcomePage.js';
 import { initPianoRoll } from './pianoRoll/index.js';
 
 initPianoRoll();
+state._ipcCleanups.push(installPreviewStatus(playAll));
 
 // 首屏关键路径之外的工作（图标水合）延后到空闲帧执行，让主窗口更早呈现。
 // 首屏的 i18n 文本替换必须先跑，否则用户会先看到英文再闪成中文。
@@ -47,6 +50,7 @@ const deferIdle = (fn) => {
 // i18n 只在这里初始化一次（ipcHandlers.js 不再重复调用）。
 initI18n().then(() => {
   applyLocale();
+  refreshPreviewStatus();
   document.documentElement.lang = getLocale();
   // 传输按钮的 title/aria-label 由状态机维护，而 applyLocale 会把它们重置成
   // 静态 data-i18n-title。这里在语言应用后重新派生一次，保证 busy 态下的

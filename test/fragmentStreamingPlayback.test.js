@@ -49,6 +49,7 @@ function ensureDom() {
   }
 }
 ensureDom();
+const preview = require('../src/shared/previewStatus.js');
 
 class FakeGain {
   constructor() { this.gain = { value: 1, setValueAtTime() {}, linearRampToValueAtTime() {} }; }
@@ -228,7 +229,100 @@ describe('分片编辑器流式播放（underrun 恢复 / 取消推理）', () =
     // 吞掉未完成的 playFragment promise
     if (playPromise) playPromise.catch(() => {});
     playPromise = null;
+    clearTimeout(state.getAutoSaveTimer());
+    state.setAutoSaveTimer(null);
+    preview.setPreviewStatus('idle');
     global.window.electronAPI = undefined;
+  });
+
+  function listenForProgress() {
+    electronAPI.onFragmentSVSProgress = sinon.stub();
+    require('../src/fragmentEditor/ipcHandlers.js').setupIpcHandlers();
+    return electronAPI.onFragmentSVSProgress.firstCall.args[0];
+  }
+
+  it('出声和 100% 进度都不等于合成成功；停止和有效缓存重播保留就绪状态', async () => {
+    const progress = listenForProgress();
+    const id = state.getFragmentSynthesisId();
+    expect(preview.getPreviewStatus()).to.equal('inferring');
+    progress({ synthesisId: id });
+    progress({ progress: null });
+    progress({ progress: 100, synthesisId: 'old' });
+    expect(state.getFragmentSynthesisProgress()).to.equal(null);
+    progress(24);
+    expect(state.getFragmentSynthesisProgress()).to.equal(24);
+
+    chunkCb(makeChunk(2, true));
+    await sleep(60);
+    expect(state.getFragmentIsPlaying()).to.equal(true);
+    progress({ progress: 100, synthesisId: id });
+    expect(state.getFragmentSynthesisProgress()).to.equal(100);
+    expect(preview.getPreviewStatus()).to.equal('inferring');
+    resolveSynth(new Float32Array(2 * SAMPLE_RATE));
+    await playPromise;
+    progress({ progress: 90, synthesisId: id });
+    audioPlayback.stopFragmentPlayback();
+    expect(preview.getPreviewStatus()).to.equal('ready');
+
+    await audioPlayback.playFragment();
+    expect(electronAPI.synthesizeFragmentSVS.calledOnce).to.equal(true);
+    expect(preview.getPreviewStatus()).to.equal('ready');
+    const sources = ctx.sources.length;
+    state.getNotes()[0].lyric = 'mi';
+    require('../src/fragmentEditor/projectIO.js').scheduleAutoSave();
+    expect(preview.getPreviewStatus()).to.equal('idle');
+    await audioPlayback.seekFragmentPlayback(2);
+    expect(ctx.sources).to.have.lengthOf(sources);
+    expect(state.getFragmentIsPlaying()).to.equal(false);
+  });
+
+  it('空音频不能补零伪装成成功；手动重试可恢复', async () => {
+    global.__sinonSandbox.stub(alertModule, 'showAlertDialog').resolves();
+    resolveSynth(new Float32Array(0));
+    await playPromise;
+    expect(preview.getPreviewStatus()).to.equal('error');
+    expect(state.getFragmentAudioDataSignature()).to.equal(null);
+    expect(ctx.sources).to.be.empty;
+    electronAPI.synthesizeFragmentSVS.resolves(new Float32Array(SAMPLE_RATE));
+    await audioPlayback.playFragment();
+    expect(preview.getPreviewStatus()).to.equal('ready');
+  });
+
+  it('在途输入改变后，不提交旧音频或继续播已排程的旧块', async () => {
+    chunkCb(makeChunk(2, false));
+    await sleep(60);
+    state.getNotes()[0].pitch++;
+    resolveSynth(new Float32Array(2 * SAMPLE_RATE));
+    await playPromise;
+    expect(ctx.sources[0].stopped).to.equal(true);
+    expect(state.getFragmentAudioDataSignature()).to.equal(null);
+    expect(preview.getPreviewStatus()).to.equal('idle');
+  });
+
+  it('手动播放接管后台推理：旧进度和迟到失败不能覆盖新的预览', async () => {
+    const progress = listenForProgress();
+    resolveSynth(new Float32Array(SAMPLE_RATE));
+    await playPromise;
+    audioPlayback.stopFragmentPlayback();
+    state.getNotes()[0].pitch++;
+    const background = audioPlayback.synthesizeFragmentInBackground();
+    await sleep(10);
+    const failBackground = rejectSynth;
+    const oldId = electronAPI.synthesizeFragmentSVS.lastCall.args[0].options.streamId;
+    expect(preview.getPreviewStatus()).to.equal('inferring');
+    expect(state.getFragmentIsAutoInferring()).to.equal(true);
+
+    playPromise = audioPlayback.playFragment();
+    await sleep(10);
+    expect(state.getFragmentIsAutoInferring()).to.equal(false);
+    progress({ progress: 82, synthesisId: oldId });
+    expect(state.getFragmentSynthesisProgress()).to.equal(null);
+    resolveSynth(new Float32Array(SAMPLE_RATE));
+    await playPromise;
+    audioPlayback.stopFragmentPlayback();
+    failBackground(new Error('late failure'));
+    expect(await background).to.equal('skip');
+    expect(preview.getPreviewStatus()).to.equal('ready');
   });
 
   it('第二个 chunk 在 underrun 冻结后到达：解除冻结并排程，不能再被挂起', async () => {
@@ -324,6 +418,7 @@ describe('分片编辑器流式播放（underrun 恢复 / 取消推理）', () =
       expect(electronAPI.cancelSVSSynthesis.calledOnce, '必须通知主进程停止推理').to.equal(true);
       expect(state.getFragmentIsSynthesizing(), '重入锁要立即释放').to.equal(false);
       expect(state.getFragmentIsPlaying()).to.equal(false);
+      expect(preview.getPreviewStatus()).to.equal('idle');
 
       // 主进程协作式取消 → IPC 拒绝
       rejectSynth(new Error('Synthesis cancelled'));
@@ -354,6 +449,7 @@ describe('分片编辑器流式播放（underrun 恢复 / 取消推理）', () =
       await oldPromise;
       await sleep(20);
       expect(state.getFragmentIsSynthesizing(), '旧会话不得清掉新一轮的重入锁').to.equal(true);
+      expect(preview.getPreviewStatus()).to.equal('inferring');
 
       audioPlayback.cancelFragmentSynthesis();
       newReject(new Error('Synthesis cancelled'));

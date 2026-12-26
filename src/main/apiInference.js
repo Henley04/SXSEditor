@@ -17,6 +17,7 @@
  */
 
 const { SAMPLE_RATE, HOP_SIZE } = require('../inference/shared/constants.js');
+const { decodeMonoWav, WavDecodeError } = require('../audio/wavDecoder');
 const { t } = require('./locale');
 
 const SYNTH_PATH = '/v1/synthesize';
@@ -165,59 +166,16 @@ function buildRequestBody(notes, bpm, options = {}) {
 
 // ---------------------------------------------------------------- WAV 解码
 
-function readTag(view, off) {
-  return String.fromCharCode(view.getUint8(off), view.getUint8(off + 1), view.getUint8(off + 2), view.getUint8(off + 3));
-}
-
 /** 支持 IEEE float32 (format 3) / PCM16 / PCM32 (format 1)，多声道下混为单声道。 */
 function decodeWav(buf, targetRate) {
-  const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
-  if (view.byteLength < 44 || readTag(view, 0) !== 'RIFF' || readTag(view, 8) !== 'WAVE') {
-    throw new ApiError(tr('error.apiBadWav'), { kind: 'bad_response', code: 'API_BAD_RESPONSE' });
+  try {
+    const { audio, sampleRate } = decodeMonoWav(buf);
+    return sampleRate === targetRate ? audio : resampleLinear(audio, sampleRate, targetRate);
+  } catch (err) {
+    if (!(err instanceof WavDecodeError)) throw err;
+    const key = err.code === 'EMPTY_WAV' ? 'error.apiEmptyAudio' : 'error.apiBadWav';
+    throw new ApiError(tr(key), { kind: 'bad_response', code: 'API_BAD_RESPONSE' });
   }
-  let pos = 12;
-  let fmt = null;
-  let data = null;
-  while (pos + 8 <= view.byteLength) {
-    const tag = readTag(view, pos);
-    const size = view.getUint32(pos + 4, true);
-    const body = pos + 8;
-    if (body + size > view.byteLength) break;
-    if (tag === 'fmt ' && size >= 16) {
-      fmt = {
-        format: view.getUint16(body, true),
-        channels: view.getUint16(body + 2, true) || 1,
-        rate: view.getUint32(body + 4, true),
-        bits: view.getUint16(body + 14, true),
-      };
-    } else if (tag === 'data') {
-      data = { offset: body, size };
-    }
-    pos = body + size + (size % 2);
-    if (data && fmt) break;
-  }
-  if (!fmt || !data) throw new ApiError(tr('error.apiBadWav'), { kind: 'bad_response', code: 'API_BAD_RESPONSE' });
-  if (![1, 3].includes(fmt.format) || ![16, 32].includes(fmt.bits) || fmt.format === 3 && fmt.bits !== 32) {
-    throw new ApiError(tr('error.apiBadWav'), { kind: 'bad_response', code: 'API_BAD_RESPONSE' });
-  }
-  const bytesPerSample = fmt.bits / 8;
-  const frameCount = Math.floor(data.size / (bytesPerSample * fmt.channels));
-  if (frameCount <= 0) throw new ApiError(tr('error.apiEmptyAudio'), { kind: 'bad_response', code: 'API_BAD_RESPONSE' });
-
-  const mono = new Float32Array(frameCount);
-  for (let i = 0; i < frameCount; i++) {
-    let acc = 0;
-    for (let c = 0; c < fmt.channels; c++) {
-      const off = data.offset + (i * fmt.channels + c) * bytesPerSample;
-      if (off + bytesPerSample > view.byteLength) break;
-      if (fmt.format === 3) acc += view.getFloat32(off, true);
-      else if (fmt.bits === 16) acc += view.getInt16(off, true) / 32768;
-      else acc += view.getInt32(off, true) / 2147483648;
-    }
-    mono[i] = acc / fmt.channels;
-  }
-  const srcRate = fmt.rate > 0 ? fmt.rate : targetRate;
-  return srcRate === targetRate ? mono : resampleLinear(mono, srcRate, targetRate);
 }
 
 function resampleLinear(input, srcRate, dstRate) {

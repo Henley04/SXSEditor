@@ -14,7 +14,9 @@
  */
 const { expect } = require('chai');
 
-document.body.innerHTML = `
+// Other editors bind their canvas at import time. Keep this fixture local.
+const fixture = document.createElement('div');
+fixture.innerHTML = `
   <div id="singer-list"></div>
   <div id="fragment-canvas-container">
     <canvas id="fragment-canvas"></canvas>
@@ -22,27 +24,19 @@ document.body.innerHTML = `
   </div>
 `;
 
-const container = document.getElementById('fragment-canvas-container');
+const container = fixture.querySelector('#fragment-canvas-container');
+const singerList = fixture.querySelector('#singer-list');
 Object.defineProperty(container, 'clientWidth', { value: 1200, configurable: true });
 Object.defineProperty(container, 'clientHeight', { value: 460, configurable: true });
 
-const { state, trackManager } = require('../src/renderer/state.js');
+const { state, dom, trackManager } = require('../src/renderer/state.js');
 const {
+  getBeatWidth,
   renderFragmentTimeline,
   invalidateFragmentNoteSprites,
 } = require('../src/renderer/timelineRenderer.js');
 
-// 统计离屏 canvas 分配次数（精灵 / 静态层都走 createElement）。
-// after() 必须还原：patch 是模块级副作用，不还原会泄漏到之后加载的测试文件。
-const _origCreateElement = document.createElement.bind(document);
 let _canvasAllocs = 0;
-document.createElement = (tag, ...rest) => {
-  if (String(tag).toLowerCase() === 'canvas') _canvasAllocs++;
-  return _origCreateElement(tag, ...rest);
-};
-after(() => {
-  document.createElement = _origCreateElement;
-});
 
 function seedProject() {
   trackManager.clearAll();
@@ -73,12 +67,30 @@ function seedProject() {
 /** 渲染一帧并返回本次渲染新分配的离屏 canvas 数量。 */
 function renderAndCount() {
   _canvasAllocs = 0;
+  dom.fragmentCanvas.getContext('2d').__reset();
   renderFragmentTimeline();
   return _canvasAllocs;
 }
 
+function firstSpriteRects() {
+  const blits = dom.fragmentCanvas.getContext('2d').__ops('drawImage');
+  const sprite = blits.find(({ args }) => args.length === 5).args[0];
+  return sprite.getContext('2d').__ops('fillRect').map(({ args }) => args);
+}
+
 describe('主时间轴 缩放精灵缓存', () => {
   beforeEach(() => {
+    // 其它画布用例会重绑 dom，确保本组的可见区域始终是上面的 1200×460。
+    const sandbox = global.__sinonSandbox;
+    const create = document.createElement.bind(document);
+    sandbox.replace(document, 'createElement', (tag, ...rest) => {
+      if (tag === 'canvas') _canvasAllocs++;
+      return create(tag, ...rest);
+    });
+    sandbox.replace(dom, 'fragmentContainer', container);
+    sandbox.replace(dom, 'fragmentCanvas', container.querySelector('#fragment-canvas'));
+    sandbox.replace(dom, 'fragmentPlayheadCanvas', container.querySelector('#fragment-playhead-canvas'));
+    sandbox.replace(dom, 'singerListEl', singerList);
     seedProject();
     invalidateFragmentNoteSprites();
     state.fragmentZoomX = 1;
@@ -90,6 +102,14 @@ describe('主时间轴 缩放精灵缓存', () => {
   it('同一缩放级别重复渲染不应重建精灵', () => {
     expect(renderAndCount()).to.equal(0);
     expect(renderAndCount()).to.equal(0);
+  });
+
+  it('命中精灵时不再逐音符格式化和排序', () => {
+    const sort = global.__sinonSandbox.spy(Array.prototype, 'sort');
+    const fixed = global.__sinonSandbox.spy(Number.prototype, 'toFixed');
+    renderAndCount();
+    expect(sort.callCount).to.equal(0);
+    expect(fixed.callCount).to.equal(0);
   });
 
   it('小步缩放（+1%，连续 10 帧）不应每帧重建', () => {
@@ -141,5 +161,44 @@ describe('主时间轴 缩放精灵缓存', () => {
     const frag = trackManager.getFragments()[0];
     frag.notes.push({ id: 'extra', start: 1, duration: 0.5, pitch: 72, lyric: 'la' });
     expect(renderAndCount()).to.be.greaterThan(0);
+  });
+
+  it('原地移调或把最高音移出分片后只更新该精灵，并按新音域绘制', () => {
+    const frag = trackManager.getFragments()[0];
+    const original = firstSpriteRects();
+    frag.notes[0].pitch = 90;
+    expect(renderAndCount()).to.equal(1);
+    expect(firstSpriteRects()[0][1]).to.equal(Math.min(...original.map(rect => rect[1])));
+
+    frag.notes[0].start = frag.duration;
+    expect(renderAndCount()).to.equal(1);
+    expect(firstSpriteRects()).to.deep.equal(original.slice(1));
+  });
+
+  it('外部等长数组回写和缩短分片时更新音符宽度与裁剪范围', () => {
+    const frag = trackManager.getFragments()[0];
+    const oldWidth = firstSpriteRects()[0][2];
+    frag.notes = frag.notes.map((note, i) => i === 0 ? { ...note, duration: note.duration / 2 } : note);
+    expect(renderAndCount()).to.equal(1);
+    expect(firstSpriteRects()[0][2]).to.equal(oldWidth / 2);
+    frag.duration /= 2;
+    expect(renderAndCount()).to.equal(1);
+    expect(firstSpriteRects()).to.have.length(frag.notes.length / 2);
+  });
+
+  it('少量音符直接绘制时，原地移调也重新计算音域', () => {
+    const frag = trackManager.getFragments()[0];
+    frag.notes = [
+      { start: 0, duration: 0.5, pitch: 60 },
+      { start: 1, duration: 0.5, pitch: 72 },
+    ];
+    const noteYs = () => dom.fragmentCanvas.getContext('2d').__ops('fillRect')
+      .filter(({ args }) => args[2] === getBeatWidth() / 2).map(({ args }) => args[1]);
+    renderAndCount();
+    const before = noteYs();
+    expect(before).to.have.length(2);
+    frag.notes[0].pitch = 84;
+    renderAndCount();
+    expect(noteYs()).to.deep.equal(before.reverse());
   });
 });

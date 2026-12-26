@@ -163,6 +163,29 @@ describe('audioSignature — 内容编辑必须改变签名', () => {
     expect(project([f1], [singer])).to.not.equal(project([f2], [singer]));
   });
 
+  it('原地编辑 VOL 的值、时间、平滑度只失效播放音频，不失效音符/F0/mel 预处理', () => {
+    const f = makeFragment('vol', 's1', [makeNote(0, 60)]);
+    const signature = () => project([f], [singer]);
+    const dry = signature();
+    const misses = sig.getFragmentPrepCacheStats().misses;
+    const point = { time: 0, value: 1 };
+    f.envelopes = {
+      volume: { keyframes: [point, { time: 1, value: 1 }] },
+      pan: { keyframes: [{ time: 0, value: -1 }] },
+    };
+    expect(signature()).to.equal(dry);
+    for (const edit of [{ value: 0.5 }, { time: 0.25 }, { smoothness: 60 }]) {
+      const before = signature();
+      Object.assign(point, edit);
+      expect(signature()).not.to.equal(before);
+    }
+    const edited = signature();
+    f.envelopes.volume.keyframes.reverse();
+    expect(signature()).to.equal(edited);
+    expect(f.envelopes.volume.keyframes[1]).to.equal(point);
+    expect(sig.getFragmentPrepCacheStats().misses).to.equal(misses);
+  });
+
   it('改手绘音高曲线（锚点）改变签名', () => {
     // 锚点字段是 { time, pitch, strength, smoothness }（pitch = MIDI 音高），
     // 不是编辑器视图里的归一化 value。

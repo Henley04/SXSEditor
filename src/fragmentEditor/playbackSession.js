@@ -24,6 +24,7 @@ import { StreamingScheduler } from '../shared/streamingScheduler.js';
 import { getAudibleElapsedSec, getOutputLatencySec } from '../shared/audioOutputClock.js';
 import { StreamTimeline } from './playbackTimeline.js';
 import { firstNoteStart } from '../shared/activeNotes.js';
+import { normalizeVolumeEnvelope, applyVolumeEnvelopeInPlace } from '../shared/volumeEnvelope.js';
 import {
   getSampleRate,
   getFragmentAudioContext, setFragmentAudioContext,
@@ -37,11 +38,12 @@ import {
   setFragmentUseExclusiveMode,
   getFragmentExclusiveRaf, setFragmentExclusiveRaf,
   getFragmentAudioSettings, setFragmentAudioSettings,
+  getPhonemeCache,
   getFragmentPlayStartPosition, setFragmentPlayStartPosition,
   getCurrentProject,
   getEnvelopes,
 } from './state.js';
-import { getClippedNotes, render, tickPlayheadFollow, settlePlayheadFollow } from './canvasRenderer.js';
+import { getClippedNotes, render, resolvePhonemesFromPipeline, tickPlayheadFollow, settlePlayheadFollow } from './canvasRenderer.js';
 import { updateFragmentPlayButton } from './uiControls.js';
 
 const { safeCleanup } = safeCallModule;
@@ -175,12 +177,20 @@ export async function getFragmentAudioContextInternal() {
 }
 
 export async function loadFragmentAudioSettings() {
+  const previous = getFragmentAudioSettings();
+  let settings;
   try {
-    const settings = await window.electronAPI.getSettings();
-    setFragmentAudioSettings(settings);
-    setFragmentUseExclusiveMode(settings?.audioOutputMode === 'exclusive');
-  } catch (_e) {
+    settings = await window.electronAPI.getSettings();
+  } catch (err) {
+    console.warn('[FragmentPlayback] Failed to load audio settings:', err);
     setFragmentAudioSettings({});
+    return;
+  }
+  setFragmentAudioSettings(settings);
+  setFragmentUseExclusiveMode(settings?.audioOutputMode === 'exclusive');
+  if (previous && (previous.inferenceProvider === 'fcsinger') !== (settings?.inferenceProvider === 'fcsinger')) {
+    getPhonemeCache().clear();
+    await resolvePhonemesFromPipeline();
   }
 }
 
@@ -265,8 +275,9 @@ function scheduleFades(gainNode, ctx, fades, startOffset, originCtxTime) {
   }
 }
 
-/** 独占模式不经 WebAudio 图：fade 预乘进 PCM（与导出路径一致）。 */
-function applyFadesToMono(audioData) {
+/** 独占模式不经 WebAudio 图，不能直接改写缓存的原始音频。 */
+function applyExclusiveGain(audioData) {
+  const volume = normalizeVolumeEnvelope(getEnvelopes().volume);
   const notes = getClippedNotes();
   const fades = [];
   for (const n of notes) {
@@ -275,10 +286,9 @@ function applyFadesToMono(audioData) {
     if (fi <= 0 && fo <= 0) continue;
     fades.push({ startBeat: n.start, durationBeats: n.duration, fadeInSec: fi, fadeOutSec: fo });
   }
-  if (fades.length === 0) return audioData;
+  if (!volume && fades.length === 0) return audioData;
   const sr = getSampleRate();
-  const out = new Float32Array(audioData.length);
-  out.set(audioData);
+  const out = applyVolumeEnvelopeInPlace(audioData.slice(), volume, _bpm(), sr);
   const spb = 60 / _bpm();
   for (const f of fades) {
     const s0 = f.startBeat * spb;
@@ -772,6 +782,7 @@ class Session {
       ? plan.segments
       : [{ skipSamples: plan.skipSamples, when: plan.when, offsetSec: plan.offsetSec, durationSec: plan.durationSec }];
     const startedSegs = [];
+    const volume = normalizeVolumeEnvelope(getEnvelopes().volume);
 
     // 一个块可能被已排程区间切成多段（乱序/重叠），逐段排 —— 少排一段就是丢一句。
     // 整个循环用 try/catch 收口：createBuffer / connect / addSource 抛异常时，
@@ -794,6 +805,8 @@ class Session {
         const buffer = ctx.createBuffer(1, slice.length, sampleRate);
         const dest = buffer.getChannelData(0);
         dest.set(slice);
+        const contentStart = Math.round((seg.contentStartSec ?? plan.contentStartSec) * sampleRate);
+        applyVolumeEnvelopeInPlace(dest, volume, _bpm(), sampleRate, contentStart);
         if (startSample > 0 || seg.offsetSec > 0) fadeInHead(dest, sampleRate, 0.01);
 
         const source = ctx.createBufferSource();
@@ -1103,31 +1116,19 @@ class Session {
     this.fullDurationSec = duration;
 
     const buffer = ctx.createBuffer(1, audioData.length, sr);
-    buffer.getChannelData(0).set(audioData);
+    const pcm = buffer.getChannelData(0);
+    pcm.set(audioData);
     const source = ctx.createBufferSource();
     source.buffer = buffer;
 
-    const envGain = ctx.createGain();
     const fadeGain = ctx.createGain();
     const panNode = ctx.createStereoPanner();
-    this.fullNodes = [envGain, fadeGain, panNode];
+    this.fullNodes = [fadeGain, panNode];
 
     const bpm = _bpm();
     const envelopes = getEnvelopes();
+    applyVolumeEnvelopeInPlace(pcm, normalizeVolumeEnvelope(envelopes.volume), bpm, sr);
     const now = ctx.currentTime;
-    const volumeEnv = envelopes.volume;
-    if (volumeEnv && volumeEnv.keyframes && volumeEnv.keyframes.length > 0) {
-      const kfs = volumeEnv.keyframes.toSorted((a, b) => a.time - b.time);
-      envGain.gain.setValueAtTime(interpolateEnv(kfs, startOffset), now);
-      for (const kf of kfs) {
-        const timeSec = (kf.time / bpm) * 60;
-        if (timeSec > startOffset && timeSec <= duration) {
-          envGain.gain.linearRampToValueAtTime(kf.value, now + (timeSec - startOffset));
-        }
-      }
-      const lastSec = (kfs[kfs.length - 1].time / bpm) * 60;
-      if (lastSec < duration) envGain.gain.linearRampToValueAtTime(kfs[kfs.length - 1].value, now + (duration - startOffset));
-    }
     const fades = buildNoteFades();
     if (fades.length > 0) scheduleFades(fadeGain, ctx, fades, startOffset, now);
     const panEnv = envelopes.pan;
@@ -1144,7 +1145,7 @@ class Session {
       if (lastSec < duration) panNode.pan.linearRampToValueAtTime(kfs[kfs.length - 1].value, now + (duration - startOffset));
     }
 
-    source.connect(envGain).connect(fadeGain).connect(panNode).connect(getFragmentGainNode() || ctx.destination);
+    source.connect(fadeGain).connect(panNode).connect(getFragmentGainNode() || ctx.destination);
     source.onended = () => {
       for (const n of this.fullNodes) safeCleanup('fragmentPlayback.node.disconnect', () => n.disconnect());
       this.fullNodes = [];
@@ -1181,7 +1182,7 @@ class Session {
     this.fullDurationSec = duration;
 
     try {
-      const result = await window.electronAPI.audioPlay(applyFadesToMono(audioData), {
+      const result = await window.electronAPI.audioPlay(applyExclusiveGain(audioData), {
         deviceId: settings?.audioOutputDevice ?? -1,
         sampleRate: settings?.audioSampleRate ?? sr,
         sourceSampleRate: sr,

@@ -107,13 +107,13 @@
         <li><span data-lang="en"><strong>Piano roll</strong> (center): The main editing canvas.</span><span data-lang="zh"><strong>钢琴卷帘</strong>（中部）：主编辑画布。</span></li>
         <li><span data-lang="en"><strong>Inspector</strong> (right): Shows properties of the selected note or singer info.</span><span data-lang="zh"><strong>检查器</strong>（右侧）：显示选中音符的属性或歌手信息。</span></li>
         <li><span data-lang="en"><strong>Parameter panel</strong> (bottom): VOL, PAN, Phoneme, and Timbre (F0 / spectral post-processing) lanes.</span><span data-lang="zh"><strong>参数面板</strong>（底部）：VOL、PAN、Phoneme 与音色（F0 / 频谱后处理）轨道。</span></li>
-        <li><span data-lang="en"><strong>Status bar</strong> (bottom): Shows a Ready indicator with the SVS Pipeline label, the model sample rate (<strong>24 kHz</strong>), hop size (<strong>480</strong>), and the auto-sync indicator.</span><span data-lang="zh"><strong>状态栏</strong>（底部）：显示就绪指示灯与 SVS Pipeline 标识、模型采样率（<strong>24 kHz</strong>）、hop size（<strong>480</strong>）和自动同步指示。</span></li>
+        <li><span data-lang="en"><strong>Preview status</strong>: Above the ruler, moving green means loading, yellow means synthesizing, solid green means audio ready, and red means an error. Loading does not block editing. The status bar shows preview progress, <strong>Retry</strong> on failure, and a <strong>Models</strong> shortcut.</span><span data-lang="zh"><strong>预览状态</strong>：标尺上方的绿色滑动线表示模型加载中，黄色表示合成中，绿色实线表示音频已就绪，红色表示出错。加载时可继续编辑。底部状态栏显示预览进度、失败后的<strong>重试</strong>按钮和<strong>模型</strong>入口。</span></li>
       </ul>
       <div class="callout note">
         <div class="callout-icon">ℹ️</div>
         <div class="callout-body">
-          <p data-lang="en"><strong>Stopping synthesis.</strong> After playback starts, <strong>Play</strong> becomes <strong>Stop</strong>; clicking it stops playback and discards the synthesis. Before the first audio chunk plays, the button reads "Synthesizing" and stays disabled.</p>
-          <p data-lang="zh"><strong>停止合成。</strong>播放开始后，<strong>Play</strong> 变为 <strong>Stop</strong>，点击停止播放并放弃本次合成。首个音频块播放前，按钮显示"合成中"并禁用。</p>
+          <p data-lang="en"><strong>Stopping synthesis.</strong> Use <strong>Cancel synthesis</strong> before audio starts, or <strong>Stop</strong> while playing. Stopping a completed preview keeps it available for replay. With automatic inference enabled, play once manually to establish a preview; later edits refresh it in the background.</p>
+          <p data-lang="zh"><strong>停止合成。</strong>出声前可以点击<strong>取消推理</strong>，播放中可以点击<strong>停止</strong>。停止播放不会清除已完成的预览。开启自动推理后，先手动播放一次建立预览，之后的修改会在后台刷新预览。</p>
         </div>
       </div>
       <div class="callout note">

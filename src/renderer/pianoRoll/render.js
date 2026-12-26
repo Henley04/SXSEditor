@@ -21,7 +21,7 @@ import { state, trackManager } from '../state.js';
 import { t } from '../../i18n/index.js';
 import { getCanvasColors } from '../../themes/canvasTheme.js';
 import { computeLuminanceCached } from '../../themes/colorUtils.js';
-import { beatsPerMeasureOf, measureNumberAt } from '../../shared/timeSignature.js';
+import { beatsPerMeasureOf, forEachGridLine, measureNumberAt } from '../../shared/timeSignature.js';
 import { NOTE_TIME_EPS } from '../../shared/activeNotes.js';
 import { midiToNoteName } from '../../utils/midiUtils.js';
 import { notesInRange } from '../../fragmentEditor/notesIndex.js';
@@ -261,20 +261,17 @@ export function renderPianoRollCanvas(fragment) {
   // ---------- 纵向网格 ----------
   const firstBeat = Math.floor(pr.scrollX / beatWidth);
   const lastBeat = Math.ceil((pr.scrollX + contentW) / beatWidth);
-  const minorStep = beatWidth >= 12 ? 1 : beatsPerBar;
   ctx.lineWidth = 1;
-  for (let beat = firstBeat; beat <= lastBeat; beat++) {
-    const isBar = Math.abs(beat % beatsPerBar) < 1e-6;
-    if (!isBar && Math.abs(beat % minorStep) > 1e-6) continue;
+  forEachGridLine(firstBeat, lastBeat, beatsPerBar, beatWidth >= 12, (beat, isBar) => {
     const x = Math.round(contentX + beat * beatWidth - pr.scrollX) + 0.5;
-    if (x < contentX || x > contentX + contentW) continue;
+    if (x < contentX || x > contentX + contentW) return;
     ctx.strokeStyle = isBar ? c.gridLineMeasure : c.gridLineMinor;
     ctx.globalAlpha = isBar ? 0.9 : 0.6;
     ctx.beginPath();
     ctx.moveTo(x, contentY);
     ctx.lineTo(x, contentY + contentH);
     ctx.stroke();
-  }
+  });
   ctx.globalAlpha = 1;
 
   // ---------- 分片边界 ----------
@@ -397,14 +394,14 @@ export function renderPianoRollCanvas(fragment) {
   ctx.font = '600 10px system-ui, sans-serif';
   ctx.textBaseline = 'middle';
   const firstBar = Math.floor(firstBeat / beatsPerBar) * beatsPerBar;
-  for (let beat = firstBar; beat <= lastBeat; beat += beatsPerBar) {
+  forEachGridLine(firstBar, lastBeat, beatsPerBar, false, (beat, measureNum) => {
     const x = contentX + beat * beatWidth - pr.scrollX;
-    if (x < contentX - 20 || x > contentX + contentW) continue;
+    if (x < contentX - 20 || x > contentX + contentW) return;
     ctx.fillStyle = c.gridLineMeasure;
     ctx.fillRect(Math.round(x), contentY - 6, 1, 6);
     ctx.fillStyle = c.timeText;
-    ctx.fillText(String(measureNumberAt(beat, beatsPerBar)), Math.max(contentX + 3, x + 5), contentY / 2);
-  }
+    ctx.fillText(String(measureNum), Math.max(contentX + 3, x + 5), contentY / 2);
+  });
   ctx.fillStyle = c.timeText;
   ctx.font = '600 9px system-ui, sans-serif';
   ctx.fillText(t('main.pianoRollBarColumn'), 6, contentY / 2);

@@ -2071,14 +2071,14 @@ label.model-check {
     padding-left: 14px;
 }
 
-/* API 模式下本机硬件选项全部不适用：用 section 级 class 统一隐藏，
+/* 非 SoulX 模式下 ONNX 硬件选项不适用：用 section 级 class 统一隐藏，
    切回本机推理时只需移除 class，无需逐个还原（避免与 deviceMode UI 状态打架）。 */
-#section-inference.api-mode .hardware-info,
-#section-inference.api-mode #nativeBackendGroup,
-#section-inference.api-mode #deviceModeGroup,
-#section-inference.api-mode #deviceSelectGroup,
-#section-inference.api-mode #webnnStatusGroup,
-#section-inference.api-mode #advancedSettingsGroup {
+#section-inference.external-model .hardware-info,
+#section-inference.external-model #nativeBackendGroup,
+#section-inference.external-model #deviceModeGroup,
+#section-inference.external-model #deviceSelectGroup,
+#section-inference.external-model #webnnStatusGroup,
+#section-inference.external-model #advancedSettingsGroup {
     display: none;
 }
 

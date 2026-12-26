@@ -69,6 +69,17 @@ describe('shared/activeNotes', () => {
       expect([...computeInactiveNoteIds(reversed)]).to.deep.equal([1]);
     });
 
+    it('checks earlier active notes after an out-of-order insertion, ignoring inactive tails', () => {
+      const notes = [
+        makeNote(1, 4, 2),
+        makeNote(2, 0, 1),
+        makeNote(3, 5, 4),
+        makeNote(4, 6, 1),
+        makeNote(5, 0.5, 0.25),
+      ];
+      expect([...computeInactiveNoteIds(notes)]).to.deep.equal([3, 5]);
+    });
+
     it('容差内相接（end = next.start + 5e-4 拍）不判重叠', () => {
       const notes = [
         makeNote(1, 0, 1, 60),

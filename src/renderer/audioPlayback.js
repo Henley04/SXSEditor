@@ -2,6 +2,7 @@ import { state, dom, trackManager, setTimeDisplay } from './state.js';
 import { SAMPLE_RATE } from './constants.js';
 import { t } from '../i18n/index.js';
 import { TRANSPORT, getTransportState, setTransport, setTransportProgress, clearTransportStatus } from './transport.js';
+import { getPreviewStatus, setPreviewStatus } from '../shared/previewStatus.js';
 import { setLabel as _setLabel } from '../icons/iconHelper.js';
 import { showAlertDialog } from '../alertDialog.js';
 import { resolveQDriftDefault } from '../inference/pipeline/qdrift/defaults.js';
@@ -16,6 +17,8 @@ import {
 } from './audioSignature.js';
 import { computeAudibility } from '../shared/trackAudibility.js';
 import { firstNoteStart } from '../shared/activeNotes.js';
+import { normalizeVolumeEnvelope, applyVolumeEnvelopeInPlace } from '../shared/volumeEnvelope.js';
+import { frontendCacheKey } from '../shared/pipelineDecision.js';
 import { formatTime } from './uiControls.js';
 import { drawPlayheadLine, drawPausedPlayheadAt, clearPlayheadLine, tickPlayheadFollow, resetPlayheadFollow, settlePlayheadFollow, resetFollowAnchor } from './timelineRenderer.js';
 import { StreamingScheduler } from '../shared/streamingScheduler.js';
@@ -29,7 +32,7 @@ import { clearPluginBlockingOverlay } from './pluginBlockingOverlay.js';
 // 清理型副作用（disconnect / stop / 退订）统一走 safeCleanup，失败留痕但不打断主流程。
 import safeCallModule from '../shared/safeCall.js';
 import projectMeta from '../shared/projectMeta.js';
-import { PROJECT_APPLIED_EVENT } from './constants.js';
+import { PROJECT_APPLIED_EVENT, PROJECT_EDITED_EVENT } from './constants.js';
 
 const { safeCleanup, safeCallAsync: _safeCallAsync } = safeCallModule;
 const { normalizeBpm: _normalizeProjectBpm } = projectMeta;
@@ -148,35 +151,6 @@ function getAccompanimentMaxEndSample(bpm, { includeInaudible = false } = {}) {
     if (endSample > maxEndSample) maxEndSample = endSample;
   }
   return maxEndSample;
-}
-
-function _interpolateVolumeEnvelope(envelope, beat) {
-  const kfs = envelope?.keyframes;
-  if (!kfs || kfs.length === 0) return 1;
-  if (kfs.length === 1 || beat <= kfs[0].time) return kfs[0].value;
-  if (beat >= kfs[kfs.length - 1].time) return kfs[kfs.length - 1].value;
-  let lo = 0, hi = kfs.length - 1;
-  while (lo < hi - 1) {
-    const mid = (lo + hi) >>> 1;
-    if (kfs[mid].time <= beat) lo = mid; else hi = mid;
-  }
-  const span = kfs[hi].time - kfs[lo].time;
-  const t = span > 0 ? (beat - kfs[lo].time) / span : 0;
-  const smoothness = (kfs[lo].smoothness || 0) / 100;
-  const smooth = t + ((t * t * (3 - 2 * t)) - t) * smoothness;
-  return kfs[lo].value + smooth * (kfs[hi].value - kfs[lo].value);
-}
-
-function _applyFragmentVolumeEnvelope(audio, fragment, bpm) {
-  const envelope = fragment?.envelopes?.volume;
-  if (!envelope?.keyframes?.length) return audio;
-  const out = new Float32Array(audio.length);
-  const beatInc = bpm / (60 * SAMPLE_RATE);
-  let beat = 0;
-  for (let i = 0; i < audio.length; i++, beat += beatInc) {
-    out[i] = audio[i] * _interpolateVolumeEnvelope(envelope, beat);
-  }
-  return out;
 }
 
 // visibilitychange handler: pause rAF-driven UI updates when tab hidden
@@ -377,6 +351,7 @@ let _streamingAccEndSec = 0;            // Furthest accompaniment end in playhea
 // 重置为 false。只靠那个布尔量，旧会话的检查点会误判成"没被取消"而继续跑。
 // 每次 playAll 自增，旧会话发现自己不是最新一代就直接退出。
 let _playGeneration = 0;
+let _pendingPreviewSignature = null;
 
 // 「重新合成」（AI Retake）的一次性 nonce。非 0 时注入推理选项，
 // 使主进程 mel 缓存键与渲染层播放签名同时失效；保持不变则连续 Play 不重推。
@@ -708,54 +683,17 @@ function _ensureVisibilityHandler() {
 
 export async function ensurePipelineInitialized() {
   if (state.pipelineInitialized) return;
-  if (state.pipelineInitPromise) {
-    await state.pipelineInitPromise;
-    return;
-  }
+  if (state.pipelineInitPromise) return state.pipelineInitPromise;
 
-  // 首次初始化要把 9 个 ONNX 模型读进显存，冷启动时可达数秒。此前这一步完全
-  // 没有反馈：用户点了播放，界面只显示"合成中 0%"直到模型加载完才开始推理。
-  // 现在把它作为独立阶段暴露出来，并带百分比 + ETA。
-  let loadCleanup = null;
-  let sawLoadProgress = false;
-  try {
-    loadCleanup = window.electronAPI.onSVSLoadProgress?.((p) => {
-      sawLoadProgress = true;
-      setTransportProgress(t('main.loadingModels'), p && p.percent);
-    });
-  } catch (_) {}
-  setTransport(TRANSPORT.LOADING);
-  setTransportProgress(t('main.loadingModels'), 0);
-
-  // 兜底：WinML worker 路径与 WebNN 路径目前不上报细粒度进度，如果 1.5s 内
-  // 没有任何样本，就退化成"不确定进度"（只显示阶段名），而不是让用户盯着
-  // 一个永远停在 0% 的数字。
-  const stallTimer = setTimeout(() => {
-    if (!sawLoadProgress) setTransportProgress(t('main.loadingModels'), NaN);
-  }, 1500);
-
-  // 显式声明这一步确实需要内置模型：playAll / runExportJob 与 MCP 导出已经
-  // 在调用前判定过后端，能走到这里的都至少有一条内置轨道。
-  state.pipelineInitPromise = window.electronAPI.initSVSPipeline({ needsBuiltin: true });
-  try {
-    await state.pipelineInitPromise;
+  // Preview and export can share the load, but only the preview owns its UI.
+  state.pipelineInitPromise = window.electronAPI.initSVSPipeline({ needsBuiltin: true }).then(result => {
+    if (result?.success === false || result?.error) throw new Error(result.error || t('fragment.loadFailed'));
     state.pipelineInitialized = true;
-  } catch (err) {
-    state.pipelineInitPromise = null;
-    throw err;
+  });
+  try {
+    await state.pipelineInitPromise;
   } finally {
-    clearTimeout(stallTimer);
-    if (loadCleanup) safeCleanup('audioPlayback.loadProgressCleanup', loadCleanup);
-    // 只有在仍处于 LOADING 时才恢复：若用户在加载期间点了取消/停止，
-    // stopPlayback 已经把状态改成 IDLE，这里不能把它拽回去。
-    if (getTransportState() === TRANSPORT.LOADING) {
-      setTransport(state.isSynthesizing ? TRANSPORT.SYNTHESIZING : TRANSPORT.IDLE);
-    }
-    // 用户可能在加载期间停止后又立刻重新播放：那轮旧 init 的收尾不能抹掉
-    // 新会话刚设置的"推理中"进度文案。
-    if (getTransportState() === TRANSPORT.LOADING || (!state.isSynthesizing && !state.isPlaying)) {
-      clearTransportStatus();
-    }
+    state.pipelineInitPromise = null;
   }
 }
 
@@ -780,6 +718,10 @@ function _abandonActiveSession() {
     window.electronAPI.cancelSVSSynthesis().catch(() => {});
   }
   state.synthesisCancelled = true;
+  state.isSynthesizing = false;
+  _playGeneration++;
+  _pendingPreviewSignature = null;
+  setPreviewStatus('idle');
   state.streamingFinished = true;
   _streamingActive = false;
   _streamingVocalEndSec = 0;
@@ -810,6 +752,12 @@ function _abandonActiveSession() {
  */
 export const STREAM_START_LEAD_SEC = 0.12;
 
+function checkPreviewAudio(audio) {
+  if (!ArrayBuffer.isView(audio) || !audio.length) {
+    throw new Error(audio?.message || audio?.error || t('preview.noAudio'));
+  }
+}
+
 export async function playAll() {
   // 已有一轮推理在跑时，用户按 Play 的语义是"现在就从当前起点播"，不是"忽略我"。
   // 旧实现直接 `if (state.isSynthesizing) return;` —— 而流式播放中被拖拽暂停后
@@ -830,6 +778,8 @@ export async function playAll() {
     const hasNotes = quickList.some((f) => f && f.notes && f.notes.length > 0);
     const hasAcc = trackManager.getSingers().some((s) => s && s.type === 'accompaniment');
     if (!hasNotes && !hasAcc) {
+      setPreviewStatus('idle');
+      setTransport(TRANSPORT.IDLE);
       showAlertDialog(t('main.noFragmentsToPlay'));
       return;
     }
@@ -839,30 +789,23 @@ export async function playAll() {
   state.isSynthesizing = true;
   state.synthesisCancelled = false;
   const myGeneration = ++_playGeneration;
-  // 进度不再占用 Play 按钮（那会让按钮在"播放/合成中/取消"三种语义间跳变），
-  // 改为在按钮右侧的进度区显示；Play 在此期间保持可点 = 取消推理。
+  const synthesisId = `preview:${myGeneration}`;
+  setPreviewStatus('idle');
+  clearTransportStatus();
   setTransport(TRANSPORT.SYNTHESIZING);
-  setTransportProgress(t('main.synthesizingShort'), 0);
 
   // 取消检查点：state.synthesisCancelled 此前只被写、从不被读，导致点了取消
   // 之后推理继续跑、最后照样开始播放（声音自己响起来）。下面在每段长 await
   // 之后检查一次，保证取消能在若干个 yield 点内生效。
-  const throwIfCancelled = () => {
-    // 代际不一致 = 已有更新的播放会话接管，本次必须退出
-    if (!state.synthesisCancelled && myGeneration === _playGeneration) return;
+  const throwIfCancelled = (expectedSignature) => {
+    if (!state.synthesisCancelled && myGeneration === _playGeneration
+        && (!expectedSignature || signatureIsCurrent(expectedSignature))) return;
     const err = new Error('Synthesis cancelled');
     err.code = 'CANCELLED';
     throw err;
   };
 
-  // 注册推理进度监听：更新右侧进度区的百分比与 ETA
   let playProgressCleanup = null;
-  try {
-    playProgressCleanup = window.electronAPI.onSVSProgress((progress) => {
-      if (state.isSynthesizing) setTransportProgress(t('main.synthesizingShort'), progress);
-    });
-  } catch (_) {}
-
   try {
     await loadAudioSettings();
     throwIfCancelled();
@@ -927,16 +870,35 @@ export async function playAll() {
     state.trackSegments = [];
     state.trackSegmentsReady = false;
 
-    let globalFirstStart = Infinity;
     let globalLastEnd = 0;
     for (const f of allFragments) {
-      if (f.startTime < globalFirstStart) globalFirstStart = f.startTime;
       const fragEnd = f.startTime + f.duration;
       if (fragEnd > globalLastEnd) globalLastEnd = fragEnd;
     }
 
+    const mySignature = computePlaybackSignature();
+    _pendingPreviewSignature = mySignature;
+    const publishPreview = (mixedAudio, bpm, returnedSegments) => {
+      throwIfCancelled(mySignature);
+      const channels = _buildPlaybackChannels(mixedAudio, bpm, false);
+      state.currentAudioData = mixedAudio;
+      state.currentAudioSignature = mySignature;
+      state.currentAudioChannels = channels;
+      state.currentAudioBuffer = null;
+      state.trackSegments = returnedSegments;
+      state.trackSegmentsReady = returnedSegments.length > 0;
+      // Audio is reusable even if opening the output device is still pending.
+      _pendingPreviewSignature = null;
+      state.isSynthesizing = false;
+      clearTransportStatus();
+      setPreviewStatus('ready');
+    };
     // 全插件工程：跳过内置 pipeline 初始化（没下载 SXS 模型也能唱）。
     if (!allFragmentsUsePluginBackend(allFragments, singerMap)) {
+      if (!state.pipelineInitialized) {
+        setTransport(TRANSPORT.LOADING);
+        setPreviewStatus('loading');
+      }
       await ensurePipelineInitialized();
     }
     // 模型加载可能耗时数秒。stopPlayback 在这段 await 期间只能改状态/代数，
@@ -944,11 +906,19 @@ export async function playAll() {
     // 继续发起用户已经停止的推理（随后旧 chunk 还会重启播放头与播放）。
     throwIfCancelled();
 
+    setTransport(TRANSPORT.SYNTHESIZING);
+    setPreviewStatus('inferring');
     const inferenceOpts = getPreviewInferenceOptions();
-
-    // 这一轮合成对应的输入签名。算一次、在两处写入点复用，保证
-    // "记录下来的签名"与"真正送去推理的输入"是同一时刻的快照。
-    const mySignature = computePlaybackSignature();
+    const totalRequests = inferenceOpts.diffStepChunk ? 1 : allFragments.length;
+    let completedFrags = 0;
+    const showProgress = (percent) => {
+      if (myGeneration !== _playGeneration || !state.isSynthesizing || getPreviewStatus() !== 'inferring') return;
+      if (!Number.isFinite(percent) || percent < 0 || percent > 100) return;
+      const overall = (completedFrags * 100 + percent) / totalRequests;
+      setPreviewStatus('inferring', overall);
+      if (!(_streamingActive && _scheduler?.isWaiting)) setTransportProgress(null, overall);
+    };
+    playProgressCleanup = window.electronAPI.onSVSProgress?.(showProgress, synthesisId);
 
     // 新一轮合成前先丢弃上一轮的流式前沿。两条路径都要清：_scheduler 只在
     // _createScheduler() 里被赋值、从不置回 null，而 getPlaybackContentEndSeconds()
@@ -984,6 +954,7 @@ export async function playAll() {
           notes: clippedNotes,
           startTimeBeat: fragment.startTime,
           durationBeats: fragment.duration,
+          volumeEnvelope: normalizeVolumeEnvelope(fragment.envelopes?.volume),
           // 分轨路由（4.4）：chunk 带 trackId 才能实时进对应轨的 GainNode。
           trackId: singer.id,
           // synthesizeMultiStreaming 是**逐分片**路由的（每个分片单独交给插件合成
@@ -1020,6 +991,7 @@ export async function playAll() {
       }
 
       if (multiFragments.length === 0) {
+        setPreviewStatus('idle');
         showAlertDialog(t('main.noFragmentsToPlay'));
         return;
       }
@@ -1182,7 +1154,6 @@ export async function playAll() {
               state.playbackStartTime = ctx.currentTime + STREAM_START_LEAD_SEC;
               state.isPlaying = true;
               setTransport(TRANSPORT.PLAYING);
-              clearTransportStatus();
               startPlayheadAnimation();
               console.log(`[MainPlay] PLAYBACK START | firstChunkOffsetSec=${chunkStartSec.toFixed(3)} stream=${streamKey} accBuffers=${accPending.length} t=${Date.now()}`);
 
@@ -1197,6 +1168,7 @@ export async function playAll() {
                 const accSourceIdx = state.streamingSources.length;
                 const rec = { registered: true, sourceIdx: accSourceIdx, source: accSource };
                 accSource.onended = () => {
+                  if (myGeneration !== _playGeneration) return;
                   if (rec.registered) {
                     rec.registered = false;
                     _scheduler.sourceEnded();
@@ -1276,7 +1248,7 @@ export async function playAll() {
               await _scheduler.resumeFromWait();
               // resumeFromWait 内部有 await，期间用户可能按了停止并开启新会话；
               // 恢复后必须复查代数，否则旧 chunk 会在新会话里排程出声。
-              if (myGeneration !== _playGeneration || state.synthesisCancelled) return;
+              if (myGeneration !== _playGeneration || state.synthesisCancelled || state.streamingFinished) return;
               // 恢复后必须清掉"等待推理…"，否则它会一直挂在右侧直到停止播放
               // （setTransport(PLAYING) 在状态未变化时不会动进度区）。
               clearTransportStatus();
@@ -1330,6 +1302,7 @@ export async function playAll() {
               let registered = false;
               const sourceIdx = state.streamingSources.length;
               source.onended = () => {
+                if (myGeneration !== _playGeneration) return;
                 if (registered) {
                   registered = false;
                   _scheduler.sourceEnded();
@@ -1365,7 +1338,7 @@ export async function playAll() {
           } catch (e) {
             console.warn('[Audio] Streaming chunk playback failed:', e.message);
           }
-        });
+        }, synthesisId);
       }
 
       // 伴奏缓冲预建：createBuffer + 逐声道 set() 是纯主线程的同步大块拷贝
@@ -1396,43 +1369,34 @@ export async function playAll() {
       }
 
       try {
+        throwIfCancelled();
         const result = await window.electronAPI.synthesizeMultiStreaming({
+          synthesisId,
           fragments: multiFragments,
           bpm: normalizeBpm(state.project?.bpm),
         });
         // 返回结构升级为 { audio, segments }（4.4）；兼容旧主进程直接返回 Float32Array。
         const mixedAudio = result && !ArrayBuffer.isView(result) && result.audio ? result.audio : result;
         const returnedSegments = result && !ArrayBuffer.isView(result) && Array.isArray(result.segments)
-          ? result.segments : null;
+          ? result.segments : [];
 
         // 被新一轮播放取代的旧会话：推理可能刚好跑完（取消没赶上），这时绝不能
         // 覆盖共享状态 —— currentAudioData / 时间基准都属于新会话。
         throwIfCancelled();
+        checkPreviewAudio(mixedAudio);
         console.log(`[MainPlay] INFERENCE RETURNED | streamingStarted=${streamingStarted} t=${Date.now()}`);
 
         // The main process may replay a cached stream much faster than realtime.
         // Let queued svs:chunk-audio IPC messages run before removing the listener.
         await new Promise(resolve => setTimeout(resolve, 0));
+        throwIfCancelled();
         // 合成完成：移除 chunk 监听器
         if (streamingChunkCleanup) { safeCleanup('audioPlayback.streamingChunkCleanup', streamingChunkCleanup); streamingChunkCleanup = null; }
 
-        state.currentAudioData = mixedAudio;
-        state.currentAudioSignature = mySignature;
+        await _scheduler.setInferenceDone();
         // 流式 segments 以主进程返回为准（权威数据）：即使渲染层 chunk 丢失/延迟，
         // 暂停/seek/取消静音后也能重建完整分轨播放。
-        if (returnedSegments) {
-          state.trackSegments = returnedSegments;
-          state.trackSegmentsReady = returnedSegments.length > 0;
-        }
-        // Always rebuild the complete playback mix. On cache-fast replays the IPC
-        // result can arrive before all chunk events are rendered; this provides a
-        // correct accompaniment-inclusive fallback and fixes silent accompaniment
-        // on the second play.
-        state.currentAudioChannels = _buildPlaybackChannels(mixedAudio, state.project.bpm, false);
-        state.currentAudioBuffer = null; // 流式播放无整段 buffer，置空避免 playhead 动画误判
-
-        // 标记推理完成：后续不再触发 buffer underrun 等待
-        await _scheduler.setInferenceDone();
+        publishPreview(mixedAudio, synthBpm, returnedSegments);
 
         // 若合成返回时正在等待推理（最后一批 chunk 已收到但 playhead 仍冻结），
         // 恢复播放：只需重启 rAF 即可。不重置 playbackStartTime——
@@ -1440,7 +1404,7 @@ export async function playAll() {
         // chunk 到达时设为正确值）。重置 playbackStartTime 会使 elapsed 跳到
         // buffer 末尾，与仍在播放的 source 时间基准脱节，导致 playhead 越过
         // 正在播放的音频提前结束或进入静音区。
-        if (streamingStarted) {
+        if (streamingStarted && state.isPlaying) {
           // setInferenceDone already called resumeFromWait if waiting
           startPlayheadAnimation();
         }
@@ -1453,6 +1417,7 @@ export async function playAll() {
           // currentAudioData 决定 —— 于是播放头在混音结束后仍往前走，靠兜底
           // 停在错误位置。
           _streamingActive = false;
+          _scheduler.deactivate();
           _streamingVocalEndSec = 0;
           _streamingAccEndSec = 0;
           setTimeDisplay(formatTime(state.playbackPauseOffset));
@@ -1480,19 +1445,19 @@ export async function playAll() {
             safeCleanup('audioPlayback.src.stop', () => { src.onended = null; src.stop(); });
           }
           state.streamingSources = [];
+          state.isPlaying = false;
+          stopAudioSource();
         }
         throw error;
       }
     } else {
       // === 顺序合成路径（未启用分块） ===
       const seqBpm = normalizeBpm(state.project?.bpm);
-      const totalSeconds = ((globalLastEnd - globalFirstStart) / seqBpm) * 60;
-      const totalFrags = allFragments.length;
-      let completedFrags = 0;
 
       const audioResults = [];
 
       for (const fragment of allFragments) {
+        throwIfCancelled();
         const singer = singerMap.get(fragment.singerId);
         if (!singer) { completedFrags++; continue; }
 
@@ -1506,7 +1471,9 @@ export async function playAll() {
         const clippedNotes = prepared.clippedNotes;
         if (clippedNotes.length === 0) { completedFrags++; continue; }
 
+        const volumeEnvelope = normalizeVolumeEnvelope(fragment.envelopes?.volume);
         const audioData = await window.electronAPI.synthesizeSVS({
+          synthesisId,
           notes: clippedNotes,
           bpm: seqBpm,
           options: attachPluginBackend({
@@ -1540,6 +1507,8 @@ export async function playAll() {
             melPostprocess: prepared.melPostprocess,
           }, singer),
         });
+        throwIfCancelled();
+        checkPreviewAudio(audioData);
 
         // padding 到 fragment 时长，并在前面填充 firstNoteOffsetSample 个零样本：
         // synthesizeSVS 返回的 audioData[0] 对应 filledNotes[0].start（首音符起点
@@ -1553,19 +1522,21 @@ export async function playAll() {
         const requiredLength = Math.max(expectedSamples, firstNoteOffsetSample + audioData.length);
         const paddedAudio = new Float32Array(requiredLength);
         paddedAudio.set(audioData, firstNoteOffsetSample);
-        const envelopedAudio = _applyFragmentVolumeEnvelope(paddedAudio, fragment, seqBpm);
+        applyVolumeEnvelopeInPlace(paddedAudio, volumeEnvelope, seqBpm, SAMPLE_RATE);
         audioResults.push({
-          audioData: envelopedAudio,
+          audioData: paddedAudio,
           startTimeBeat: fragment.startTime,
           // 分轨播放用：每个分片知道自己属于哪条轨，供 trackSegments 分组。
           singerId: singer.id,
         });
 
+        showProgress(100);
         completedFrags++;
-        const overallProgress = (completedFrags / totalFrags) * 100;
-        const currentSeconds = (overallProgress / 100) * totalSeconds;
-        // W24: use t(key, params) instead of t(key) + ': ' + value concatenation.
-        setTimeDisplay(t('main.synthesizingProgressTime', { current: formatTime(currentSeconds), total: formatTime(totalSeconds) }));
+      }
+      if (!audioResults.length) {
+        setPreviewStatus('idle');
+        showAlertDialog(t('main.noFragmentsToPlay'));
+        return;
       }
 
       const maxEndBeat = globalLastEnd;
@@ -1586,21 +1557,15 @@ export async function playAll() {
         }
       }
 
-      // 推理可能耗时数秒：落地前再确认一次没有被取消，避免"取消后声音仍响起"
-      throwIfCancelled();
-      state.currentAudioData = mixedAudio;
-      state.currentAudioSignature = mySignature;
-      state.currentAudioChannels = _buildPlaybackChannels(mixedAudio, seqBpm, false);
-
       // 按 trackId 生成稀疏分片（4.3）：每个分片记自己的绝对起点与音频。
       // 共享播放据此"一轨一 source 接一轨一 GainNode"，M/S 才能实时生效。
       // currentAudioData 仍是所有 segment 的叠加，保持时长/MCP/独占输出等旧消费方不变。
-      state.trackSegments = audioResults.map((r) => ({
+      const segments = audioResults.map((r) => ({
         trackId: r.singerId,
         startSample: Math.round((r.startTimeBeat / seqBpm * 60) * SAMPLE_RATE),
         audio: r.audioData,
       }));
-      state.trackSegmentsReady = true;
+      publishPreview(mixedAudio, seqBpm, segments);
 
       // 不重置 playbackPauseOffset：若用户在合成前已通过拖拽 playhead 设置了起始位置，
       // 则从该位置开始播放。Stop 会回 0；自然结束停在内容末尾（不回 0），
@@ -1621,9 +1586,11 @@ export async function playAll() {
       return;
     }
     // 用户主动取消不是"合成失败"：不弹错误框，安静回到空闲。
-    if (state.synthesisCancelled || error?.code === 'CANCELLED') {
+    if (state.synthesisCancelled || ['CANCELLED', 'SYNTHESIS_CANCELLED', 'SVS_SUPERSEDED'].includes(error?.code)) {
+      setPreviewStatus('idle');
       console.log('[Audio] synthesis cancelled by user');
     } else {
+      setPreviewStatus(getPreviewStatus() === 'loading' ? 'load-error' : 'error');
       console.error('Synthesis failed:', error);
       // W24: use t(key, params) instead of t(key) + ': ' + value concatenation.
       showAlertDialog(t('main.synthesisFailedDetail', { detail: error.message }));
@@ -1637,6 +1604,7 @@ export async function playAll() {
       return;
     }
     state.isSynthesizing = false;
+    _pendingPreviewSignature = null;
     if (state.synthesisCancelled) {
       // 取消后必须落到 IDLE：此前没有任何地方复位，Play 会一直是可点但无反应
       setTransport(TRANSPORT.IDLE);
@@ -1689,6 +1657,17 @@ export function invalidateAudioSettingsCache() {
   _audioSettingsGetter = null;
 }
 
+export async function refreshPreviewSettings() {
+  const previous = state.audioSettings;
+  await loadAudioSettings(true);
+  refreshPreviewForInputs();
+  if (previous && (previous.modelPrecision !== state.audioSettings.modelPrecision
+      || previous.inferenceProvider !== state.audioSettings.inferenceProvider
+      || previous.nativeInferenceBackend !== state.audioSettings.nativeInferenceBackend)) {
+    state.pipelineInitialized = false;
+  }
+}
+
 export async function loadAudioSettings(force = false) {
   const getter = window.electronAPI?.getSettings;
   if (!force && _audioSettingsCache && _audioSettingsGetter === getter) {
@@ -1702,9 +1681,10 @@ export async function loadAudioSettings(force = false) {
     _audioSettingsGetter = getter;
     state.audioSettings = settings;
     state.useExclusiveMode = settings.audioOutputMode === 'exclusive';
-  } catch (_e) {
+  } catch (err) {
     // 读取失败不写缓存：下一次仍要重试，否则一次瞬时 IPC 失败会让整场会话
     // 都用空设置（导出精度/采样器全落默认值）。
+    console.warn('[Audio] Failed to load settings:', err.message);
     state.audioSettings = {};
   }
 }
@@ -1779,7 +1759,7 @@ export function computePlaybackSignature() {
     bpm: normalizeBpm(state.project?.bpm),
     autoShift: !!dom.autoShiftCheck?.checked,
     inferenceOpts: getPreviewInferenceOptions(),
-  });
+  }) + frontendCacheKey(state.audioSettings);
 }
 
 /**
@@ -1793,16 +1773,40 @@ export function computePlaybackSignature() {
  */
 export function hasReusablePlaybackAudio() {
   if (!state.currentAudioData || state.currentAudioData.length === 0) return false;
-  if (!state.currentAudioSignature) return false;
-  let current = null;
+  return signatureIsCurrent(state.currentAudioSignature);
+}
+
+function signatureIsCurrent(signature) {
+  if (!signature) return false;
   try {
-    current = computePlaybackSignature();
+    return computePlaybackSignature() === signature;
   } catch (err) {
     // 签名算不出来（工程数据异常）时宁可重推一次，也不要播错音频
     console.warn('[Audio] Failed to compute playback signature:', err && err.message);
     return false;
   }
-  return current === state.currentAudioSignature;
+}
+
+// React to committed edits, never to playhead frames, zoom or scrolling. Mute,
+// solo and track gain are live mixer settings and do not invalidate the render.
+export function refreshPreviewForInputs() {
+  if (state.isSynthesizing) {
+    if (_pendingPreviewSignature && !signatureIsCurrent(_pendingPreviewSignature)) stopPlayback();
+    return;
+  }
+  if (state.currentAudioSignature || getPreviewStatus() === 'error') {
+    setPreviewStatus(hasReusablePlaybackAudio() ? 'ready' : 'idle');
+  }
+}
+
+export async function playFromCursor() {
+  if (state.isSynthesizing || !state.currentAudioSignature) return playAll();
+  const generation = _playGeneration;
+  await loadAudioSettings();
+  if (generation !== _playGeneration) return;
+  if (!hasReusablePlaybackAudio()) return playAll();
+  setPreviewStatus('ready');
+  return startAudioPlayback(state.playbackPauseOffset);
 }
 
 export function applyAudioSettings() {
@@ -1823,6 +1827,7 @@ export function applyAudioSettings() {
 }
 
 export async function startAudioPlayback(offset) {
+  const generation = _playGeneration;
   const contentEndSec = getPlaybackContentEndSeconds();
   if (contentEndSec <= 0) return;
   if (offset >= contentEndSec - 1e-3) {
@@ -1830,6 +1835,7 @@ export async function startAudioPlayback(offset) {
   }
 
   await loadAudioSettings();
+  if (generation !== _playGeneration) return;
   state.useExclusiveMode = state.audioSettings?.audioOutputMode === 'exclusive';
 
   if (state.useExclusiveMode) {
@@ -2514,9 +2520,14 @@ export function stopPlayback() {
   // hasReusablePlaybackAudio() 用签名判断能否直接续播；输入改过签名就对不上，
   // 仍然会重新合成，不会播错音频。
   if (wasSynthesizing) {
+    _pendingPreviewSignature = null;
+    setPreviewStatus('idle');
     state.currentAudioData = null;
     state.currentAudioSignature = null;
     state.currentAudioBuffer = null;
+    state.currentAudioChannels = null;
+    state.trackSegments = [];
+    state.trackSegmentsReady = false;
   }
   setTimeDisplay(formatTime(0));
   setTransport(TRANSPORT.IDLE);
@@ -2531,6 +2542,9 @@ export function stopPlayback() {
  * 命中旧签名、续播上一首歌的音频。位置严格复位到 0，播放头显示在 0 秒。
  */
 export function resetPlaybackForProject() {
+  _playGeneration++;
+  _pendingPreviewSignature = null;
+  setPreviewStatus('idle');
   // 无条件停掉所有输出（共享 source / 独占设备 / 流式 chunk / 伴奏）。
   state.streamingFinished = true;
   _streamingActive = false;
@@ -2586,6 +2600,7 @@ export function resetPlaybackForProject() {
 // 后者会与 timelineRenderer → projectManager 形成 ESM 循环依赖。
 // 该事件在 applyProjectDocument 与"新建工程"两条路径都会广播。
 if (typeof document !== 'undefined') {
+  document.addEventListener(PROJECT_EDITED_EVENT, refreshPreviewForInputs);
   document.addEventListener(PROJECT_APPLIED_EVENT, () => {
     try { resetPlaybackForProject(); } catch (err) {
       console.warn('[Audio] Failed to reset playback on project load:', err && err.message);
@@ -2679,7 +2694,8 @@ export async function seekPlayback(newOffset) {
   state.playbackPauseOffset = clamped;
 
   // 从新位置重新启动播放
-  await startAudioPlayback(clamped);
+  if (state.currentAudioSignature) await playFromCursor();
+  else await startAudioPlayback(clamped);
 }
 
 /**
@@ -2977,6 +2993,7 @@ export async function runExportJob(opts) {
       const clippedNotes = prepared.clippedNotes;
       if (clippedNotes.length === 0) continue;
 
+      const volumeEnvelope = normalizeVolumeEnvelope(fragment.envelopes?.volume);
       const audioData = await window.electronAPI.synthesizeSVS({
         notes: clippedNotes,
         bpm: exportBpm,
@@ -3030,6 +3047,7 @@ export async function runExportJob(opts) {
       const requiredLength = Math.max(expectedSamples, firstNoteOffsetSample + audioData.length);
       const paddedAudio = new Float32Array(requiredLength);
       paddedAudio.set(audioData, firstNoteOffsetSample);
+      applyVolumeEnvelopeInPlace(paddedAudio, volumeEnvelope, exportBpm, SAMPLE_RATE);
       audioResults.push({
         audioData: paddedAudio,
         startTimeBeat: fragment.startTime,

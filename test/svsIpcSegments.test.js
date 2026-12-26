@@ -9,18 +9,46 @@
  *   · 插件组 / API 组按 frag.trackId 保留每片音频；内置组由 onChunkAudio 累积
  *     builtinSegments，作为权威分轨数据返回渲染层。
  *
- * 说明：_runPluginGroup / _runApiGroup 的后端依赖在模块顶层以解构方式导入，
- * 无法用 sinon stub 替换；这里用源码契约检查锁定「带 trackId + 返回 segments」
- * 的接线，纯逻辑则由 _mixTrackAudio 的真实执行覆盖。
+ * 插件组与直接后端组共用混音逻辑。用 _runFrontendGroup 的后端桩验证实际
+ * 波形与分轨起点，源码契约另行检查「带 trackId + 返回 segments」的接线。
  */
 const { expect } = require('chai');
 const fs = require('fs');
 const path = require('path');
 const { __test } = require('../src/main/svsIpc.js');
 
-const { _mixTrackAudio, _alignBuiltinSegmentsToMix } = __test;
+const { _mixTrackAudio, _alignBuiltinSegmentsToMix, _runFrontendGroup } = __test;
 
 describe('svsIpc 分轨 segments 汇总 (4.4)', () => {
+  it('非流式后端从各自的音频起点读取 VOL，混音与稀疏分轨同增益且不改共享 PCM', async () => {
+    const raw = new Float32Array(6001).fill(0.5);
+    const group = {
+      fragments: [
+        {
+          trackId: 'same', startTimeBeat: 2, notes: [{ start: 0.5 }],
+          volumeEnvelope: { keyframes: [{ time: 0, value: 0 }, { time: 1, value: 1 }] },
+        },
+        {
+          trackId: 'same', startTimeBeat: 3, notes: [{ start: 0 }],
+          volumeEnvelope: { keyframes: [{ time: 0, value: 0.25 }] },
+        },
+      ],
+    };
+    const frontend = { synthesize: async () => raw };
+    const render = () => _runFrontendGroup({ group, frontend, bpm: 120, startPercent: 0, endPercent: 100 });
+    const api = await render();
+    expect(api.segments[0].startSample).to.equal(24000);
+    expect(api.segments[0].audio[0]).to.equal(0);
+    expect(api.audio[30000]).to.equal(0.25);
+    frontend.audioOrigin = notes => notes[0].start;
+    const fc = await render();
+    expect(fc.segments[0].startSample).to.equal(30000);
+    expect(fc.segments[0].audio[0]).to.equal(0.25);
+    expect(fc.segments[1].audio[0]).to.equal(0.125);
+    expect(fc.audio[36000]).to.equal(0.625);
+    expect(raw.every(v => v === 0.5)).to.equal(true);
+  });
+
   describe('_mixTrackAudio 纯逻辑', () => {
     it('兼容 Float32Array 与 { audio, segments } 两种输入，按绝对起点叠加', () => {
       const a = new Float32Array([0.1, 0.2]);

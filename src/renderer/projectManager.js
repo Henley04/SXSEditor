@@ -1,7 +1,9 @@
 import { state, dom, trackManager, history } from './state.js';
-import { SXSSINGER_CURRENT_VERSION, SAMPLE_RATE, PROJECT_APPLIED_EVENT } from './constants.js';
+import { SXSSINGER_CURRENT_VERSION, SAMPLE_RATE, PROJECT_APPLIED_EVENT, PROJECT_EDITED_EVENT } from './constants.js';
 // 工程格式版本收敛到单一常量（原来 '1.1.0' 与 [1,1,0] 两处硬编码，改一处会判错）
-import { PROJECT_FORMAT_VERSION, PROJECT_MIN_READER, PROJECT_FEATURES, checkProjectHeader } from '../shared/projectFormat.js';
+import {
+  PROJECT_FORMAT_VERSION, PROJECT_MIN_READER, PROJECT_FEATURES, checkProjectHeader, hasProjectDocumentShape,
+} from '../shared/projectFormat.js';
 import { buildAutoCurve, resolvePitchRanges } from '../shared/autoPitchCurve.js';
 import { computeActiveClippedNotes, lastNoteEnd } from '../shared/activeNotes.js';
 import { buildRenderIntent } from '../shared/pluginRenderIntent.js';
@@ -13,7 +15,7 @@ import { showAlertDialog, showConfirmDialog } from '../alertDialog.js';
 import { createDialog, showSingerValidationReport } from './uiControls.js';
 import { createPluginBackendSection } from './pluginTrackDialog.js';
 import { ensurePluginCatalog, findTrackKind, describeTrackBackend } from './pluginBackend.js';
-import { isPluginTrack, getSingerBackend } from '../editor/trackManager.js';
+import { TrackManager, isPluginTrack, getSingerBackend } from '../editor/trackManager.js';
 import { shouldNotifyAutoSaveFailure, resetAutoSaveNotification } from './autoSaveNotification.js';
 import {
   extensionOf, normalizeSavePath, isExternalFormat,
@@ -27,6 +29,7 @@ let _saveEpoch = 0;
 export function markDirty() {
   state.isDirty = true;
   _saveEpoch++;
+  document.dispatchEvent(new CustomEvent(PROJECT_EDITED_EVENT));
   if (window.electronAPI?.setDirty) {
     window.electronAPI.setDirty(true);
   }
@@ -672,8 +675,8 @@ export function showSingerSelectDialog(singerId, options = {}) {
  *
  * 清单拉取失败（插件宿主没起来）时不误报缺失：保留现场，等后续渲染再判定。
  */
-async function validatePluginBackends() {
-  const pluginTracks = trackManager.getSingers().filter(isPluginTrack);
+async function validatePluginBackends(singers) {
+  const pluginTracks = singers.filter(isPluginTrack);
   if (pluginTracks.length === 0) return;
   let catalog;
   try {
@@ -890,13 +893,15 @@ export function updateProjectSettings(options = {}) {
 // 可单测），这里只负责把 path + code 组成 key 传进去。
 const AUTOSAVE_DEBOUNCE_MS = 400;
 let _autoSaveTimer = null;
+let _autoSaveController = null;
 
 /**
  * 请求一次自动保存（防抖）。真正写盘由 _commitAutoSave 完成。
  * 关闭窗口前需要立即落盘时调用 flushAutoSave()。
  */
 export function autoSaveProject() {
-  if (!state.currentProjectFilePath) return;
+  // 旧分片编辑器在装载期间仍可回传改动，不能让它的定时器跨工程触发。
+  if (!state.currentProjectFilePath || _activeLoad) return;
   if (_autoSaveTimer) clearTimeout(_autoSaveTimer);
   _autoSaveTimer = setTimeout(() => {
     _autoSaveTimer = null;
@@ -916,12 +921,16 @@ export async function flushAutoSave() {
 }
 
 /**
- * 取消尚未触发的自动保存。用于两类场景：
+ * 取消尚未写盘的自动保存。用于手动保存、关闭确认及打开工程：
  *  - 手动保存成功后，避免 400ms 后再做一次全量序列化 + 写盘；
  *  - 关闭确认对话框弹出时，避免用户在“是否保存”对话框停留期间，
  *    后台定时器把用户稍后可能选择“不保存”的改动写入磁盘。
  */
 export function cancelPendingAutoSave() {
+  // 防抖触发后仍可能在排队或编码音频。已发出的 IPC 无法撤回，但其完成回调
+  // 也不能把新工程标为已保存，或把旧文件的告警带过来。
+  _autoSaveController?.abort();
+  _autoSaveController = null;
   if (_autoSaveTimer) {
     clearTimeout(_autoSaveTimer);
     _autoSaveTimer = null;
@@ -929,7 +938,9 @@ export function cancelPendingAutoSave() {
 }
 
 async function _commitAutoSave() {
-  if (!state.currentProjectFilePath) return;
+  if (!state.currentProjectFilePath || _activeLoad) return;
+  _autoSaveController ??= new AbortController();
+  const { signal } = _autoSaveController;
   // 捕获写入开始时的纪元：写盘（尤其大工程）期间可能又有新编辑。
   const epoch = _saveEpoch;
   const path = state.currentProjectFilePath;
@@ -942,13 +953,15 @@ async function _commitAutoSave() {
     // `silentWarnings`：自动保存是每 400ms 的冷路径，插件的"没写进去的东西"
     // 提示不能在这里弹 —— 拖一个音符就弹一次没人受得了。警告仍然记在
     // `state.projectSaveWarnings` 里，手动保存时照常弹。
-    await _writeProjectTo(path, { silentWarnings: true });
+    await _writeProjectTo(path, { silentWarnings: true, signal });
+    if (signal.aborted) return;
     // 仅在写盘期间没有新编辑时清除脏标记。
     if (epoch === _saveEpoch) markClean();
     // 成功一次就复位：之后若因别的原因再次失败，用户仍应看到新的提示。
     resetAutoSaveNotification();
     console.log('Project auto-saved to', path);
   } catch (err) {
+    if (signal.aborted) return;
     console.warn('Project auto-save failed:', err);
     // 自动保存失败必须让用户感知，否则"已保存"的假象会在关闭时丢数据。
     // 但同一个"路径 + 错误码"只通知一次：能力边界类错误（没有插件能保存、
@@ -1285,9 +1298,11 @@ async function _writeProjectTo(filePath, opts = {}) {
   if (!viaPlugin) {
     const data = await serializeProject(opts.embedSingerFiles, embedAccompanimentAudio);
     await _enqueueProjectWrite(async () => {
+      opts.signal?.throwIfAborted();
       const res = await window.electronAPI.saveFile(filePath, data);
       _checkSaveResult(res);
     });
+    opts.signal?.throwIfAborted();
     // 内置格式是完整序列化，不存在"没写进去的字段" —— 把上一次插件保存留下的
     // 告警清掉，否则界面上会一直挂着一条已经与当前文件无关的提示。
     state.projectSaveWarnings = [];
@@ -1297,7 +1312,9 @@ async function _writeProjectTo(filePath, opts = {}) {
   const api = window.electronAPI?.pluginHost;
   if (!api?.saveDocument) throw new Error(t('main.projectPluginUnavailable'));
   return _enqueueProjectWrite(async () => {
+    opts.signal?.throwIfAborted();
     const { out } = await buildProjectObject(opts.embedSingerFiles, embedAccompanimentAudio);
+    opts.signal?.throwIfAborted();
     // 只有「另存为 .svp」才会带 svpVersion（见 saveProjectAs）。就地 Ctrl+S、
     // 自动保存、MCP 导出都不带，插件侧 resolveWriteTarget 缺省按 'keep' 沿用
     // 源版本 —— 这正是「就地保存不弹窗、按原 JSON 版本号行为保存」的落点。
@@ -1305,6 +1322,7 @@ async function _writeProjectTo(filePath, opts = {}) {
       target: 'save',
       ...(opts.svpVersion ? { svpVersion: opts.svpVersion } : {}),
     });
+    opts.signal?.throwIfAborted();
     if (!res || !res.ok) {
       const err = new Error((res && res.message) || t('main.projectPluginSaveFailed'));
       err.code = res && res.code;
@@ -1464,11 +1482,7 @@ export function loadProject(filePath = null) {
 }
 
 async function _loadProjectInternal(filePath = null, loadEntry = null) {
-  // 立刻取消在途的自动保存。否则：
-  //   · 用户确认"丢弃未保存改动"的对话框停留期间，400ms 定时器会把即将被丢弃的
-  //     改动写回旧工程文件；
-  //   · 加载过程中 state.currentProjectFilePath 仍是旧路径，而内存里已经是
-  //     半加载的新工程，定时器触发就会把半加载状态写进旧工程。
+  // 先取消防抖，避免确认"丢弃未保存改动"期间把即将丢弃的改动写回旧工程。
   cancelPendingAutoSave();
   if (state.isDirty) {
     const discard = await showConfirmDialog(t('main.unsavedChangesConfirm') || 'Unsaved changes will be lost. Continue?');
@@ -1500,25 +1514,12 @@ async function _loadProjectInternal(filePath = null, loadEntry = null) {
     // 投递进来的路径不在授权列表里，读之前显式授权，否则 readFile 会被拒
     if (window.electronAPI?.authorizePath) await window.electronAPI.authorizePath(targetPath);
 
-    // 加载新工程前关闭所有分片编辑器窗口，避免旧窗口持有已失效的 fragment id
-    // 导致 onFragmentSaved 的 find(f => f.id === fragmentId) 失败、编辑静默丢失
-    if (window.electronAPI?.closeAllFragmentEditors) {
-      await window.electronAPI.closeAllFragmentEditors();
-    }
-
     // M4：先问插件。内置格式与"没有插件接管"的扩展名都会在第一步被挡回来。
     const fromPlugin = await openProjectViaPlugin(targetPath);
     if (fromPlugin) return fromPlugin;
 
     const data = await window.electronAPI.readFile(targetPath);
     const obj = JSON.parse(data);
-    if (!obj || typeof obj !== 'object') throw new Error('Invalid project file');
-    // 合法 JSON 不等于工程：`{}`、`{"format":"demo"}`、随便一份配置文件都能 parse 成功。
-    // 少了这道判断，打开一个陌生 .json 会把当前工程**静默清空**（三个字段都 undefined，
-    // 下面每个 if 都跳过，最后还 markClean）。插件格式被停用后正好会走到这条路径上。
-    if (!obj.project && !obj.singers && !obj.fragments) {
-      throw new Error(t('main.projectNotAProject') || 'Not a SXSEditor project file');
-    }
     // 版本判定收敛到 shared/projectFormat.checkProjectHeader（可单测）：
     //   reject  —— major 更高，或 minReader 高于当前版本（会算错/丢数据）
     //   confirm —— major 相同、minor 更高（新字段会被忽略，重存即丢）
@@ -1666,8 +1667,8 @@ async function openProjectViaPlugin(targetPath) {
 export function syncRenderIntent() {
   const api = window.electronAPI?.pluginHost;
   if (!api?.setRenderIntent) return;
-  const intent = buildRenderIntent(state.projectExt && state.projectExt.schema);
   try {
+    const intent = buildRenderIntent(state.projectExt && state.projectExt.schema);
     const p = api.setRenderIntent(intent);
     if (p && typeof p.catch === 'function') p.catch(() => {});
   } catch (_) {
@@ -1676,7 +1677,8 @@ export function syncRenderIntent() {
 }
 
 /**
- * 把一份**已经解析并经校验**的工程文档装进编辑器状态。
+ * 校验并装载一份已解析的工程文档。所有可能失败的准备工作都在临时轨道上完成，
+ * 否则中途失败后，Ctrl+S 会把半份新工程保存到旧路径。
  *
  * 从 loadProject 里拆出来的原因不只是"函数太长"：M4 之后有两个来源
  * （宿主 JSON / 插件 codec），它们只在"怎么解析"和"怎么判定版本"上不同，
@@ -1687,61 +1689,43 @@ export function syncRenderIntent() {
  * @param {{pluginId?: string}} [options] 来自插件时给出 pluginId，表示这是一次导入
  */
 export async function applyProjectDocument(obj, targetPath, options = {}) {
-  const fromPlugin = !!options.pluginId;
-  if (obj.project) {
-    state.project.bpm = normalizeBpm(obj.project.bpm, 120);
-    state.project.timeSignature = normalizeTimeSignature(obj.project.timeSignature, [4, 4]);
-    syncProjectControls();
+  if (!hasProjectDocumentShape(obj)) {
+    throw new Error(t('main.projectNotAProject') || 'Not a SXSEditor project file');
   }
-  // 加载一份工程 = 整体替换当前轨道状态。必须走 clearAll()：只把数组
-  // length 置 0 时 _singerIndex/_fragmentIndex 仍指向旧对象，随后按工程
-  // 里的重复 ID 写入索引会留下“可见但索引不到”的孤儿（issue #48）。
-  trackManager.clearAll();
-  if (obj.singers) {
-    // 旧版本曾把重复轨道写进工程文件。加载时按 ID 去重（保留第一份），
-    // 而不是把重复项原样装回来、让下一次自动保存继续固化损坏结构。
-    const seenSingerIds = new Set();
-    // 先清后端缺失标记：下面的校验会按当前插件清单重新判定
-    for (const s of obj.singers) {
-      if (s && typeof s === 'object') delete s.backendMissing;
+  const fromPlugin = !!options.pluginId;
+  const project = obj.project && {
+    bpm: normalizeBpm(obj.project.bpm, 120),
+    timeSignature: normalizeTimeSignature(obj.project.timeSignature, [4, 4]),
+  };
+  const staged = new TrackManager();
+  // 旧工程可能有重复 ID（issue #48），按临时索引去重，保留第一份。
+  for (const s of obj.singers || []) {
+    if (s.id != null && staged.getSinger(s.id)) {
+      console.warn(`[project] Dropped duplicate singer id "${s.id}" while loading`);
+      continue;
     }
-    for (const s of obj.singers) {
-      if (!s || typeof s !== 'object') continue;
-      if (s.id != null) {
-        if (seenSingerIds.has(s.id)) {
-          console.warn(`[project] Dropped duplicate singer id "${s.id}" while loading`);
-          continue;
-        }
-        seenSingerIds.add(s.id);
-      }
-      const singer = trackManager.addSinger(s);
-      // 声音载荷（嵌入的 .sxssinger / 伴奏音频，或引用的文件）统一由
-      // hydrateSingerPayload 恢复 —— 界面打开与 MCP 打开不能有两套语义。
-      // 伴奏轨不再需要后续处理，歌手轨继续走下面的片段装载。
-      await hydrateSingerPayload(singer, s);
-      if (singer.type === 'accompaniment') continue;
-    }
+    const singer = staged.addSinger(s);
+    await hydrateSingerPayload(singer, s);
   }
   // 插件后端存在性校验：插件被删掉时只标记，不阻断工程加载
-  await validatePluginBackends();
-  if (obj.fragments) {
-    // 分片同样按 ID 去重：_fragmentIndex 以 id 为键，重复项会让索引与数组
-    // 不一致，后续按 id 查找可能命中另一份副本。
-    const seenFragmentIds = new Set();
-    // 使用 addFragment 规范化每个分片（补齐 envelopes/pitchCurve 等字段），
-    // 避免 raw JSON push 导致后续访问 fragment.envelopes 等字段时为 undefined
-    for (const f of obj.fragments) {
-      if (!f || typeof f !== 'object') continue;
-      if (f.id != null) {
-        if (seenFragmentIds.has(f.id)) {
-          console.warn(`[project] Dropped duplicate fragment id "${f.id}" while loading`);
-          continue;
-        }
-        seenFragmentIds.add(f.id);
-      }
-      trackManager.addFragment(f);
+  await validatePluginBackends(staged.getSingers());
+  for (const f of obj.fragments || []) {
+    if (f.id != null && staged.getFragment(f.id)) {
+      console.warn(`[project] Dropped duplicate fragment id "${f.id}" while loading`);
+      continue;
     }
+    staged.addFragment(f);
   }
+
+  // 准备成功后才关掉仍持有旧 fragment id 的窗口；读文件、校验或恢复载荷失败时保留现场。
+  if (window.electronAPI?.closeAllFragmentEditors) {
+    await window.electronAPI.closeAllFragmentEditors();
+  }
+  cancelPendingAutoSave();
+  // 同步接管整套数组、索引和配色表，保留共享 manager 实例。不能再次 addSinger：
+  // 它的字段白名单会丢掉刚恢复的运行时音频。
+  Object.assign(trackManager, staged);
+  if (project) Object.assign(state.project, project);
   // 插件格式也认作"原生路径"。M4 第 1 段只实现了 read，那时把它置空是对的：
   // 回写会把 sxsproj 的 JSON 塞进 .demo。现在 codec.write 落地了，覆盖原文件
   // 才是用户按 Ctrl+S 时期望的行为（写盘有 .bak 兜底）。
@@ -1755,14 +1739,16 @@ export async function applyProjectDocument(obj, targetPath, options = {}) {
     schema: obj.extSchema || null,
     root: obj.ext || null,
   };
-  syncRenderIntent();
   state.projectSaveWarnings = [];
   // 换了一份工程，上一个文件的自动保存失败提示与它无关，复位以免新工程
   // 的首次失败被旧标记吞掉。
   resetAutoSaveNotification();
   history.clear();
   state.selectedFragmentId = null;
+  if (!trackManager.getSinger(state.selectedSingerId)) state.selectedSingerId = null;
   markClean();
+  if (project) syncProjectControls();
+  syncRenderIntent();
   // refreshAll will be called by the caller
   _notifyProjectApplied(targetPath);
   // 工程装载成功 = 主文件被完整读出并解析通过，竞态产生的重复 .bak 与闪退

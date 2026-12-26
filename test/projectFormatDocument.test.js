@@ -1,6 +1,29 @@
 const { expect } = require('chai');
 
-const { validateProjectDocument, PROJECT_DOC_LIMITS } = require('../src/shared/projectFormat.js');
+const { hasProjectDocumentShape, validateProjectDocument, PROJECT_DOC_LIMITS } = require('../src/shared/projectFormat.js');
+
+describe('projectFormat — hasProjectDocumentShape', () => {
+  it('拒绝非工程、损坏的集合和非对象条目，不把坏数据当空工程', () => {
+    for (const doc of [
+      null, [], {}, { format: 'demo' }, { project: 'song' }, { project: [], singers: [] },
+      { singers: {} }, { singers: 'lead' }, { singers: [null] }, { singers: [[]] },
+      { fragments: {} }, { fragments: 'verse' }, { fragments: [1] }, { fragments: [[]] },
+      { fragments: [{ notes: {} }] }, { fragments: [{ notes: [null] }] },
+    ]) {
+      expect(hasProjectDocumentShape(doc), JSON.stringify(doc)).to.equal(false);
+    }
+  });
+
+  it('兼容空工程、省略字段的老工程以及需要去重的轨道', () => {
+    for (const doc of [
+      { project: { bpm: '88', timeSignature: ['3', '4'] } },
+      { singers: [], fragments: [] }, { singers: [{ id: 's' }, { id: 's' }] },
+      { fragments: [{ id: 'f' }, { notes: [{ pitch: 60 }] }] },
+    ]) {
+      expect(hasProjectDocumentShape(doc), JSON.stringify(doc)).to.equal(true);
+    }
+  });
+});
 
 /**
  * 插件产出的工程文档校验。

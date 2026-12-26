@@ -8,6 +8,7 @@ import {
   getPostprocess,
   getAutoSaveTimer, setAutoSaveTimer,
 } from './state.js';
+import { refreshFragmentPreview } from './audioPlayback.js';
 import { t } from '../i18n/index.js';
 import { showAlertDialog } from '../alertDialog.js';
 
@@ -17,7 +18,10 @@ let _saveErrorNotified = false;
 export function scheduleAutoSave() {
   const autoSaveTimer = getAutoSaveTimer();
   if (autoSaveTimer) clearTimeout(autoSaveTimer);
+  // 连续滑动只在首尾校验合成签名，不能在每个 input 事件重算整条 F0。
+  else refreshFragmentPreview();
   setAutoSaveTimer(setTimeout(() => {
+    setAutoSaveTimer(null);
     void saveFragmentData();
   }, 500));
 }
@@ -25,6 +29,7 @@ export function scheduleAutoSave() {
 export async function saveFragmentData() {
   const currentFragment = getCurrentFragment();
   if (currentFragment) {
+    refreshFragmentPreview();
     const notes = getNotes();
     const envelopes = getEnvelopes();
     const pitchCurve = getPitchCurve();

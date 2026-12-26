@@ -551,6 +551,88 @@ describe('分段流式推理 (Segmented Streaming Inference) - 全面测试', ()
       });
     });
 
+    describe('分片 VOL 自动化', () => {
+      const samplesPerBeat = SAMPLE_RATE / 2;
+      const options = { diffStepChunk: true, diffStepChunkFrames: 50, diffStepOverlapFrames: 5, nSteps: 1 };
+
+      it('同轨重叠分片独立增益：从工程采样回到分片拍位，跨块保留首音符偏移和平滑度', async () => {
+        const fragments = [
+          {
+            trackId: 'lead', startTimeBeat: 6, durationBeats: 5, options,
+            notes: [{ ...makeNotes()[0], start: 1 }],
+            volumeEnvelope: { keyframes: [{ time: 0, value: 0, smoothness: 50 }, { time: 4, value: 1 }] },
+          },
+          {
+            trackId: 'lead', startTimeBeat: 9, durationBeats: 4, options, notes: makeNotes(),
+            volumeEnvelope: { keyframes: [{ time: 0, value: 0.25 }] },
+          },
+        ];
+        const chunks = [];
+        const mix = await pipeline.synthesizeMultiStreaming(fragments, 120, { onChunkAudio: c => chunks.push(c) });
+        const live = (key, beat) => {
+          const sample = beat * samplesPerBeat;
+          const chunk = chunks.find(c => c.streamKey === key && c.sampleOffset <= sample && sample < c.sampleEnd);
+          return chunk.audio[sample - chunk.sampleOffset];
+        };
+        // Mock vocoder = 0.5. 左端 50% 平滑：t=.25/.75 → .203125/.796875。
+        expect(live('0:0', 7)).to.be.closeTo(0.5 * 0.203125, 1e-6);
+        expect(live('0:0', 9)).to.be.closeTo(0.5 * 0.796875, 1e-6);
+        expect(live('1:0', 9)).to.be.closeTo(0.125, 1e-6);
+        const dry = await pipeline.synthesizeMultiStreaming(fragments.map(f => ({ ...f, volumeEnvelope: null })), 120);
+        const level = dry[7 * samplesPerBeat];
+        expect(level).to.be.greaterThan(0);
+        expect(mix[7 * samplesPerBeat]).to.be.closeTo(level * 0.203125, 1e-6);
+        expect(mix[9 * samplesPerBeat]).to.be.closeTo(level * (0.796875 + 0.25), 1e-6);
+      });
+
+      it('缓存块与整段回执均可 transfer 并多次重放；改 VOL 复用原始声码器 PCM，不重复施加增益', async () => {
+        const { diffRecord, vocRecord } = installRecordingSessions(pipeline);
+        const keyframe = { time: 0, value: 0.25 };
+        const fragment = {
+          trackId: 'lead', startTimeBeat: 0, durationBeats: 4, notes: makeNotes(), options,
+          volumeEnvelope: { keyframes: [keyframe] },
+        };
+        const render = async () => {
+          const chunks = [];
+          const audio = await pipeline.synthesizeMultiStreaming([fragment], 120, {
+            onChunkAudio: c => chunks.push(structuredClone(c, { transfer: [c.audio.buffer] })),
+          });
+          return { chunks, mix: structuredClone(audio, { transfer: [audio.buffer] }) };
+        };
+        const first = await render();
+        const encodes = pipeline._runEncoder.callCount;
+        const modelRuns = [diffRecord.length, vocRecord.length];
+        expect(first.chunks.length).to.be.at.least(2);
+        expect(first.mix[100]).to.be.greaterThan(0);
+        for (const result of [first, await render(), await render()]) {
+          expect(result.mix[100]).to.equal(first.mix[100]);
+          expect(result.chunks.length).to.equal(first.chunks.length);
+          for (const chunk of result.chunks) expect(chunk.audio[100]).to.equal(0.125);
+        }
+        expect(pipeline._runEncoder.callCount).to.equal(encodes);
+        keyframe.value = 0.5;
+        const edited = await render();
+        expect(edited.mix[100]).to.be.closeTo(first.mix[100] * 2, 1e-6);
+        for (const chunk of edited.chunks) expect(chunk.audio[100]).to.equal(0.25);
+        expect([diffRecord.length, vocRecord.length]).to.deep.equal(modelRuns);
+      });
+
+      it('无回调合成后仍可推送分轨块，后续 region 的 VOL 不从长休止处重新起算', async () => {
+        const fragment = {
+          trackId: 'lead', startTimeBeat: 10, durationBeats: 10, options: { diffStepChunk: false, nSteps: 1 },
+          notes: [0, 9].map(start => ({ start, pitch: 60, duration: 1, lyric: 'la' })),
+          volumeEnvelope: { keyframes: [{ time: 0, value: 0 }, { time: 10, value: 1 }] },
+        };
+        const mix = await pipeline.synthesizeMultiStreaming([fragment], 120);
+        const chunks = [];
+        await pipeline.synthesizeMultiStreaming([fragment], 120, { onChunkAudio: c => chunks.push(c) });
+        const last = chunks.find(c => c.streamKey === '0:1');
+        const sample = 19.5 * samplesPerBeat;
+        expect(last.audio[sample - last.sampleOffset]).to.be.closeTo(0.475, 1e-6);
+        expect(mix[sample]).to.be.closeTo(mix[10.5 * samplesPerBeat] * 19, 1e-6);
+      });
+    });
+
     describe('混合阶段 (Phase 4 mixing)', () => {
       it('混合后 audio 归一化（peak ≤ 0.95）', async () => {
         const out = await pipeline.synthesizeMultiStreaming(

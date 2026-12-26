@@ -17,3 +17,4 @@ export const REF_BPM = 120;
  * 走事件而不是互相 import，是为了不把 projectManager 和这两个模块缠成环。
  */
 export const PROJECT_APPLIED_EVENT = 'sxse:project-applied';
+export const PROJECT_EDITED_EVENT = 'sxse:project-edited';

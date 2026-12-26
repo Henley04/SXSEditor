@@ -95,6 +95,7 @@ const mainLocales = {
       // 这些消息会经 ipcSafe.sanitizeErrorMessage 处理，其中会把 URL 路径替换成
       // <path>，因此文案里不要依赖完整 URL；用 Provider 名称指代服务即可。
       // "[API ...]" 前缀是渲染层识别「必须显式弹窗」的标记（后台自动推理路径）。
+      fcsingerReference: 'FCSinger 需要歌手的参考 WAV。请为轨道选择带有参考音频的歌手。',
       apiNoProvider: '[API 配置] 未配置 API 服务。请在「设置 → 推理与硬件 → API」中新建或选择一个 Provider。',
       apiAuth: '[API 401/403] 「{name}」鉴权失败：{detail}。请检查该 Provider 的密钥是否正确或已过期；密钥可留空，但服务端要求鉴权时必须填写。',
       apiRateLimit: '[API 429] 「{name}」请求被限流：{detail}。{wait}请稍后重试，或切换到其它 Provider。',
@@ -237,6 +238,7 @@ const mainLocales = {
       // Messages pass through ipcSafe.sanitizeErrorMessage, which rewrites URL
       // paths to <path>; never rely on a full URL here. The "[API ...]" prefix is
       // how the renderer recognises errors that MUST be surfaced to the user.
+      fcsingerReference: 'FCSinger requires a reference WAV. Select a singer with reference audio for this track.',
       apiNoProvider: '[API Config] No API provider configured. Create or select one in Settings > Inference & Hardware > API.',
       apiAuth: '[API 401/403] Authentication failed for "{name}": {detail}. Check that this provider\'s key is correct and not expired. The key is optional, but must be set when the server requires authentication.',
       apiRateLimit: '[API 429] Rate limited by "{name}": {detail}. {wait}Please retry later or switch to another provider.',

@@ -10,8 +10,8 @@ let fragmentAudioSource = null;
 let fragmentAudioData = null;
 let fragmentIsPlaying = false;
 let fragmentIsSynthesizing = false;
-// 合成任务 token：fragmentIsSynthesizing 的所有者。播放 session 被 seek/stop
-// dispose 后，该任务仍可能在跑；只有 token 匹配的任务才有权清合成状态。
+// 前后台共用一个预览 token。手动播放可接管后台任务；过期任务即使稍后
+// 才返回，也不能再提交音频、更新进度或清掉新任务的状态。
 let fragmentSynthesisId = null;
 let fragmentSynthesisProgress = null;
 const _playheadDragWaiters = new Set();
@@ -28,8 +28,7 @@ let fragmentGainNode = null;
 // 用户拖拽 playhead 设置的播放起始位置（秒）。
 // playFragment 时从此位置开始播放；0 表示从头播放。
 let fragmentPlayStartPosition = 0;
-// 上一次合成时 notes 的签名（用于判断 fragmentAudioData 是否可复用）。
-// 当 notes 发生变化时置 null，强制下次 playFragment 重新合成。
+// 非空音频表示本分片已有过成功预览（允许自动追赶编辑）；只有签名也匹配才可播放。
 let fragmentAudioDataSignature = null;
 let fragmentUseExclusiveMode = false;
 let fragmentExclusiveRaf = null;
@@ -200,15 +199,17 @@ export function getFragmentIsSynthesizing() { return fragmentIsSynthesizing; }
 export function setFragmentIsSynthesizing(v) { fragmentIsSynthesizing = v; }
 
 /** 开始/结束合成任务：id 必须是唯一 token（当前直接用 streamId）。 */
-export function beginFragmentSynthesis(id) {
+export function beginFragmentSynthesis(id, { background = false } = {}) {
   fragmentSynthesisId = id;
-  fragmentIsSynthesizing = true;
+  fragmentIsSynthesizing = !background;
+  fragmentIsAutoInferring = background;
   fragmentSynthesisProgress = null;
 }
 export function finishFragmentSynthesis(id) {
   if (fragmentSynthesisId !== id) return false;
   fragmentSynthesisId = null;
   fragmentIsSynthesizing = false;
+  fragmentIsAutoInferring = false;
   fragmentSynthesisProgress = null;
   return true;
 }
@@ -273,7 +274,13 @@ export function getSingerAnnotation() { return singerAnnotation; }
 export function setSingerAnnotation(v) { singerAnnotation = v; }
 
 export function getCurrentFragment() { return currentFragment; }
-export function setCurrentFragment(v) { currentFragment = v; }
+export function setCurrentFragment(v) {
+  if (!v || v.id !== currentFragment?.id) {
+    fragmentAudioData = null;
+    fragmentAudioDataSignature = null;
+  }
+  currentFragment = v;
+}
 
 export function getCurrentProject() { return currentProject; }
 export function setCurrentProject(v) { currentProject = v; }

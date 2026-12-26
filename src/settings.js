@@ -12,6 +12,7 @@ import {
     normalize,
 } from './themes/index.js';
 import { resolveQDriftDefault } from './inference/pipeline/qdrift/defaults.js';
+import { INFERENCE_PROVIDERS, usesSoulX } from './shared/pipelineDecision.js';
 import { installSettingsUiPolish } from './settingsUi.js';
 
 const inferenceProviderSelect = document.getElementById('inferenceProvider');
@@ -379,15 +380,14 @@ function parseKeyframes(text) {
 function applySavedSettingsToUI(currentSetting) {
     if (!currentSetting) return;
 
-    // Inference provider：'ortnode' | 'ortweb' | 'api'
-    const inferenceProvider = ['ortweb', 'ortnode', 'api'].includes(currentSetting.inferenceProvider)
+    const inferenceProvider = INFERENCE_PROVIDERS.includes(currentSetting.inferenceProvider)
         ? currentSetting.inferenceProvider : 'ortnode';
     if (inferenceProviderSelect) {
         inferenceProviderSelect.value = inferenceProvider;
         updateInferenceProviderHint(inferenceProvider);
         if (nativeInferenceBackendSelect) nativeInferenceBackendSelect.value = currentSetting.nativeInferenceBackend || 'auto';
         updateNativeBackendUI(inferenceProvider, nativeInferenceBackendSelect?.value || 'auto');
-        updateApiProviderVisibility(inferenceProvider);
+        updateProviderVisibility(inferenceProvider);
     }
 
     // Device mode：CPU 后端下设备模式不参与 EP 决策，UI 统一显示 smart，
@@ -693,9 +693,9 @@ function currentApiProvider() {
     return apiProvidersState.providers.find((p) => p.id === apiEditId) || null;
 }
 
-function updateApiProviderVisibility(provider) {
+function updateProviderVisibility(provider) {
     const section = document.getElementById('section-inference');
-    if (section) section.classList.toggle('api-mode', provider === 'api');
+    if (section) section.classList.toggle('external-model', !usesSoulX(provider));
     if (apiProviderGroup) apiProviderGroup.classList.toggle('hidden', provider !== 'api');
 }
 
@@ -837,7 +837,7 @@ function initApiProviderEvents() {
             if (inferenceProviderSelect) {
                 inferenceProviderSelect.value = 'api';
                 updateInferenceProviderHint('api');
-                updateApiProviderVisibility('api');
+                updateProviderVisibility('api');
                 await applySettings();
             }
             setApiStatus(`${t('settings.apiProviderSection')}: ${currentApiProvider()?.name || ''}`, 'ok');
@@ -878,13 +878,14 @@ function initApiProviderEvents() {
 
 function updateInferenceProviderHint(provider) {
     if (!inferenceProviderHint) return;
-    if (provider === 'ortweb') {
-        inferenceProviderHint.textContent = t('settings.inferenceProviderHintOrtweb');
-    } else if (provider === 'api') {
-        inferenceProviderHint.textContent = t('settings.inferenceProviderHintApi');
-    } else {
-        inferenceProviderHint.textContent = t('settings.inferenceProviderHintOrtnode');
-    }
+    const key = {
+        ortnode: 'settings.inferenceProviderHintOrtnode',
+        ortweb: 'settings.inferenceProviderHintOrtweb',
+        fcsinger: 'settings.inferenceProviderHintFCSinger',
+        api: 'settings.inferenceProviderHintApi',
+    }[provider];
+    inferenceProviderHint.dataset.i18n = key;
+    inferenceProviderHint.textContent = t(key);
 }
 
 function updateNativeBackendUI(provider, backend) {
@@ -1942,7 +1943,8 @@ function collectSettings() {
 async function applySettings(options = {}) {
     const settings = collectSettings();
     try {
-        await window.electronAPI.saveSettings(settings);
+        const result = await window.electronAPI.saveSettings(settings);
+        if (result?.success === false) throw new Error(result.error || t('settings.inferenceSaveFailed'));
         if (options.reloadLocale) {
             setLocale(settings.locale);
             // Locale change needs main window reload to apply UI language
@@ -1958,6 +1960,8 @@ async function applySettings(options = {}) {
         // "界面选了 API、实际仍是本机推理"的静默不一致）。
         if (inferenceProviderSelect?.value === 'api') {
             setApiStatus(`${t('settings.apiProviderSaveFailed')}${err?.message || String(err)}`, 'error');
+        } else if (inferenceProviderSelect?.value === 'fcsinger' && inferenceProviderHint) {
+            inferenceProviderHint.textContent = `${t('settings.inferenceSaveFailed')} ${err.message}`;
         }
     }
 }
@@ -1973,11 +1977,11 @@ if (inferenceProviderSelect) {
         const provider = inferenceProviderSelect.value;
         updateInferenceProviderHint(provider);
         updateNativeBackendUI(provider, nativeInferenceBackendSelect?.value || 'auto');
-        updateApiProviderVisibility(provider);
+        updateProviderVisibility(provider);
         await applySettings();
         // 切到 API 时刷新 Provider 列表（含密钥是否已设置），本机硬件枚举无需执行。
         if (provider === 'api') await loadApiProviders({ selectActive: true });
-        else await loadDevices();
+        else if (usesSoulX(provider)) await loadDevices();
     });
 }
 

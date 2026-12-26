@@ -28,6 +28,52 @@ describe('传输区进度条 — 常驻且位置稳定', () => {
     expect(html).to.not.match(/id="transport-progress"[^>]*\shidden\b/);
   });
 
+  describe('preview line and accessible status', () => {
+    const { installPreviewStatus, setPreviewStatus } = require('../src/shared/previewStatus.js');
+    const { t } = require('../src/i18n/index.js');
+
+    for (const page of ['index', 'fragmentEditor']) {
+      it(`${page}: loading stays nonblocking, percentages stay quiet, and failures offer retry`, () => {
+        const template = document.createElement('template');
+        template.innerHTML = readSrc(`src/${page}.html`);
+        const line = template.content.querySelector('#preview-line');
+        const status = template.content.querySelector('#preview-status');
+        const display = status.querySelector('#preview-status-text');
+        const live = status.querySelector('#preview-announcement');
+        const retry = status.querySelector('#preview-retry');
+        expect(template.content.querySelector('#model-loading-overlay')).to.equal(null);
+        document.body.append(line, status);
+        const dispose = installPreviewStatus(() => setPreviewStatus('loading'));
+        try {
+          setPreviewStatus('loading', 15);
+          expect(line.dataset.phase).to.equal('loading');
+          expect(display.textContent).to.equal('');
+          expect(live.textContent).to.equal(t('main.loadingModels'));
+          setPreviewStatus('inferring', 42);
+          expect(display.textContent).to.equal(t('main.synthesizingProgress', { progress: 42 }));
+          const announcement = live.firstChild;
+          setPreviewStatus('inferring', 100);
+          expect(live.firstChild).to.equal(announcement);
+          expect(line.dataset.phase).to.equal('inferring');
+          setPreviewStatus('load-error');
+          expect(display.textContent).to.equal(t('fragment.loadFailed'));
+          expect(retry.hidden).to.equal(false);
+          retry.click();
+          expect(line.dataset.phase).to.equal('loading');
+          expect(retry.hidden).to.equal(true);
+          setPreviewStatus('ready');
+          expect(display.textContent).to.equal(t('preview.ready'));
+          expect(line.dataset.phase).to.equal('ready');
+        } finally {
+          dispose();
+          setPreviewStatus('idle');
+          status.remove();
+          line.remove();
+        }
+      });
+    }
+  });
+
   it('index.css 默认 display:flex + 固定宽度，不再靠 .active 才显示', () => {
     const css = readSrc('src/index.css');
     const block = css.slice(css.indexOf('.transport-status {'), css.indexOf('.transport-status-text {'));
