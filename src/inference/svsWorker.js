@@ -181,8 +181,14 @@ function attachCallbacks(id, options = {}) {
       }
     };
   }
+  if (options.__inferredRange) {
+    opts.onInferredRange = (startSec, endSec) => {
+      parentPort.postMessage({ type: 'event', id, event: 'inferred-range', data: { startSec, endSec } });
+    };
+  }
   delete opts.__progress;
   delete opts.__chunkAudio;
+  delete opts.__inferredRange;
   return opts;
 }
 

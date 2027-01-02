@@ -17,7 +17,7 @@ const fs = require('fs');
 const path = require('path');
 const { __test } = require('../src/main/svsIpc.js');
 
-const { _mixTrackAudio, _alignBuiltinSegmentsToMix, _runFrontendGroup } = __test;
+const { _mixTrackAudio, _alignBuiltinSegmentsToMix, _runFrontendGroup, _createInferredRangeCollector } = __test;
 
 describe('svsIpc 分轨 segments 汇总 (4.4)', () => {
   it('非流式后端从各自的音频起点读取 VOL，混音与稀疏分轨同增益且不改共享 PCM', async () => {
@@ -47,6 +47,34 @@ describe('svsIpc 分轨 segments 汇总 (4.4)', () => {
     expect(fc.segments[1].audio[0]).to.equal(0.125);
     expect(fc.audio[36000]).to.equal(0.625);
     expect(raw.every(v => v === 0.5)).to.equal(true);
+  });
+
+  describe('_createInferredRangeCollector 已推理区间累积', () => {
+    it('合并重叠 / 相邻 / 乱序区间，忽略空与非法值', () => {
+      const c = _createInferredRangeCollector();
+      c.add(30, 40);
+      c.add(0, 10);
+      c.add(5, 12);   // 与 [0,10] 重叠 → [0,12]
+      c.add(12, 20);  // 相邻 → [0,20]
+      c.add(20, 25);  // 相邻 → [0,25]
+      c.add(40, 40);  // 空区间忽略
+      c.add(NaN, 3);  // 非法忽略
+      c.add(50, 45);  // 反向 → [45,50]
+      expect(c.snapshot()).to.deep.equal([
+        { startSec: 0, endSec: 25 },
+        { startSec: 30, endSec: 40 },
+        { startSec: 45, endSec: 50 },
+      ]);
+    });
+
+    it('snapshot 返回副本，后续 add 不修改已发出的快照', () => {
+      const c = _createInferredRangeCollector();
+      c.add(0, 1);
+      const snap = c.snapshot();
+      c.add(1, 2);
+      expect(snap).to.deep.equal([{ startSec: 0, endSec: 1 }]);
+      expect(c.snapshot()).to.deep.equal([{ startSec: 0, endSec: 2 }]);
+    });
   });
 
   describe('_mixTrackAudio 纯逻辑', () => {

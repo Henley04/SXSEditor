@@ -140,7 +140,7 @@ describe('svs init 守卫 — 纯插件工程不加载内置模型', function ()
     settings = { inferenceProvider: 'fcsinger', japaneseVocalization: 'jp-lora' };
     const fc = require('../src/inference/fcsinger/render');
     const { encodeWav } = require('../src/audio/wavEncoder');
-    const check = sinon.stub(fc, 'checkFCSinger').resolves();
+    const check = sinon.stub(fc, 'ensureFCSingerSession').resolves({ ep: 'cpu' });
     const audio = new Float32Array(3000).fill(0.25);
     const render = sinon.stub(fc, 'renderScore').resolves(audio);
     const notes = [{ lyric: 'あ', pitch: 69, start: 0.5, duration: 0.25 }];

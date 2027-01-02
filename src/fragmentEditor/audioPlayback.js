@@ -12,7 +12,7 @@ function currentProjectBpm() {
 import { showAlertDialog } from '../alertDialog.js';
 import { t } from '../i18n/index.js';
 import { setLabel } from '../icons/iconHelper.js';
-import { getPreviewStatus, setPreviewStatus } from '../shared/previewStatus.js';
+import { getPreviewStatus, setPreviewStatus, setPreviewSettledRanges, computeSilentRanges } from '../shared/previewStatus.js';
 import { initPipeline, getFragmentPreviewInferenceOptions, getFragmentExportInferenceOptions } from './pipeline.js';
 import {
   getSampleRate,
@@ -208,6 +208,15 @@ function startPreview(signature) {
   _previewInput = signature;
   setFragmentAudioDataSignature(null);
   setPreviewStatus('inferring');
+  // 无歌词区域（前奏/间奏/尾奏休止）无需推理，直接视为已就绪 → 绿。
+  const secPerBeat = 60 / currentProjectBpm();
+  const fragment = getCurrentFragment();
+  const totalSec = fragment && fragment.duration > 0 ? fragment.duration * secPerBeat : 0;
+  const noteRanges = getClippedNotes().map(n => ({
+    startSec: n.start * secPerBeat,
+    endSec: (n.start + n.duration) * secPerBeat,
+  }));
+  setPreviewSettledRanges(computeSilentRanges(totalSec, noteRanges));
 }
 
 function commitPreview(audioData, signature) {
@@ -548,7 +557,12 @@ export async function playFragment() {
     const audioData = await window.electronAPI.synthesizeFragmentSVS({
       notes,
       bpm: currentProjectBpm(),
-      options: buildPreviewOptions(previewOpts, { streamId: sess.streamId }),
+      options: buildPreviewOptions(previewOpts, {
+        streamId: sess.streamId,
+        // 用户拖过进度条（从中间起播）时，多 segment 路径优先推理播放头所在段，
+        // 与后台自动推理一致；单段分块流式仍按时间顺序推进（块间有上文依赖）。
+        priorityTimeSec: Number.isFinite(sess.startPositionSec) ? sess.startPositionSec : 0,
+      }),
     });
     // 旧输入的缓存和已排程的 chunk 都必须作废。
     if (!sess.isCurrent || !isCurrentPreview(sess.streamId, currentSignature)) return;

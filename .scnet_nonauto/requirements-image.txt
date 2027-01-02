@@ -1,0 +1,13 @@
+# nonauto-svs R7 runtime deps for the DCU/DTK image.
+# torch / torchaudio are intentionally NOT listed: they come from the
+# sourcefind PyTorch base image (2.7.1 + DTK 26.04). Installing them from
+# PyPI would replace the DTK build and break the accelerator.
+numpy>=1.24
+scipy>=1.10
+soundfile>=0.12
+PyYAML>=6.0
+tqdm>=4.65
+matplotlib>=3.7
+librosa>=0.10
+mido>=1.3
+torchscriptworld>=0.1.0

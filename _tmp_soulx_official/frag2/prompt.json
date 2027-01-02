@@ -1,0 +1,15 @@
+[
+ {
+  "index": "prompt",
+  "language": "Mandarin",
+  "time": [
+   0,
+   12000
+  ],
+  "duration": "1.328 0.110 0.420 0.397 0.188 0.038 0.080 0.186 0.610 0.205 0.380 0.132 0.450 0.036 0.210 0.025 0.260 0.252 0.260 0.130 0.098 0.060 0.107 0.080 0.150 0.115 0.330 0.144 0.360 0.114 0.130 0.090 1.000 0.801 0.110 0.080 0.230 0.168 0.077 0.130 0.190 0.132 0.190 0.300 0.496 0.130 0.320 0.078 0.072",
+  "text": "<SP> 你 应 该 忘 <SP> 记 了 吧 <SP> 天 <SP> 气 <SP> 晴 <SP> 朗 <SP> 心 里 <SP> 却 潮 <SP> 湿 <SP> 的 <SP> 盛 <SP> 夏 啊 啊 <SP> la <SP> 小 的 <SP> 房 昂 <SP> 间 里 <SP> 弹 安 <SP> 着",
+  "phoneme": "<SP> zh_ni3 zh_ying1 zh_gai1 zh_wang4 <SP> zh_ji4 zh_le5 zh_ba5 <SP> zh_tian1 <SP> zh_qi4 <SP> zh_qing2 <SP> zh_lang3 <SP> zh_xin1 zh_li3 <SP> zh_que4 zh_chao2 <SP> zh_shi1 <SP> zh_de5 <SP> zh_sheng4 <SP> zh_xia4 zh_a5 zh_a5 <SP> en_L-AA1 <SP> zh_xiao3 zh_de5 <SP> zh_fang2 zh_ang2 <SP> zh_jian1 zh_li3 <SP> zh_dan4 zh_an1 <SP> zh_zhe5",
+  "note_pitch": "0 59 60 62 64 0 63 62 60 0 67 0 65 0 64 0 60 0 55 60 0 62 64 0 62 0 60 0 62 0 64 63 64 0 60 0 60 62 0 62 64 0 62 60 0 65 67 0 65",
+  "note_type": "1 2 2 2 2 1 2 2 2 1 2 1 2 1 2 1 2 1 2 2 1 2 2 1 2 1 2 1 2 1 2 2 2 1 2 1 2 2 1 2 2 1 2 2 1 2 2 1 2"
+ }
+]

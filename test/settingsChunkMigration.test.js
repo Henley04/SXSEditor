@@ -9,8 +9,10 @@ const { expect } = require('chai');
  * settings.js 在模块加载时需要 electron.app，这里只取纯函数；若不可用则跳过。
  */
 let migrateChunkGeometry = null;
+let normalizeSettings = null;
+let ALLOWED_SETTINGS_KEYS = null;
 try {
-  ({ migrateChunkGeometry } = require('../src/main/settings.js'));
+  ({ migrateChunkGeometry, normalizeSettings, ALLOWED_SETTINGS_KEYS } = require('../src/main/settings.js'));
 } catch (_) {
   migrateChunkGeometry = null;
 }
@@ -41,5 +43,35 @@ describe('设置迁移 — 分块几何 v1 → v2', function () {
   it('不低于下限 100', () => {
     const s = migrateChunkGeometry({ previewDiffStepChunkFrames: 120, previewDiffStepOverlapFrames: 100 });
     expect(s.previewDiffStepChunkFrames).to.equal(100);
+  });
+});
+
+describe('FCSinger 本地 ONNX 设置', function () {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const src = file => fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
+
+  before(function () {
+    if (typeof normalizeSettings !== 'function') this.skip();
+  });
+
+  it('移除旧的 fcsingerHome 路径设置，并迁移丢弃历史值', () => {
+    expect(ALLOWED_SETTINGS_KEYS).to.not.include('fcsingerHome');
+    expect(normalizeSettings({ fcsingerHome: 'D:\\FCSinger-Inference' })).to.not.have.property('fcsingerHome');
+  });
+
+  it('设置页不再提供路径输入框，提供 FCSinger/FCSinger2 推理选项', () => {
+    const html = src('src/settings.html');
+    expect(html).to.not.match(/id="fcsingerHome"/);
+    expect(html).to.not.match(/id="fcsingerHomeGroup"/);
+    expect(html).to.match(/<option value="fcsinger"/);
+    expect(html).to.match(/<option value="fcsinger2"/);
+    for (const dict of ['src/i18n/zh-CN.js', 'src/i18n/en.js']) {
+      const js = src(dict);
+      for (const key of ['inferenceProviderFCSinger:', 'inferenceProviderFCSinger2:', 'inferenceProviderHintFCSinger:', 'inferenceProviderHintFCSinger2:']) {
+        expect(js, `${dict} missing ${key}`).to.include(key);
+      }
+      expect(js).to.not.include('fcsingerHome:');
+    }
   });
 });

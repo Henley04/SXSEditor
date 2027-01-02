@@ -15,15 +15,21 @@
  * 三处共用同一份判定，避免各自手写 type === 'plugin' 逐渐漂移。
  */
 
-const INFERENCE_PROVIDERS = Object.freeze(['ortnode', 'ortweb', 'api', 'fcsinger']);
+const INFERENCE_PROVIDERS = Object.freeze(['ortnode', 'ortweb', 'api', 'fcsinger', 'fcsinger2']);
+const FCSINGER_PROVIDERS = Object.freeze(['fcsinger', 'fcsinger2']);
+
+function isFCSingerProvider(provider) {
+  return FCSINGER_PROVIDERS.includes(provider);
+}
 
 function usesSoulX(provider) {
-  return provider !== 'api' && provider !== 'fcsinger';
+  return provider !== 'api' && !isFCSingerProvider(provider);
 }
 
 function frontendCacheKey(settings) {
-  if (settings?.inferenceProvider === 'fcsinger') {
-    return `:fcsinger:${settings.fixedNoiseSeedEnabled ? settings.fixedNoiseSeed : 'random'}`;
+  if (isFCSingerProvider(settings?.inferenceProvider)) {
+    const seed = settings.fixedNoiseSeedEnabled ? settings.fixedNoiseSeed : 'random';
+    return `:${settings.inferenceProvider}:${seed}`;
   }
   if (settings?.inferenceProvider === 'api') return `:api:${settings.activeApiProviderId || ''}`;
   return '';
@@ -65,6 +71,8 @@ function needsBuiltinPipeline(fragments, singerMap) {
 
 module.exports = {
   INFERENCE_PROVIDERS,
+  FCSINGER_PROVIDERS,
+  isFCSingerProvider,
   usesSoulX,
   frontendCacheKey,
   isPluginBackend,

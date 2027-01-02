@@ -24,6 +24,7 @@ import { StreamingScheduler } from '../shared/streamingScheduler.js';
 import { getAudibleElapsedSec, getOutputLatencySec } from '../shared/audioOutputClock.js';
 import { StreamTimeline } from './playbackTimeline.js';
 import { firstNoteStart } from '../shared/activeNotes.js';
+import { isFCSingerProvider } from '../shared/pipelineDecision.js';
 import { normalizeVolumeEnvelope, applyVolumeEnvelopeInPlace } from '../shared/volumeEnvelope.js';
 import {
   getSampleRate,
@@ -188,7 +189,8 @@ export async function loadFragmentAudioSettings() {
   }
   setFragmentAudioSettings(settings);
   setFragmentUseExclusiveMode(settings?.audioOutputMode === 'exclusive');
-  if (previous && (previous.inferenceProvider === 'fcsinger') !== (settings?.inferenceProvider === 'fcsinger')) {
+  if (previous && (isFCSingerProvider(previous.inferenceProvider) !== isFCSingerProvider(settings?.inferenceProvider)
+      || (isFCSingerProvider(settings?.inferenceProvider) && previous.inferenceProvider !== settings?.inferenceProvider))) {
     getPhonemeCache().clear();
     await resolvePhonemesFromPipeline();
   }

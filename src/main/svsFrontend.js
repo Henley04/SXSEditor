@@ -1,6 +1,7 @@
 'use strict';
 
 const { t } = require('./locale');
+const { isFCSingerProvider } = require('../shared/pipelineDecision');
 
 // Direct frontends render one fragment to mono PCM without a SoulX session.
 // Keep the API provider and local model dependencies lazy and mutually exclusive.
@@ -30,11 +31,20 @@ function createApiFrontend(settings) {
 function createFCSingerFrontend(settings) {
   const { firstNoteStart } = require('../shared/activeNotes');
   const { buildFCSingerScore, resolveFCSingerPhonemes } = require('../inference/fcsinger/score');
-  const { checkFCSinger, renderScore } = require('../inference/fcsinger/render');
+  const {
+    ensureFCSingerSession,
+    getFCSingerModelSpec,
+    renderScore,
+    resetFCSingerSessions,
+  } = require('../inference/fcsinger/render');
+  const variant = settings?.inferenceProvider === 'fcsinger2' ? 'fcsinger2' : 'fcsinger';
   let active = null;
 
   return {
-    init: checkFCSinger,
+    variant,
+    concurrent: false,
+    init: () => ensureFCSingerSession({ variant, settings }),
+    dispose: () => resetFCSingerSessions(),
     audioOrigin: firstNoteStart,
     resolvePhonemes: lyrics => lyrics.map(resolveFCSingerPhonemes),
     cancelActiveSynthesis() {
@@ -55,11 +65,19 @@ function createFCSingerFrontend(settings) {
       const score = buildFCSingerScore(relative, bpm);
       const seed = Number.isInteger(options.seed) ? options.seed
         : settings.fixedNoiseSeedEnabled ? settings.fixedNoiseSeed : Math.floor(Math.random() * 0x100000000);
+      const spec = getFCSingerModelSpec(variant);
       active = new AbortController();
       const { signal } = active;
       try {
-        options.onProgress?.(0);
-        const audio = await renderScore(score, { reference, seed, strictPitch: options.pitchControl === 'manual', signal });
+        const audio = await renderScore(score, {
+          reference,
+          seed,
+          strictPitch: options.pitchControl === 'manual',
+          variant: spec.id,
+          settings,
+          signal,
+          onProgress: options.onProgress,
+        });
         signal.throwIfAborted();
         options.onProgress?.(100);
         return audio;
@@ -75,7 +93,7 @@ function createFCSingerFrontend(settings) {
 
 function createDirectFrontend(settings) {
   if (settings.inferenceProvider === 'api') return createApiFrontend(settings);
-  if (settings.inferenceProvider === 'fcsinger') return createFCSingerFrontend(settings);
+  if (isFCSingerProvider(settings.inferenceProvider)) return createFCSingerFrontend(settings);
   return null;
 }
 

@@ -43,22 +43,13 @@ Supported singing languages: **English**, **Chinese (Mandarin)**, and **Japanese
 
 **MCP / AI assistants**: the stdio MCP server ships with the packaged application (`<install>/resources/mcp/sxseditor-mcp.js`; in a source tree use `npm run mcp`). Open **Help → MCP Connection…** for a copyable setup prompt with configuration blocks for Claude Code, WorkBuddy, OpenCode and Codex, plus the companion skill. Start SXSEditor before connecting. See [MCP usage](https://henley04.github.io/SXSEditor/user/plugins.html) and the [MCP reference](https://henley04.github.io/SXSEditor/MCP.html).
 
-### FCSinger (optional, offline)
+### FCSinger / FCSinger2 (optional, Japanese, local ONNX)
 
-Select **Settings → Inference & Hardware → Inference system → FCSinger** to render non-plugin tracks with the non-autoregressive model instead of SoulX. Use a singer with a reference WAV (about four seconds of dry vocals is recommended).
+FCSinger and FCSinger2 are optional Japanese non-autoregressive backends. Each ships as a single ONNX file (about 128 MB) with the BYOL identity encoder, acoustic model, and VAE-SiFiGAN vocoder embedded; no Python or PyTorch runtime is required. Open the **Model Download** window and download **FCSinger** and/or **FCSinger2** (from ModelScope `syxppp/FCSinger-onnx` / `syxppp/FCSinger2-onnx`). The files are stored in `onnx_models/`.
 
-Before starting the editor, set `SXS_FCSINGER_HOME` to the absolute path of a trusted [FCSinger-Inference](https://github.com/Henley04/FCSinger-Inference) checkout, **not** the `nonauto-svs-score-driven` training tree. Use an existing Python environment with the release dependencies. `SXS_FCSINGER_PYTHON` can specify its interpreter; otherwise the editor uses `python` on Windows or `python3` elsewhere. Place these files under that checkout:
+Select **Settings → Inference & Hardware → Inference system → FCSinger** (or **FCSinger2**) to render non-plugin tracks with the non-autoregressive model instead of SoulX. The model uses the same hardware settings as SoulX-Singer (Auto / Windows ML / DirectML / CPU, device mode, manual device selection); its ONNX session runs on DirectML with CPU fallback (Windows ML is not used for the single-file FCSinger model). Use a singer with a reference WAV: the editor automatically picks the loudest 4-second voiced segment from the `.sxssinger` reference audio, resamples it to 44.1 kHz, and uses it for timbre encoding.
 
-```text
-weights/
-  fc_singer_p1_byol_direct_8000_heldout.pt
-  vaesifigan.pkl
-  byol/model.ts
-```
-
-The editor checks the local files before invoking `fcsinger.cli` once per fragment. It does not install packages, download weights or fall back to SoulX. `--cli init-pipeline` checks the files; `--cli synth --singer voice.sxssinger --out test.wav` exercises the runtime.
-
-Use Japanese kana, explicitly tagged kanji (`<jp>夢`), or supported phonemes (`jp_k-a`, `ɕ i`). A `-` continues the preceding vowel. Chinese lyrics are unsupported. Timing follows the score on a 5 ms grid; audio is mono at 24 kHz. Score mode uses natural F0; manual mode follows MIDI notes strictly, not drawn curves. SoulX diffusion, prompt shifting and mel controls do not apply.
+Use Japanese kana, explicitly tagged kanji (`<jp>夢`), or supported phonemes (`jp_k-a`, `ɕ i`). A `-` continues the preceding vowel. Chinese lyrics are unsupported. Timing follows the score on a 5 ms grid; audio is mono at 24 kHz. FCSinger uses natural F0 in score mode and strict MIDI F0 when manual pitch control is selected; FCSinger2 has no strict-pitch input and always uses its predicted prosody. Drawn pitch curves, SoulX diffusion, prompt shifting and mel controls do not apply. `--cli init-pipeline` checks the local model; `--cli synth --singer voice.sxssinger --out test.wav` exercises the runtime.
 
 ### License
 
@@ -90,11 +81,13 @@ SXSEditor 是一个开源的桌面歌声合成应用。基于 SoulX-Singer 神�
 
 **MCP 与 AI 助手**：stdio MCP 服务器随安装包分发（`<安装目录>/resources/mcp/sxseditor-mcp.js`；源码树可用 `npm run mcp`）。打开**帮助 → MCP 连接…** 可复制一段安装说明，内含 Claude Code、WorkBuddy、OpenCode、Codex 四端各自的配置片段与配套 skill。连接前请先启动 SXSEditor。详见 [MCP 用法](https://henley04.github.io/SXSEditor/user/plugins.html) 与 [MCP 方法参考](https://henley04.github.io/SXSEditor/MCP.html)。
 
-### FCSinger（可选，离线）
+### FCSinger / FCSinger2（可选，日语，本机 ONNX）
 
-启动前将 `SXS_FCSINGER_HOME` 设为可信的 [FCSinger-Inference](https://github.com/Henley04/FCSinger-Inference) 推理包根目录的绝对路径，按[上方说明](#fcsinger-optional-offline)放置本地权重。可用 `SXS_FCSINGER_PYTHON` 指定已具备依赖的 Python 解释器。编辑器不会自动安装或下载。
+FCSinger 与 FCSinger2 是可选日语非自回归后端。每个模型都是一个约 128 MB 的单文件 ONNX，已内嵌 BYOL 身份编码器、声学模型与 VAE-SiFiGAN 声码器，无需 Python 或 PyTorch 运行时。打开**模型下载**窗口下载 **FCSinger** 和/或 **FCSinger2**（来自 ModelScope `syxppp/FCSinger-onnx` / `syxppp/FCSinger2-onnx`），文件保存在 `onnx_models/`。
 
-在「设置 → 推理与硬件 → 推理系统」选择 FCSinger，并为轨道选择带参考 WAV 的歌手。支持日语假名、标注为日语的汉字（`<jp>夢`）和指定音素（`jp_k-a`），不支持中文歌词。乐谱模式使用自然音高，手动模式严格按 MIDI 音符合成，不使用手绘音高曲线或 SoulX 扩散参数。
+在「设置 → 推理与硬件 → 推理系统」选择 **FCSinger** 或 **FCSinger2** 即可用非自回归模型渲染非插件轨道。FCSinger 沿用 SoulX-Singer 的推理硬件设置（自动 / Windows ML / DirectML / CPU、设备模式与手动设备选择）；单文件 ONNX 会话在 DirectML 上运行并自动回退 CPU（单文件 FCSinger 模型不使用 Windows ML）。请为轨道选择带参考 WAV 的歌手：编辑器会自动从 `.sxssinger` 的参考音频中选取最响的 4 秒有声段，重采样到 44.1 kHz 后用于音色编码。
+
+支持日语假名、标注为日语的汉字（`<jp>夢`）和指定音素（`jp_k-a`），不支持中文歌词。时间按 5 ms 网格对齐乐谱，输出为 24 kHz 单声道。FCSinger 乐谱模式使用自然音高，选择手动音高控制时严格按 MIDI 音高；FCSinger2 没有严格音高输入，始终使用模型预测的韵律。手绘音高曲线、SoulX 扩散参数、prompt shifting 与 mel 控制不适用。`--cli init-pipeline` 检查本机模型；`--cli synth --singer voice.sxssinger --out test.wav` 可验证推理。
 
 ### 许可证
 
@@ -122,11 +115,13 @@ SXSEditor は歌声合成のためのオープンソースデスクトップア�
 - [API 標準（リモート推論 / サードパーティ連携）](https://henley04.github.io/SXSEditor/api-standard.html)
 - [Reddit コミュニティ](https://www.reddit.com/r/SXSEditor/s/7WK9Nnf7fw)——質問・プリセット共有・作品紹介
 
-### FCSinger（オプション、オフライン）
+### FCSinger / FCSinger2（オプション、日本語、ローカル ONNX）
 
-起動前に `SXS_FCSINGER_HOME` に信頼できる [FCSinger-Inference](https://github.com/Henley04/FCSinger-Inference) のルートの絶対パスを指定し、[上記の構成](#fcsinger-optional-offline)で重みを配置します。必要に応じて `SXS_FCSINGER_PYTHON` で既存の Python 環境を指定します。自動インストールやダウンロードは行いません。
+FCSinger と FCSinger2 はオプションの日本語非自己回帰バックエンドです。各モデルは約 128 MB の単一 ONNX ファイルで、BYOL 声質エンコーダ、音響モデル、VAE-SiFiGAN ボコーダを内蔵しており、Python / PyTorch ランタイムは不要です。**モデルダウンロード**ウィンドウで **FCSinger** および/または **FCSinger2** をダウンロードしてください（ModelScope の `syxppp/FCSinger-onnx` / `syxppp/FCSinger2-onnx`）。ファイルは `onnx_models/` に保存されます。
 
-設定の推論システムで FCSinger を選択し、参照 WAV を含む歌手を使います。仮名、`<jp>夢` のように明示した漢字、音素列（`jp_k-a`）に対応します。楽譜モードでは自然な音高、手動モードでは MIDI 音高を使います。手描きのピッチカーブや SoulX の拡散設定は適用されません。
+「設定 → 推論とハードウェア → 推論システム」で **FCSinger** または **FCSinger2** を選択すると、非プラグイントラックを非自己回帰モデルでレンダリングできます。FCSinger は SoulX-Singer と同じ推論ハードウェア設定（自動 / Windows ML / DirectML / CPU、デバイスモード、手動デバイス選択）を使用します。単一ファイル ONNX のセッションは DirectML で実行され、CPU にフォールバックします（単一ファイルの FCSinger モデルでは Windows ML を使用しません）。参照 WAV を含む歌手を使用してください。エディタは `.sxssinger` の参照音声から最も音量の大きい 4 秒の有声区間を自動選択し、44.1 kHz にリサンプルして声質エンコードに使用します。
+
+仮名、`<jp>夢` のように明示した漢字、音素列（`jp_k-a`）に対応し、中国語歌詞は非対応です。タイミングは 5 ms グリッドの楽譜に従い、出力は 24 kHz モノラルです。FCSinger は楽譜モードで自然な音高、手動ピッチ制御では MIDI 音高を厳密に使用します。FCSinger2 には strict-pitch 入力がなく、常にモデルが予測した韻律を使用します。手描きピッチカーブ、SoulX の拡散設定、prompt shifting、mel 制御は適用されません。`--cli init-pipeline` でローカルモデルを確認でき、`--cli synth --singer voice.sxssinger --out test.wav` で推論を検証できます。
 
 ### ライセンス
 

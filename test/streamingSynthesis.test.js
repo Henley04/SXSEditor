@@ -332,6 +332,24 @@ describe('分段流式推理 (Segmented Streaming Inference) - 全面测试', ()
           expect(offsets[i]).to.be.at.least(offsets[i - 1]);
         }
       });
+
+      it('onInferredRange：区间为项目时间轴绝对秒数（含分片起点偏移，不从 0 开始）', async () => {
+        pipeline = buildMockPipeline();
+        installRecordingSessions(pipeline);
+        const ranges = [];
+        await pipeline.synthesizeMultiStreaming(
+          [{ notes: makeNotes(1), startTimeBeat: 4, durationBeats: 4, options: { diffStepChunk: true, diffStepChunkFrames: 30, diffStepOverlapFrames: 5 } }],
+          120,
+          {
+            onChunkAudio: () => {},
+            onInferredRange: (startSec, endSec) => ranges.push({ startSec, endSec }),
+          }
+        );
+        expect(ranges.length).to.be.greaterThan(0);
+        // 分片起点 4 拍 @120bpm = 2s：首个已推理区间必须从 2s 开始。
+        expect(ranges[0].startSec).to.be.closeTo(2, 1e-3);
+        for (const r of ranges) expect(r.endSec).to.be.greaterThan(r.startSec);
+      });
     });
 
     describe('长片段 (>30s) 回归测试', () => {
@@ -739,6 +757,34 @@ describe('分段流式推理 (Segmented Streaming Inference) - 全面测试', ()
       expect(out.length).to.equal(96000);
       // onChunkAudio 至少调用一次（流式分块路径被触发）
       expect(onChunkAudio.callCount).to.be.greaterThan(0);
+    });
+
+    it('流式分块路径：每块音频产出后上报已推理区间，首尾相接覆盖整段', async () => {
+      pipeline = buildMockPipeline();
+      installRecordingSessions(pipeline);
+      const ranges = [];
+      // 2 音符 × 4 拍 = 8 拍 @120bpm = 4s → 200 帧
+      const out = await pipeline.synthesize(
+        makeNotes(2),
+        120,
+        {
+          diffStepChunk: true,
+          diffStepChunkFrames: 30,
+          diffStepOverlapFrames: 5,
+          onChunkAudio: () => {},
+          onInferredRange: (startSec, endSec) => ranges.push({ startSec, endSec }),
+          nSteps: 1,
+          cfg: 0,
+        }
+      );
+      expect(out.length).to.equal(96000);
+      expect(ranges.length).to.be.greaterThan(0);
+      for (const r of ranges) expect(r.endSec).to.be.greaterThan(r.startSec);
+      expect(ranges[0].startSec).to.be.closeTo(0, 1e-6);
+      for (let i = 1; i < ranges.length; i++) {
+        expect(ranges[i].startSec).to.be.closeTo(ranges[i - 1].endSec, 1e-6);
+      }
+      expect(ranges[ranges.length - 1].endSec).to.be.closeTo(4, 1e-6);
     });
 
     it('diffStepChunk=false → 走常规路径（不进入 useStreamingChunked）', async () => {
@@ -1908,6 +1954,32 @@ describe('分片级缓存 (Segment-level cache) - 未改动 segment 不再推理
   });
 
   describe('多 segment 合成路径', () => {
+    it('priorityTimeSec：优先段的已推理区间先上报（不一定从最左侧开始）', async () => {
+      const pipeline = buildMockPipeline();
+      installRecordingSessions(pipeline);
+      const notes = makeLongNotesWithRest(100); // bpm=60 → 秒数 = 拍数，长休止在 40~43s
+      const segments = pipeline._buildVocalSegments(pipeline._fillNoteGaps(notes), 60);
+      expect(segments.length).to.be.greaterThan(1);
+      const ranges = [];
+      await pipeline.synthesize(notes, 60, {
+        nSteps: 1,
+        cfg: 0,
+        priorityTimeSec: 70, // 落在最后一个 segment
+        onInferredRange: (startSec, endSec) => ranges.push({ startSec, endSec }),
+      });
+      expect(ranges.length).to.equal(segments.length);
+      const lastSeg = segments[segments.length - 1];
+      expect(ranges[0].startSec, '优先段在时间轴中间，首个绿块不能从 0 开始')
+        .to.be.closeTo(lastSeg.startBeat, 1e-6);
+      expect(ranges[0].endSec).to.be.closeTo(lastSeg.endBeat, 1e-6);
+      // 全部区间按时间排序后与各 segment 的拍范围一一对应（bpm=60 → 秒=拍）。
+      const sorted = ranges.slice().sort((a, b) => a.startSec - b.startSec);
+      for (let i = 0; i < segments.length; i++) {
+        expect(sorted[i].startSec).to.be.closeTo(segments[i].startBeat, 1e-6);
+        expect(sorted[i].endSec).to.be.closeTo(segments[i].endBeat, 1e-6);
+      }
+    });
+
     it('首次合成长音频：每个 segment 都推理并写入分片缓存', async () => {
       const pipeline = buildMockPipeline();
       installRecordingSessions(pipeline);

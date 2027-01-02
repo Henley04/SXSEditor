@@ -1,6 +1,6 @@
 import { t, tOr } from '../i18n/index.js';
 import { setLabel } from '../icons/iconHelper.js';
-import { getPreviewStatus, setPreviewStatus } from '../shared/previewStatus.js';
+import { getPreviewStatus, setPreviewStatus, setPreviewRanges } from '../shared/previewStatus.js';
 // pitchCurve 归一化：补齐 auto/bakedSegments 默认值，并保留未来字段
 import { normalizePitchCurve } from '../shared/pitchCurveState.js';
 import {
@@ -80,6 +80,9 @@ export function setupIpcHandlers() {
       return;
     }
     if (!getFragmentSynthesisId() || getPreviewStatus() !== 'inferring') return;
+    // 已推理时间区间（分片时间轴秒）随进度载荷下发：按真实位置标绿，
+    // 不假定从最左侧开始（多段按播放头优先时中间段会先绿）。
+    if (Array.isArray(data.ranges)) setPreviewRanges(data.ranges);
     setPreviewStatus('inferring', progress);
     if (getFragmentIsSynthesizing()) {
       // 只更新状态，按钮文案统一由 updateFragmentPlayButton 派生；避免

@@ -4196,6 +4196,9 @@ class OnnxSVSPipeline {
         this._pitchControlMode = 'manual';
         const onProgress = options.onProgress || (() => {});
         const onChunkAudio = options.onChunkAudio || null;
+        // 已推理时间区间回调（秒，项目时间轴绝对坐标）：每完成一块/一段音频就上报，
+        // 供界面把「已推理的部分」按真实时间位置标绿（与 chunk 的按时间门控发射无关）。
+        const onInferredRange = typeof options.onInferredRange === 'function' ? options.onInferredRange : null;
         const abortSignal = options.abortSignal || null;
         throwIfCancelled(abortSignal);
 
@@ -4287,6 +4290,13 @@ class OnnxSVSPipeline {
             console.log(`[MultiStream][result-cache] hit chunks=${fullCached.chunks.length}`);
             for (const chunk of fullCached.chunks) {
                 throwIfCancelled(abortSignal);
+                if (onInferredRange) {
+                    const startSec = Number(chunk.sampleOffset) / SAMPLE_RATE;
+                    const endSec = Number(chunk.sampleEnd) / SAMPLE_RATE;
+                    if (Number.isFinite(startSec) && Number.isFinite(endSec) && endSec > startSec) {
+                        onInferredRange(startSec, endSec);
+                    }
+                }
                 if (onChunkAudio) onChunkAudio({ ...chunk, audio: chunk.audio.slice(), cached: true });
                 // Yield so Electron can deliver chunk events before the invoke reply.
                 await new Promise(resolve => setImmediate(resolve));
@@ -4637,7 +4647,16 @@ class OnnxSVSPipeline {
         }));
 
         const emitPreparedChunk = (p, chunkInfo) => {
-            if (!onChunkAudio || !chunkInfo || !chunkInfo.audio) return;
+            if (!chunkInfo || !chunkInfo.audio) return;
+            // 已推理区间按绝对项目采样坐标上报（sampleOffset/sampleEnd 已是全局位置）。
+            if (onInferredRange) {
+                const startSec = Number(chunkInfo.sampleOffset) / SAMPLE_RATE;
+                const endSec = Number(chunkInfo.sampleEnd) / SAMPLE_RATE;
+                if (Number.isFinite(startSec) && Number.isFinite(endSec) && endSec > startSec) {
+                    onInferredRange(startSec, endSec);
+                }
+            }
+            if (!onChunkAudio) return;
             const audio = chunkInfo.audio.slice();
             const fragStartSample = Math.round((p.startTimeBeat / bpm) * 60 * SAMPLE_RATE);
             const relativeStartSample = chunkInfo.sampleOffset - fragStartSample;
@@ -4998,6 +5017,10 @@ class OnnxSVSPipeline {
         // 每次合成入口重置 prompt token 序列，避免上一轮歌手的标注残留。
         this._currentPromptSeq = null;
         const onProgress = options.onProgress || (() => {});
+        // 已推理时间区间回调（秒，相对本次合成输入的时间轴）：长片段流式分块 /
+        // 多 segment 乱序推理（playhead 优先）完成一块就上报一块，供界面按真实
+        // 时间位置把已推理部分标绿。
+        const onInferredRange = typeof options.onInferredRange === 'function' ? options.onInferredRange : null;
         const abortSignal = options.abortSignal || null;
         throwIfCancelled(abortSignal);
         const f0Envelope = options.f0Envelope || null;
@@ -5372,6 +5395,13 @@ class OnnxSVSPipeline {
                         _melBaseOffset,
                         { fullMel: xt.data, totalFrames, payloadBase: _melBaseOffset, rightFinal: !!isLast },
                     );
+                    // 本块音频已产出：上报该块的绝对时间区间（首音符起点 + 帧区间）。
+                    if (onInferredRange) {
+                        const firstNoteSec = ((filledNotes[0]?.start) || 0) * (60 / bpm);
+                        const startSec = firstNoteSec + (frameStart * HOP_SIZE) / SAMPLE_RATE;
+                        const endSec = firstNoteSec + (frameEnd * HOP_SIZE) / SAMPLE_RATE;
+                        if (endSec > startSec) onInferredRange(startSec, endSec);
+                    }
                     segmentAudios.push({ frameStart, audio: segAudio });
                 };
 
@@ -5483,6 +5513,15 @@ class OnnxSVSPipeline {
                 this._synthCachePut(cacheKey, audioData);
                 console.log('[OnnxSVSPipeline] Audio cached (LRU entries=' +
                     (this._synthCacheMap ? this._synthCacheMap.size : 0) + ')');
+            }
+
+            // 整段一次性合成完成：整段音频覆盖的区间视为已推理。
+            if (onInferredRange) {
+                const secondsPerBeat = 60 / bpm;
+                const firstNoteSec = ((filledNotes[0]?.start) || 0) * secondsPerBeat;
+                const lastNote = filledNotes[filledNotes.length - 1];
+                const endSec = lastNote ? (lastNote.start + lastNote.duration) * secondsPerBeat : firstNoteSec;
+                if (endSec > firstNoteSec) onInferredRange(firstNoteSec, endSec);
             }
 
             onProgress(100);
@@ -5702,6 +5741,13 @@ class OnnxSVSPipeline {
                 if (pairResult[0].audio.length > 0) this._segCachePut(segCacheKeys[segIdx], pairResult[0].audio);
                 if (pairResult[1].audio.length > 0) this._segCachePut(segCacheKeys[segIdx + 1], pairResult[1].audio);
 
+                // 已推理区间：按真实遍历顺序上报（优先段可能在时间轴中间，不一定是 0）。
+                if (onInferredRange) {
+                    const secondsPerBeat = 60 / bpm;
+                    if (segA.endBeat > segA.startBeat) onInferredRange(segA.startBeat * secondsPerBeat, segA.endBeat * secondsPerBeat);
+                    if (segB.endBeat > segB.startBeat) onInferredRange(segB.startBeat * secondsPerBeat, segB.endBeat * secondsPerBeat);
+                }
+
                 // 流式推送：两段完成后入队（发射器内部按时间序门控）
                 if (streamEmitter) {
                     emitSegmentStream(segIdx, segments[segIdx], pairResult[0].audio);
@@ -5759,6 +5805,13 @@ class OnnxSVSPipeline {
                 if (segResult.audio.length > 0) {
                     this._segCachePut(segCacheKeys[segIdx], segResult.audio);
                 }
+            }
+
+            // 已推理区间：本段音频已产出（含缓存命中），按真实时间范围上报。
+            // priorityTimeSec 重排后先跑的可能是中间段，区间必须按段自身坐标定位。
+            if (onInferredRange) {
+                const secondsPerBeat = 60 / bpm;
+                if (seg.endBeat > seg.startBeat) onInferredRange(seg.startBeat * secondsPerBeat, seg.endBeat * secondsPerBeat);
             }
 
             // 流式推送：完成后入队（含缓存命中与空结果，发射器内部按时间序门控；

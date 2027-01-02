@@ -154,6 +154,11 @@ const IPC_CHANNELS = {
   MODEL_DOWNLOAD_UNLOAD_FCPE: 'model-download:unload-fcpe',
   MODEL_DOWNLOAD_CHECK_FCPE_VERSION: 'model-download:check-fcpe-version',
   MODEL_DOWNLOAD_UPDATE_FCPE: 'model-download:update-fcpe',
+  MODEL_DOWNLOAD_CHECK_FCSINGER: 'model-download:check-fcsinger',
+  MODEL_DOWNLOAD_START_FCSINGER: 'model-download:start-fcsinger',
+  MODEL_DOWNLOAD_UNLOAD_FCSINGER: 'model-download:unload-fcsinger',
+  MODEL_DOWNLOAD_UPDATE_FCSINGER: 'model-download:update-fcsinger',
+  MODEL_DOWNLOAD_CHECK_FCSINGER_VERSION: 'model-download:check-fcsinger-version',
   MODEL_DOWNLOAD_OPEN_EXTERNAL: 'model-download:open-external',
   MODEL_DOWNLOAD_REVISION: 'model-download:revision',
 

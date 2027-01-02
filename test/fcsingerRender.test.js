@@ -2,93 +2,217 @@
 
 const { describe, it } = globalThis.describe ? globalThis : require('node:test');
 const assert = require('node:assert/strict');
-const childProcess = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { encodeWav } = require('../src/audio/wavEncoder');
 const { buildFCSingerScore } = require('../src/inference/fcsinger/score');
+const {
+  BYOL_WINDOW_SAMPLES,
+  checkFCSinger,
+  getFcsingerModelPath,
+  makeNoise,
+  renderScore,
+  validateScore,
+} = require('../src/inference/fcsinger/render');
+const {
+  selectReferenceSpan16k,
+  prepareFCSingerReference,
+} = require('../src/inference/fcsinger/reference');
 
 const score = buildFCSingerScore([{ lyric: 'a', start: 0, duration: 0.25, pitch: 69 }], 120);
-const reference = encodeWav(new Float32Array([0.25, -0.25]), 44100);
-const options = () => ({ reference, seed: 0, strictPitch: true, signal: new AbortController().signal });
+const reference = encodeWav(new Float32Array(44100).fill(0.25), 44100);
+const referenceClip = new Float32Array(BYOL_WINDOW_SAMPLES).fill(0.01);
 
-function loadRenderer(execFile) {
-  const id = require.resolve('../src/inference/fcsinger/render');
-  const original = require.cache[id];
-  const saved = childProcess.execFile;
-  try {
-    childProcess.execFile = execFile;
-    delete require.cache[id];
-    return require(id);
-  } finally {
-    childProcess.execFile = saved;
-    if (original) require.cache[id] = original;
-    else delete require.cache[id];
+class FakeTensor {
+  constructor(type, data, dims) {
+    this.type = type;
+    this.data = data;
+    this.dims = dims;
   }
 }
 
-async function withBundle(test) {
-  const previous = process.env.SXS_FCSINGER_HOME;
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sxs-fc test-'));
-  try {
-    process.env.SXS_FCSINGER_HOME = root;
-    for (const file of [
-      'fcsinger/cli.py', 'config.yaml', 'config/vae_stats.json',
-      'weights/fc_singer_p1_byol_direct_8000_heldout.pt', 'weights/vaesifigan.pkl', 'weights/byol/model.ts',
-    ]) {
-      const name = path.join(root, file);
-      fs.mkdirSync(path.dirname(name), { recursive: true });
-      fs.writeFileSync(name, 'fixture');
+const fakeOrt = { Tensor: FakeTensor };
+
+function fakeSession(capture) {
+  return {
+    run: async feeds => {
+      capture.feeds = feeds;
+      const frames = feeds.phn_dur.dims[1] && feeds.noise.dims[1] / 120;
+      const out = new Float32Array(feedLength(feeds));
+      for (let i = 0; i < out.length; i++) out[i] = 0.125;
+      return { wav: new FakeTensor('float32', out, [1, 1, frames * 120]) };
+    },
+  };
+}
+
+function feedLength(feeds) {
+  return feeds.noise.dims[1];
+}
+
+describe('FCSinger ONNX rendering', () => {
+  it('requires a downloaded model file and reports its path by variant', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sxs-fc-model-'));
+    try {
+      await assert.rejects(
+        checkFCSinger({ variant: 'fcsinger', modelDir: root }),
+        /Model file does not exist|model file not found/i,
+      );
+      assert.equal(path.basename(getFcsingerModelPath('fcsinger', root)), 'fcsinger_ja_fp32.onnx');
+      assert.equal(path.basename(getFcsingerModelPath('fcsinger2', root)), 'fcsinger2_ja_fp32.onnx');
+      const file = getFcsingerModelPath('fcsinger2', root);
+      fs.writeFileSync(file, 'onnx-fixture');
+      const ok = await checkFCSinger({ variant: 'fcsinger2', modelDir: root });
+      assert.equal(ok.variant, 'fcsinger2');
+      assert.equal(ok.modelPath, file);
+      assert.equal(ok.size, 12);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
     }
-    await test(root);
-  } finally {
-    if (previous === undefined) delete process.env.SXS_FCSINGER_HOME;
-    else process.env.SXS_FCSINGER_HOME = previous;
-    fs.rmSync(root, { recursive: true, force: true });
-  }
-}
+  });
 
-describe('FCSinger local rendering', () => {
-  it('passes the offline release contract and decodes exactly 120 samples per frame', () => withBundle(async root => {
-    let work;
-    const { renderScore } = loadRenderer((_python, args, opts, done) => {
-      const arg = key => args[args.indexOf(key) + 1];
-      assert.equal(opts.cwd, root);
-      assert.deepEqual(args.slice(1, 3), ['-m', 'fcsinger.cli']);
-      assert.equal(arg('--f0-mode'), 'strict');
-      assert.equal(arg('--seed'), '0');
-      assert.equal(arg('--ckpt'), path.join(root, 'weights', 'fc_singer_p1_byol_direct_8000_heldout.pt'));
-      assert.equal(arg('--vae-ckpt'), path.join(root, 'weights', 'vaesifigan.pkl'));
-      assert.equal(arg('--byol-ts'), path.join(root, 'weights', 'byol', 'model.ts'));
-      work = path.dirname(arg('--score'));
-      assert.deepEqual(JSON.parse(fs.readFileSync(arg('--score'), 'utf8')), score);
-      assert.deepEqual(fs.readFileSync(arg('--ref-audio')), Buffer.from(reference));
-      fs.writeFileSync(arg('--out'), encodeWav(new Float32Array(25 * 120).fill(0.5), 24000, 1, 16));
-      done(null);
+  it('rejects empty or invalid score payloads', () => {
+    assert.throws(() => validateScore({ phn_id: [], phn_dur_ms: [], note_pitch: [] }), /non-empty/);
+    assert.throws(() => validateScore({ phn_id: [64], phn_dur_ms: [5], note_pitch: [69] }), /phone ID/);
+    assert.throws(() => validateScore({ phn_id: [1], phn_dur_ms: [0], note_pitch: [69] }), /duration/);
+    assert.throws(() => validateScore({ phn_id: [1], phn_dur_ms: [5], note_pitch: [128] }), /pitch/);
+    assert.deepEqual(validateScore(score).frames, 25);
+  });
+
+  it('selects a loud voiced 4 s window and pads/resamples to 176400 samples', () => {
+    const sr = 16000;
+    const quiet = new Float32Array(sr * 2).fill(0.001);
+    const loud = new Float32Array(sr * 4);
+    for (let i = 0; i < loud.length; i++) loud[i] = Math.sin(i * 0.05) * 0.5;
+    const tail = new Float32Array(sr * 2).fill(0.001);
+    const wav16 = new Float32Array(quiet.length + loud.length + tail.length);
+    wav16.set(quiet, 0); wav16.set(loud, quiet.length); wav16.set(tail, quiet.length + loud.length);
+    const [a, b] = selectReferenceSpan16k(wav16);
+    assert.equal(b - a, 4 * sr);
+    assert.ok(a >= quiet.length - sr && a <= quiet.length + sr);
+    const wavBuffer = encodeWav(wav16, sr);
+    const clip = prepareFCSingerReference(wavBuffer);
+    assert.equal(clip.length, BYOL_WINDOW_SAMPLES);
+    assert.ok(clip.some(v => Math.abs(v) > 0.1));
+    assert.ok(Number.isFinite(clip[0]));
+  });
+
+  it('rejects silent or too-short references', () => {
+    assert.throws(() => prepareFCSingerReference(encodeWav(new Float32Array(8000), 16000)), /shorter than 1\.0 s/);
+    assert.throws(() => prepareFCSingerReference(encodeWav(new Float32Array(32000), 16000)), /silent/i);
+  });
+
+  it('feeds dynamic score tensors and strict_pitch to the FCSinger ONNX model', async () => {
+    let captured;
+    const progress = [];
+    let audio = await renderScore(score, {
+      variant: 'fcsinger',
+      referenceClip,
+      seed: 7,
+      strictPitch: true,
+      ort: fakeOrt,
+      session: fakeSession({}),
+      onProgress: p => progress.push(p),
+      _capture: c => { captured = c; },
     });
-    const audio = await renderScore(score, options());
     assert.ok(audio instanceof Float32Array);
-    assert.equal(audio.length, 3000);
-    assert.equal(audio[2999], 0.5);
-    assert.equal(fs.existsSync(work), false);
-  }));
+    assert.equal(audio.length, 25 * 120);
+    assert.deepEqual(progress, [0, 100]);
+    assert.equal(captured, undefined);
+  });
 
-  it('blocks missing assets before the CLI can auto-download them', () => withBundle(async root => {
-    fs.unlinkSync(path.join(root, 'weights', 'byol', 'model.ts'));
-    const { renderScore } = loadRenderer(() => assert.fail('unexpected process launch'));
-    await assert.rejects(renderScore(score, options()), /missing or empty .*model\.ts/);
-  }));
-
-  it('rejects truncated renders and cleans up the reference on failure', () => withBundle(async () => {
-    let work;
-    const { renderScore } = loadRenderer((_python, args, _opts, done) => {
-      const out = args[args.indexOf('--out') + 1];
-      work = path.dirname(out);
-      fs.writeFileSync(out, encodeWav(new Float32Array(2999), 24000));
-      done(null);
+  it('builds exact tensor shapes and omits strict_pitch for FCSinger2', async () => {
+    let feeds;
+    const session = fakeSession({});
+    const run = session.run;
+    session.run = async f => { feeds = f; return run(f); };
+    const audio = await renderScore(score, {
+      variant: 'fcsinger2',
+      referenceClip,
+      seed: 7,
+      strictPitch: true,
+      ort: fakeOrt,
+      session,
     });
-    await assert.rejects(renderScore(score, options()), /expected 125 ms.*2999 samples/);
-    assert.equal(fs.existsSync(work), false);
-  }));
+    assert.equal(audio.length, 25 * 120);
+    assert.deepEqual(feeds.phn_id.dims, [1, 1]);
+    assert.deepEqual(feeds.phn_dur.dims, [1, 1]);
+    assert.equal(feeds.phn_dur.data[0], 125 / 5);
+    assert.deepEqual(feeds.ref_audio.dims, [1, 176400]);
+    assert.deepEqual(feeds.noise.dims, [1, 3000]);
+    assert.equal(feeds.strict_pitch, undefined);
+  });
+
+  it('sets strict_pitch=1/0 for FCSinger and validates noise length', async () => {
+    let feeds;
+    const session = fakeSession({});
+    const run = session.run;
+    session.run = async f => { feeds = f; return run(f); };
+    await renderScore(score, {
+      variant: 'fcsinger', referenceClip, seed: 1, strictPitch: false,
+      ort: fakeOrt, session,
+    });
+    assert.equal(feeds.strict_pitch.data[0], 0);
+    assert.equal(feeds.strict_pitch.dims[0], 1);
+    await assert.rejects(
+      renderScore(score, {
+        variant: 'fcsinger', referenceClip, noise: new Float32Array(10),
+        ort: fakeOrt, session,
+      }),
+      /noise length/,
+    );
+  });
+
+  it('makes deterministic Gaussian noise for a fixed seed', () => {
+    const a = makeNoise(16, 1234);
+    const b = makeNoise(16, 1234);
+    const c = makeNoise(16, 5678);
+    assert.deepEqual(Array.from(a), Array.from(b));
+    assert.notDeepEqual(Array.from(a), Array.from(c));
+    assert.ok(a.every(Number.isFinite));
+  });
+
+  it('rejects non-WAVE reference buffers before launching inference', async () => {
+    await assert.rejects(
+      renderScore(score, {
+        variant: 'fcsinger', reference: Buffer.from('not a wav'), seed: 0,
+        ort: fakeOrt, session: fakeSession({}),
+      }),
+      /valid RIFF\/WAVE buffer/,
+    );
+    assert.ok(reference.length > 44);
+  });
+
+  it('rejects wrong-length and non-finite ONNX outputs', async () => {
+    const badLength = {
+      run: async () => ({ wav: new FakeTensor('float32', new Float32Array(10), [1, 1, 10]) }),
+    };
+    await assert.rejects(
+      renderScore(score, { variant: 'fcsinger', referenceClip, seed: 1, ort: fakeOrt, session: badLength }),
+      /expected 3000 samples/,
+    );
+    const nonFinite = new Float32Array(3000);
+    nonFinite[7] = Number.NaN;
+    const badValues = {
+      run: async () => ({ wav: new FakeTensor('float32', nonFinite, [1, 1, 3000]) }),
+    };
+    await assert.rejects(
+      renderScore(score, { variant: 'fcsinger', referenceClip, seed: 1, ort: fakeOrt, session: badValues }),
+      /non-finite/,
+    );
+  });
+
+  it('aborts before starting inference when the signal is already aborted', async () => {
+    const controller = new AbortController();
+    controller.abort(new Error('cancelled before run'));
+    let ran = false;
+    const session = {
+      run: async () => { ran = true; return { wav: new FakeTensor('float32', new Float32Array(3000), [1, 1, 3000]) }; },
+    };
+    await assert.rejects(
+      renderScore(score, { variant: 'fcsinger', referenceClip, seed: 1, ort: fakeOrt, session, signal: controller.signal }),
+      /cancelled before run/,
+    );
+    assert.equal(ran, false);
+  });
 });

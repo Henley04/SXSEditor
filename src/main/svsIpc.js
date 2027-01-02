@@ -659,17 +659,46 @@ function _mixTrackAudio(tracks, extraSegments = []) {
 // 进度节流发送器：100ms 最小间隔，且进度变化 <2% 时跳过；progress>=100 必发。
 // svs:synthesize / svs:synthesizeMultiStreaming / fragment-svs:synthesize 共用，
 // 避免 diffusion 每步回调直接 win.send 形成 IPC 风暴。
+// payloadExtra 是每次发送时附带的额外字段（例如已推理区间 ranges），不进节流判定。
 function _makeThrottledSender(win, channel, extra = null) {
   let lastSentAt = 0;
   let lastValue = -1;
-  return (progress) => {
+  return (progress, payloadExtra = null) => {
     const now = Date.now();
     if (progress < 100 && now - lastSentAt < 100 && Math.abs(progress - lastValue) < 2) return;
     lastSentAt = now;
     lastValue = progress;
     try {
-      if (win && !win.isDestroyed()) win.send(channel, { progress, ...(extra || {}) });
+      if (win && !win.isDestroyed()) win.send(channel, { progress, ...(extra || {}), ...(payloadExtra || {}) });
     } catch (_) {}
+  };
+}
+
+/**
+ * 已推理时间区间收集器：合并重叠/相邻区间，升序保存。
+ * 区间单位是秒（调用方决定坐标系：分片时间轴 / 项目时间轴），只负责数值合并。
+ */
+function _createInferredRangeCollector() {
+  const ranges = [];
+  return {
+    add(startSec, endSec) {
+      let s = Number(startSec);
+      let e = Number(endSec);
+      if (!Number.isFinite(s) || !Number.isFinite(e)) return;
+      if (e < s) [s, e] = [e, s];
+      if (e <= s) return;
+      let i = 0;
+      while (i < ranges.length && ranges[i].endSec < s) i++;
+      while (i < ranges.length && ranges[i].startSec <= e) {
+        s = Math.min(s, ranges[i].startSec);
+        e = Math.max(e, ranges[i].endSec);
+        ranges.splice(i, 1);
+      }
+      ranges.splice(i, 0, { startSec: s, endSec: e });
+    },
+    snapshot() {
+      return ranges.map(r => ({ startSec: r.startSec, endSec: r.endSec }));
+    },
   };
 }
 
@@ -764,7 +793,11 @@ function registerSvsIpc() {
     // 之前主页面合成无进度推送，导致推理预览百分比不显示。
     const win = event.sender;
     // 进度推送节流（100ms / 2% 阈值），与 fragment-svs:synthesize 共用同一实现。
-    opts.onProgress = _makeThrottledSender(win, IPC_CHANNELS.SVS_PROGRESS, synthesisId ? { synthesisId } : null);
+    // 已推理区间随进度载荷下发，供界面按真实时间位置标绿。
+    const inferredRanges = _createInferredRangeCollector();
+    opts.onInferredRange = (startSec, endSec) => inferredRanges.add(startSec, endSec);
+    const sendProgress = _makeThrottledSender(win, IPC_CHANNELS.SVS_PROGRESS, synthesisId ? { synthesisId } : null);
+    opts.onProgress = (progress) => sendProgress(progress, { ranges: inferredRanges.snapshot() });
     // 注入 RMVPE F0 提取器（仅在 autoShift + refAudio 路径下使用）。
     // 插件路径下 RMVPE 往往压根没初始化（用户没装内置模型），这里容错处理：
     // 取不到就不注入，由插件自己的 F0 逻辑兜底，不能因为内置模型缺失而阻塞插件。
@@ -835,8 +868,11 @@ function registerSvsIpc() {
     // 内置组的权威分轨数据：转发 chunk 的同时按 trackId 累积。
     // chunk 只负责"边合成边听"；渲染层最终以这里返回的 segments 为准（4.4）。
     const builtinSegments = [];
+    const inferredRanges = _createInferredRangeCollector();
+    const sendProgress = _makeThrottledSender(win, IPC_CHANNELS.SVS_PROGRESS, synthesisId ? { synthesisId } : null);
     const opts = {
-      onProgress: _makeThrottledSender(win, IPC_CHANNELS.SVS_PROGRESS, synthesisId ? { synthesisId } : null),
+      onProgress: (progress) => sendProgress(progress, { ranges: inferredRanges.snapshot() }),
+      onInferredRange: (startSec, endSec) => inferredRanges.add(startSec, endSec),
       onChunkAudio: (chunkInfo) => {
         try {
           if (chunkInfo && chunkInfo.trackId && chunkInfo.audio && chunkInfo.audio.length) {
@@ -1018,11 +1054,14 @@ function registerSvsIpc() {
     // 进度推送节流：与 svs:synthesize 共用 _makeThrottledSender（100ms / 2% 变化阈值）。
     // 长合成时 diffusion 每步都回调，无节流会形成 IPC 风暴（每秒数百次 win.send +
     // 序列化开销），拖慢主进程与渲染进程。
-    opts.onProgress = _makeThrottledSender(
+    const inferredRanges = _createInferredRangeCollector();
+    opts.onInferredRange = (startSec, endSec) => inferredRanges.add(startSec, endSec);
+    const sendProgress = _makeThrottledSender(
       win,
       IPC_CHANNELS.FRAGMENT_SVS_PROGRESS,
       fragmentStreamId ? { synthesisId: fragmentStreamId } : null,
     );
+    opts.onProgress = (progress) => sendProgress(progress, { ranges: inferredRanges.snapshot() });
     // 流式 chunk 音频推送：vocoder 每完成一个 chunk 即推送到 fragment 窗口，实现边合成边播放。
     // background=true（编辑后自动实时推理）时不需要边合成边播，跳过 chunk 推送以免
     // 每帧 Float32Array 白白跨进程序列化；合成结果本身完全一致。
@@ -1226,5 +1265,5 @@ module.exports = {
   detectEnglishNotes: _detectEnglishNotes,
   resolveLanguage: _resolveLanguage,
   // 供测试：分轨 segments 汇总（4.4）。这些是纯函数，导出不改变运行时行为。
-  __test: { _mixTrackAudio, _runPluginGroup, _runFrontendGroup, _alignBuiltinSegmentsToMix },
+  __test: { _mixTrackAudio, _runPluginGroup, _runFrontendGroup, _alignBuiltinSegmentsToMix, _createInferredRangeCollector },
 };

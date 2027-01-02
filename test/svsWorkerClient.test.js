@@ -123,4 +123,36 @@ describe('SvsWorkerClient', () => {
       expect(transfers).to.deep.equal([bufA, bufB]);
     });
   });
+
+  describe('inferred-range 事件透传', () => {
+    it('worker 的 {startSec,endSec} 解包为两个位置参数传给 onInferredRange', async () => {
+      const client = new SvsWorkerClient({ modelDir: '/tmp/models', pipelineOptions: {} });
+      const seen = { progress: [], ranges: [] };
+      class FakeWorker {
+        constructor() {
+          this.listeners = {};
+          setImmediate(() => {
+            for (const fn of this.listeners.message || []) fn({ type: 'ready' });
+          });
+        }
+        on(ev, fn) { (this.listeners[ev] ||= []).push(fn); }
+        once(ev, fn) { (this.listeners[ev] ||= []).push(fn); }
+        postMessage(msg) {
+          if (msg.command !== 'synthesize') return;
+          setImmediate(() => {
+            for (const fn of this.listeners.message || []) fn({ type: 'event', id: msg.id, event: 'progress', data: 10 });
+            for (const fn of this.listeners.message || []) fn({ type: 'event', id: msg.id, event: 'inferred-range', data: { startSec: 1.5, endSec: 2.5 } });
+            for (const fn of this.listeners.message || []) fn({ type: 'result', id: msg.id, result: new Float32Array(0), state: {} });
+          });
+        }
+      }
+      client._workerCtor = FakeWorker;
+      await client.synthesize([{ pitch: 60, start: 0, duration: 1, lyric: 'la' }], 120, {
+        onProgress: (p) => seen.progress.push(p),
+        onInferredRange: (startSec, endSec) => seen.ranges.push([startSec, endSec]),
+      });
+      expect(seen.progress).to.deep.equal([10]);
+      expect(seen.ranges, '区间必须解包为 (startSec, endSec)，不能把对象当第一个参数').to.deep.equal([[1.5, 2.5]]);
+    });
+  });
 });

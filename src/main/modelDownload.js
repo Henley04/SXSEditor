@@ -7,7 +7,7 @@ const { ONLINE_DOCS_BASE_URL } = require('./docs');
 const { loadSettings, saveSettingsFile } = require('./settings');
 const { isPathAllowed, isSystemPath } = require('./security');
 const { getModelDir, setCustomModelDir } = require('./modelDir');
-const { checkMissingFilesAsync, deleteModelFiles, downloadMissingFiles, DEFAULT_PRECISION, isPrecisionDownloadable, MODEL_IDS, getSifiganFileDownloadUrl, getFcpeFileDownloadUrl, getFcpeLocalFilePath, downloadFileWithRetry, downloadFileChunked, MIN_FILE_SIZE_FOR_CHUNKING, checkModelVersion, checkJpModelVersion, saveJpModelVersion, checkSifiganVersion, saveSifiganVersion, saveModelVersion, invalidateJpModelsCache, getModelTags, getJpModelTags, getSifiganTags, getFcpeRevision, getLatestTag, getRemoteFileSizeByUrl, saveFcpeVersion, checkFcpeVersion } = require('../modelManager');
+const { checkMissingFilesAsync, deleteModelFiles, downloadMissingFiles, DEFAULT_PRECISION, isPrecisionDownloadable, MODEL_IDS, FCSINGER_MODEL_FILES, getSifiganFileDownloadUrl, getFcpeFileDownloadUrl, getFcpeLocalFilePath, getFcsingerFileDownloadUrl, getFcsingerLocalFilePath, getFcsingerRevision, getFcsingerVersionPath, checkFcsingerVersion, saveFcsingerVersion, downloadFileWithRetry, downloadFileChunked, MIN_FILE_SIZE_FOR_CHUNKING, TEMP_SUFFIX, CHUNK_META_SUFFIX, CHUNK_PART_SUFFIX, MAX_GLOBAL_CONCURRENCY, checkModelVersion, checkJpModelVersion, saveJpModelVersion, checkSifiganVersion, saveSifiganVersion, saveModelVersion, invalidateJpModelsCache, getModelTags, getJpModelTags, getSifiganTags, getFcpeRevision, getLatestTag, getRemoteFileSizeByUrl, saveFcpeVersion, checkFcpeVersion } = require('../modelManager');
 const { createModelDownloadWindow, getModelDownloadWindow, getMainWindow } = require('./windowManager');
 const { safeHandle } = require('./ipcSafe');
 const { IPC_CHANNELS } = require('../shared/ipcChannels');
@@ -163,6 +163,158 @@ function deleteFcpeFiles(modelDir) {
     fs.unlinkSync(getFcpeVersionPath(modelDir));
   } catch (_) {}
   return { deleted, errors };
+}
+
+// ===== FCSinger / FCSinger2 single-file ONNX helpers =====
+const FCSINGER_KINDS = ['fcsinger', 'fcsinger2'];
+// Both released single-file models are ~128-129 MiB. Require a sane lower
+// bound so a truncated merge or an HTML error page can never be treated as
+// an installed model.
+const FCSINGER_MIN_MODEL_BYTES = 16 * 1024 * 1024;
+function _normalizeFcsingerKind(kind) {
+  return FCSINGER_KINDS.includes(kind) ? kind : null;
+}
+function _fcsingerArtifacts(destPath) {
+  const list = [
+    destPath,
+    destPath + TEMP_SUFFIX,
+    destPath + TEMP_SUFFIX + TEMP_SUFFIX,
+    destPath + CHUNK_META_SUFFIX,
+    destPath + TEMP_SUFFIX + CHUNK_META_SUFFIX,
+  ];
+  for (let i = 0; i < MAX_GLOBAL_CONCURRENCY; i++) {
+    list.push(destPath + CHUNK_PART_SUFFIX + i);
+    list.push(destPath + TEMP_SUFFIX + CHUNK_PART_SUFFIX + i);
+  }
+  return list;
+}
+function _removeFcsingerArtifacts(destPath, { includeFinal = true } = {}) {
+  const deleted = [];
+  const errors = [];
+  if (!destPath) return { deleted, errors };
+  const paths = _fcsingerArtifacts(destPath);
+  for (let i = 0; i < paths.length; i++) {
+    if (i === 0 && !includeFinal) continue;
+    try {
+      fs.unlinkSync(paths[i]);
+      if (i === 0) deleted.push(path.basename(paths[i]));
+    } catch (err) {
+      if (err.code !== 'ENOENT') errors.push({ fileName: path.basename(paths[i]), message: err.message });
+    }
+  }
+  return { deleted, errors };
+}
+function checkFcsingerFilesExist(modelDir, kind) {
+  const fileName = FCSINGER_MODEL_FILES[kind];
+  const result = {};
+  const fullPath = getFcsingerLocalFilePath(modelDir, kind);
+  let exists = false;
+  let size = 0;
+  if (fullPath) {
+    try {
+      const stats = fs.statSync(fullPath);
+      if (stats.isFile() && stats.size >= FCSINGER_MIN_MODEL_BYTES) {
+        exists = true;
+        size = stats.size;
+      } else if (stats.isFile()) {
+        size = stats.size;
+      }
+    } catch (_) {}
+  }
+  result[fileName] = { exists, size, fullPath };
+  return { allExist: exists, files: result, missingCount: exists ? 0 : 1 };
+}
+function deleteFcsingerFiles(modelDir, kind) {
+  const fileName = FCSINGER_MODEL_FILES[kind];
+  const destPath = getFcsingerLocalFilePath(modelDir, kind);
+  const result = _removeFcsingerArtifacts(destPath, { includeFinal: true });
+  // Version metadata is only meaningful when the model file exists.
+  try { fs.unlinkSync(getFcsingerVersionPath(modelDir, kind)); } catch (_) {}
+  return { deleted: result.deleted.length ? [fileName] : [], errors: result.errors };
+}
+async function startFcsingerModelDownload(kind, revision, options = {}) {
+  const replace = options.replace === true;
+  const modelDir = getModelDir();
+  const { allExist, files: existingFiles } = checkFcsingerFilesExist(modelDir, kind);
+  if (allExist && !replace) return { status: 'installed', allExist, files: existingFiles };
+  const fileName = FCSINGER_MODEL_FILES[kind];
+  const rev = revision && revision !== 'latest' ? revision : 'master';
+  const url = getFcsingerFileDownloadUrl(kind, rev);
+  if (!url) {
+    return { status: 'download_url_not_configured', allExist, files: existingFiles };
+  }
+  const destPath = getFcsingerLocalFilePath(modelDir, kind);
+  // Always download into a staging path and swap after verification. This
+  // keeps a previously working model intact when an update fails or is cancelled.
+  const stagingPath = destPath + TEMP_SUFFIX;
+  const downloadKey = kind;
+  const downloadAbortController = new AbortController();
+  downloadAbortControllers.set(downloadKey, downloadAbortController);
+  const abortSignal = downloadAbortController.signal;
+  const win = getModelDownloadWindow();
+  try {
+    _removeFcsingerArtifacts(destPath, { includeFinal: false });
+    const remoteSize = await getRemoteFileSizeByUrl(url).catch(() => 0);
+    fs.mkdirSync(path.dirname(destPath), { recursive: true });
+    if (win && !win.isDestroyed()) {
+      win.webContents.send(IPC_CHANNELS.MODEL_DOWNLOAD_FILE_START, { filePath: fileName, fileIndex: 0, totalFiles: 1 });
+    }
+    const onProgress = (downloaded, total) => {
+      if (win && !win.isDestroyed()) {
+        win.webContents.send(IPC_CHANNELS.MODEL_DOWNLOAD_PROGRESS, {
+          currentFile: fileName, fileIndex: 0, totalFiles: 1,
+          bytesDownloaded: downloaded, bytesTotal: total,
+          overallDownloaded: downloaded, overallTotal: total || remoteSize,
+        });
+      }
+    };
+    if (remoteSize >= MIN_FILE_SIZE_FOR_CHUNKING) {
+      await withDownloadPathMutex(stagingPath, () => downloadFileChunked(url, stagingPath, remoteSize, { abortSignal, onProgress }));
+    } else {
+      await withDownloadPathMutex(stagingPath, () => downloadFileWithRetry(url, stagingPath, { abortSignal, onProgress }));
+    }
+    const stagedStat = fs.statSync(stagingPath);
+    if (!stagedStat.isFile() || stagedStat.size < FCSINGER_MIN_MODEL_BYTES) {
+      throw new Error(`Downloaded ${fileName} is incomplete (${stagedStat.size} bytes)`);
+    }
+    if (remoteSize > 0 && stagedStat.size !== remoteSize) {
+      throw new Error(`Downloaded ${fileName} size mismatch (${stagedStat.size}/${remoteSize} bytes)`);
+    }
+    try {
+      fs.renameSync(stagingPath, destPath);
+    } catch (renameErr) {
+      if (renameErr.code === 'EEXIST' || renameErr.code === 'EPERM' || renameErr.code === 'EACCES') {
+        if (fs.existsSync(destPath)) fs.unlinkSync(destPath);
+        fs.renameSync(stagingPath, destPath);
+      } else {
+        throw renameErr;
+      }
+    }
+    _removeFcsingerArtifacts(destPath, { includeFinal: false });
+    if (win && !win.isDestroyed()) {
+      win.webContents.send(IPC_CHANNELS.MODEL_DOWNLOAD_FILE_COMPLETE, { filePath: fileName, fileIndex: 0, totalFiles: 1 });
+    }
+    const { allExist: nowExists, files: finalFiles } = checkFcsingerFilesExist(modelDir, kind);
+    if (nowExists) {
+      saveFcsingerVersion(modelDir, kind, rev);
+      try { require('../inference/fcsinger/render').resetFCSingerSessions(); } catch (_) {}
+    }
+    if (win && !win.isDestroyed()) win.webContents.send(IPC_CHANNELS.MODEL_DOWNLOAD_COMPLETE, { kind });
+    console.log(`[Main] ${kind} ONNX model download complete`);
+    return { status: nowExists ? 'installed' : 'not_downloaded', allExist: nowExists, files: finalFiles };
+  } catch (err) {
+    _removeFcsingerArtifacts(destPath, { includeFinal: false });
+    if (err.message === 'Download cancelled') {
+      console.log(`[Main] ${kind} ONNX model download cancelled`);
+    } else {
+      console.error(`[Main] ${kind} ONNX model download failed:`, err);
+      if (win && !win.isDestroyed()) win.webContents.send(IPC_CHANNELS.MODEL_DOWNLOAD_ERROR, { message: err.message, kind });
+    }
+    const { allExist: errExists, files: errFiles } = checkFcsingerFilesExist(modelDir, kind);
+    return { status: errExists ? 'installed' : 'not_downloaded', allExist: errExists, files: errFiles, error: err.message };
+  } finally {
+    downloadAbortControllers.delete(downloadKey);
+  }
 }
 
 async function startModelDownload(modelDir, missingFiles, precision, revision) {
@@ -1146,6 +1298,53 @@ function registerModelDownloadIpc() {
     };
   });
 
+  // ===== FCSinger / FCSinger2 single-file ONNX IPC handlers =====
+  safeHandle(IPC_CHANNELS.MODEL_DOWNLOAD_CHECK_FCSINGER, async (_event, kind) => {
+    const k = _normalizeFcsingerKind(kind);
+    if (!k) return { status: 'download_url_not_configured', allExist: false, files: {}, modelId: '' };
+    const modelDir = getModelDir();
+    const { allExist, files } = checkFcsingerFilesExist(modelDir, k);
+    const modelId = MODEL_IDS[k] || '';
+    return {
+      status: allExist ? 'installed' : (modelId ? 'not_downloaded' : 'download_url_not_configured'),
+      allExist, files, modelId,
+    };
+  });
+  safeHandle(IPC_CHANNELS.MODEL_DOWNLOAD_START_FCSINGER, async (_event, kind, revision) => {
+    const k = _normalizeFcsingerKind(kind);
+    if (!k) return { status: 'download_url_not_configured', allExist: false, files: {} };
+    let rev = revision;
+    if (!rev || rev === 'latest') {
+      try { rev = await getFcsingerRevision(k); } catch (_) { rev = 'master'; }
+    }
+    return startFcsingerModelDownload(k, rev);
+  });
+  safeHandle(IPC_CHANNELS.MODEL_DOWNLOAD_UNLOAD_FCSINGER, async (_event, kind) => {
+    const k = _normalizeFcsingerKind(kind);
+    const modelDir = getModelDir();
+    if (!k) return { success: false, error: `Unknown FCSinger kind: ${kind}` };
+    const result = deleteFcsingerFiles(modelDir, k);
+    try { require('../inference/fcsinger/render').resetFCSingerSessions(); } catch (_) {}
+    const { allExist, files } = checkFcsingerFilesExist(modelDir, k);
+    return { success: true, deleted: result.deleted, errors: result.errors, status: allExist ? 'installed' : 'not_downloaded', allExist, files };
+  });
+  safeHandle(IPC_CHANNELS.MODEL_DOWNLOAD_UPDATE_FCSINGER, async (_event, kind, revision) => {
+    const k = _normalizeFcsingerKind(kind);
+    if (!k) return { status: 'download_url_not_configured', allExist: false, files: {} };
+    let rev = revision;
+    if (!rev || rev === 'latest') {
+      try { rev = await getFcsingerRevision(k); } catch (_) { rev = 'master'; }
+    }
+    // Atomic replacement: keep the working model until the new file is fully
+    // downloaded and size-verified.
+    return startFcsingerModelDownload(k, rev, { replace: true });
+  });
+  safeHandle(IPC_CHANNELS.MODEL_DOWNLOAD_CHECK_FCSINGER_VERSION, async (_event, kind) => {
+    const k = _normalizeFcsingerKind(kind);
+    if (!k) return { updateAvailable: false, localVersion: null, latestVersion: null, hasModelFiles: false };
+    return await checkFcsingerVersion(getModelDir(), k);
+  });
+
   // ===== Model version management IPC handlers =====
 
   // Check model version for a given precision (or all precisions)
@@ -1180,13 +1379,15 @@ function registerModelDownloadIpc() {
   safeHandle(IPC_CHANNELS.MODEL_DOWNLOAD_CHECK_ALL_VERSIONS, async (event, precision) => {
     const modelDir = getModelDir();
     const currentPrecision = precision || loadSettings().modelPrecision || DEFAULT_PRECISION;
-    const [main, jp, sifigan, fcpe] = await Promise.all([
+    const [main, jp, sifigan, fcpe, fcsinger, fcsinger2] = await Promise.all([
       checkModelVersion(modelDir, currentPrecision),
       checkJpModelVersion(modelDir, currentPrecision),
       checkSifiganVersion(modelDir),
       checkFcpeVersion(modelDir),
+      checkFcsingerVersion(modelDir, 'fcsinger'),
+      checkFcsingerVersion(modelDir, 'fcsinger2'),
     ]);
-    return { main, jp, sifigan, fcpe };
+    return { main, jp, sifigan, fcpe, fcsinger, fcsinger2 };
   });
 
   // Update models: delete existing files for the precision and re-download

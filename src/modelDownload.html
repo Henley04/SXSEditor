@@ -251,6 +251,74 @@
         <span class="progress-text" id="fcpeProgressText"></span>
       </div>
     </div>
+
+    <!-- FCSinger 模型卡片 -->
+    <div class="model-card fcsinger-card" id="fcsingerCard" data-group-id="fcsinger">
+      <div class="model-card-header">
+        <div class="model-card-title">
+          <span class="model-card-name" data-i18n="modelDownload.fcsingerTitle">FCSinger 日语模型（单文件 ONNX）</span>
+          <span class="model-card-badge lang" data-i18n="modelDownload.fcsingerJapaneseBadge">日语</span>
+          <span class="model-card-badge optional" data-i18n="modelDownload.optionalBadge">可选</span>
+        </div>
+        <div class="model-card-actions">
+          <button class="btn-card btn-download" id="fcsingerDownloadBtn" data-i18n="modelDownload.download">下载</button>
+          <button class="btn-card btn-unload" id="fcsingerUnloadBtn" style="display:none;" data-i18n="modelDownload.unload">卸载</button>
+        </div>
+      </div>
+      <p class="model-card-desc" data-i18n="modelDownload.fcsingerDesc">FCSinger 日语非自回归歌声合成模型。身份编码器（BYOL）与声码器已内嵌在单个 ONNX 中，下载即用。</p>
+      <div class="model-card-files">
+        <div class="model-card-file">
+          <span class="model-card-file-name">fcsinger_ja_fp32.onnx</span>
+          <span class="model-card-file-size">~128 MB</span>
+        </div>
+      </div>
+      <div class="model-card-status">
+        <span class="status-indicator" id="fcsingerStatusIndicator"></span>
+        <span class="status-text" id="fcsingerStatusText" data-i18n="modelDownload.checking">检测中...</span>
+        <button class="btn-card btn-update-optional" id="fcsingerUpdateBtn" style="display:none;" data-i18n="modelDownload.update">更新</button>
+      </div>
+      <div class="model-card-tooltip" id="fcsingerTooltip" style="display:none;" role="tooltip"></div>
+      <div class="model-card-progress" id="fcsingerProgress" style="display:none;">
+        <div class="progress-bar-bg" role="progressbar" aria-valuenow="0" aria-valuemin="0" aria-valuemax="100">
+          <div class="progress-bar-fill" id="fcsingerProgressBar"></div>
+        </div>
+        <span class="progress-text" id="fcsingerProgressText"></span>
+      </div>
+    </div>
+
+    <!-- FCSinger2 模型卡片 -->
+    <div class="model-card fcsinger2-card" id="fcsinger2Card" data-group-id="fcsinger2">
+      <div class="model-card-header">
+        <div class="model-card-title">
+          <span class="model-card-name" data-i18n="modelDownload.fcsinger2Title">FCSinger2 日语模型（单文件 ONNX）</span>
+          <span class="model-card-badge lang" data-i18n="modelDownload.fcsingerJapaneseBadge">日语</span>
+          <span class="model-card-badge optional" data-i18n="modelDownload.optionalBadge">可选</span>
+        </div>
+        <div class="model-card-actions">
+          <button class="btn-card btn-download" id="fcsinger2DownloadBtn" data-i18n="modelDownload.download">下载</button>
+          <button class="btn-card btn-unload" id="fcsinger2UnloadBtn" style="display:none;" data-i18n="modelDownload.unload">卸载</button>
+        </div>
+      </div>
+      <p class="model-card-desc" data-i18n="modelDownload.fcsinger2Desc">FCSinger2 日语非自回归歌声合成模型（1000 维 BYOL 身份编码）。身份编码器与声码器已内嵌在单个 ONNX 中，下载即用。</p>
+      <div class="model-card-files">
+        <div class="model-card-file">
+          <span class="model-card-file-name">fcsinger2_ja_fp32.onnx</span>
+          <span class="model-card-file-size">~129 MB</span>
+        </div>
+      </div>
+      <div class="model-card-status">
+        <span class="status-indicator" id="fcsinger2StatusIndicator"></span>
+        <span class="status-text" id="fcsinger2StatusText" data-i18n="modelDownload.checking">检测中...</span>
+        <button class="btn-card btn-update-optional" id="fcsinger2UpdateBtn" style="display:none;" data-i18n="modelDownload.update">更新</button>
+      </div>
+      <div class="model-card-tooltip" id="fcsinger2Tooltip" style="display:none;" role="tooltip"></div>
+      <div class="model-card-progress" id="fcsinger2Progress" style="display:none;">
+        <div class="progress-bar-bg" role="progressbar" aria-valuenow="0" aria-valuemin="0" aria-valuemax="100">
+          <div class="progress-bar-fill" id="fcsinger2ProgressBar"></div>
+        </div>
+        <span class="progress-text" id="fcsinger2ProgressText"></span>
+      </div>
+    </div>
   </div>
 
   <div class="actions">

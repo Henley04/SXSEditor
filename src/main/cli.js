@@ -400,7 +400,8 @@ function cmdSettings() {
 }
 
 function createCliPipeline(settings, modelDir, overrides = {}) {
-  if (settings.inferenceProvider === 'fcsinger') {
+  const { isFCSingerProvider } = require('../shared/pipelineDecision');
+  if (isFCSingerProvider(settings.inferenceProvider)) {
     return require('./svsFrontend').createFCSingerFrontend(settings);
   }
   const { OnnxSVSPipeline } = require('../inference/pipeline');
@@ -420,12 +421,16 @@ async function cmdInitPipeline() {
   const { loadSettings } = require('./settings');
 
   const settings = loadSettings();
-  if (settings.inferenceProvider === 'fcsinger') {
-    await require('../inference/fcsinger/render').checkFCSinger();
-    log('[OK] FCSinger offline files found. The runtime loads weights on synthesis.');
+  const modelDir = getModelDir();
+  const { isFCSingerProvider } = require('../shared/pipelineDecision');
+  if (isFCSingerProvider(settings.inferenceProvider)) {
+    const loaded = await require('../inference/fcsinger/render').ensureFCSingerSession({
+      variant: settings.inferenceProvider, settings, modelDir,
+    });
+    log(`[OK] ${loaded.variant === 'fcsinger2' ? 'FCSinger2' : 'FCSinger'} ONNX loaded [${loaded.ep}]: ${loaded.modelPath}`);
+    require('../inference/fcsinger/render').resetFCSingerSessions();
     return 0;
   }
-  const modelDir = getModelDir();
   const modelPrecision = settings.modelPrecision || 'fp32';
   log(`modelDir     : ${modelDir}`);
   log(`precision    : ${modelPrecision}`);
@@ -461,8 +466,12 @@ async function cmdSynth(opts) {
   const { loadSettings } = require('./settings');
 
   const settings = loadSettings();
-  const fc = settings.inferenceProvider === 'fcsinger';
-  const modelDir = fc ? null : getModelDir();
+  // Match cmdSynthProject: WinML/EP selection reads the global snapshot.
+  globalThis.__SXS_SETTINGS_SNAPSHOT__ = { ...settings };
+  const { isFCSingerProvider } = require('../shared/pipelineDecision');
+  const fc = isFCSingerProvider(settings.inferenceProvider);
+  const fcLabel = settings.inferenceProvider === 'fcsinger2' ? 'FCSinger2' : 'FCSinger';
+  const modelDir = getModelDir();
   const modelPrecision = settings.modelPrecision || 'fp32';
   const steps = opts.steps || 4;
   const bpm = parsePositiveBpm(opts.bpm) ?? 120;
@@ -481,7 +490,7 @@ async function cmdSynth(opts) {
   ];
   const notes = opts.notes || defaultNotes;
 
-  if (fc) log('frontend : FCSinger');
+  if (fc) log(`frontend : ${fcLabel}`);
   else {
     log(`modelDir : ${modelDir}`);
     log(`precision: ${modelPrecision}`);
@@ -562,8 +571,10 @@ async function cmdSynthProject(opts) {
   const { loadSettings } = require('./settings');
 
   const settings = loadSettings();
-  const fc = settings.inferenceProvider === 'fcsinger';
-  const modelDir = fc ? null : getModelDir();
+  const { isFCSingerProvider } = require('../shared/pipelineDecision');
+  const fc = isFCSingerProvider(settings.inferenceProvider);
+  const fcLabel = settings.inferenceProvider === 'fcsinger2' ? 'FCSinger2' : 'FCSinger';
+  const modelDir = getModelDir();
   const precision = opts.precision || settings.modelPrecision || 'fp32';
   const steps = opts.steps || 32;
 
@@ -624,7 +635,7 @@ async function cmdSynthProject(opts) {
   log(`window     : ${fromSec}s → ${toSec}s  (${(toSec - fromSec).toFixed(2)}s = ${(to - from).toFixed(2)} 拍 @${bpm}bpm)`);
   log(`notes      : ${notes.length} / ${allNotes.length}（全曲 ${(spanBeats * secPerBeat).toFixed(1)}s = ${spanBeats.toFixed(1)} 拍）`);
   log(`bpm        : ${bpm}`);
-  if (fc) log('frontend   : FCSinger');
+  if (fc) log(`frontend   : ${fcLabel}`);
   else {
     log(`precision  : ${precision}`);
     log(`steps      : ${steps}  sampler=${opts.sampler || 'default'}  cfg=${Number.isFinite(opts.cfg) ? opts.cfg : 'default'}  rescale=${Number.isFinite(opts.cfgRescale) ? opts.cfgRescale : 'default'}  schedule=${opts.cfgSchedule || 'default'}  qdrift=${opts.qdrift === true}`);

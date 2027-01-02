@@ -12,7 +12,7 @@ import {
     normalize,
 } from './themes/index.js';
 import { resolveQDriftDefault } from './inference/pipeline/qdrift/defaults.js';
-import { INFERENCE_PROVIDERS, usesSoulX } from './shared/pipelineDecision.js';
+import { INFERENCE_PROVIDERS, isFCSingerProvider } from './shared/pipelineDecision.js';
 import { installSettingsUiPolish } from './settingsUi.js';
 
 const inferenceProviderSelect = document.getElementById('inferenceProvider');
@@ -25,6 +25,7 @@ const webnnStatusValue = document.getElementById('webnnStatusValue');
 const npuStatusValue = document.getElementById('npuStatusValue');
 const gpuStatusValue = document.getElementById('gpuStatusValue');
 const advancedSettingsGroup = document.getElementById('advancedSettingsGroup');
+
 // ---- API Provider（远程推理）----
 const apiProviderGroup = document.getElementById('apiProviderGroup');
 const apiProviderSelect = document.getElementById('apiProviderSelect');
@@ -695,7 +696,10 @@ function currentApiProvider() {
 
 function updateProviderVisibility(provider) {
     const section = document.getElementById('section-inference');
-    if (section) section.classList.toggle('external-model', !usesSoulX(provider));
+    // FCSinger / FCSinger2 已改为本机 ONNX 原生推理，继续使用下方同一套
+    // 推理硬件选择（nativeBackend / deviceMode / 手动设备 / 高级映射）。
+    const showHardware = provider === 'ortnode' || isFCSingerProvider(provider);
+    if (section) section.classList.toggle('external-model', !showHardware);
     if (apiProviderGroup) apiProviderGroup.classList.toggle('hidden', provider !== 'api');
 }
 
@@ -882,6 +886,7 @@ function updateInferenceProviderHint(provider) {
         ortnode: 'settings.inferenceProviderHintOrtnode',
         ortweb: 'settings.inferenceProviderHintOrtweb',
         fcsinger: 'settings.inferenceProviderHintFCSinger',
+        fcsinger2: 'settings.inferenceProviderHintFCSinger2',
         api: 'settings.inferenceProviderHintApi',
     }[provider];
     inferenceProviderHint.dataset.i18n = key;
@@ -890,10 +895,11 @@ function updateInferenceProviderHint(provider) {
 
 function updateNativeBackendUI(provider, backend) {
     if (nativeBackendGroup) nativeBackendGroup.classList.toggle('hidden', provider === 'ortweb');
-    const cpuOnly = provider === 'ortnode' && backend === 'cpu';
+    const localOnnx = provider === 'ortnode' || isFCSingerProvider(provider);
+    const cpuOnly = localOnnx && backend === 'cpu';
     const advancedRadio = document.querySelector('input[name="deviceMode"][value="advanced"]');
     const manualRadio = document.querySelector('input[name="deviceMode"][value="manual"]');
-    const winmlOnly = provider === 'ortnode' && backend !== 'dml';
+    const winmlOnly = localOnnx && backend !== 'dml';
     // CPU 后端是全局强制：manual 的设备下拉与 advanced 的按模型组指定设备都不生效。
     // 禁用并回落到 smart，避免「界面上选了 GPU、实际全跑 CPU」的静默不一致。
     if (manualRadio) manualRadio.disabled = cpuOnly;
@@ -1960,7 +1966,7 @@ async function applySettings(options = {}) {
         // "界面选了 API、实际仍是本机推理"的静默不一致）。
         if (inferenceProviderSelect?.value === 'api') {
             setApiStatus(`${t('settings.apiProviderSaveFailed')}${err?.message || String(err)}`, 'error');
-        } else if (inferenceProviderSelect?.value === 'fcsinger' && inferenceProviderHint) {
+        } else if (isFCSingerProvider(inferenceProviderSelect?.value) && inferenceProviderHint) {
             inferenceProviderHint.textContent = `${t('settings.inferenceSaveFailed')} ${err.message}`;
         }
     }
@@ -1981,7 +1987,7 @@ if (inferenceProviderSelect) {
         await applySettings();
         // 切到 API 时刷新 Provider 列表（含密钥是否已设置），本机硬件枚举无需执行。
         if (provider === 'api') await loadApiProviders({ selectActive: true });
-        else if (usesSoulX(provider)) await loadDevices();
+        else if (provider !== 'api') await loadDevices();
     });
 }
 

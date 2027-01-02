@@ -1,0 +1,54 @@
+[
+ {
+  "index": "seg_00",
+  "language": "English",
+  "time": [
+   0,
+   13400
+  ],
+  "duration": "0.409 0.333 0.333 1.179 0.355 0.503 0.333 0.333 0.333 1.349 0.355 0.333 0.333 0.668 1.037 1.349 1.719 0.333 0.333 0.333 1.008 0.150",
+  "text": "<SP> Fly far away <SP> wind and dont turn around <SP> High up beyond <SP> sky <SP> cause I can fly <SP>",
+  "phoneme": "<SP> en_F-L-AY1 en_F-AA1-R en_AH0-W-EY1 <SP> en_W-AY1-N-D en_AH0-N-D en_D-AA1-N-T en_T-ER1-N en_ER0-AW1-N-D <SP> en_HH-AY1 en_AH1-P en_B-IH0-AA1-N-D <SP> en_S-K-AY1 <SP> en_K-AA1-Z en_AY1 en_K-AE1-N en_F-L-AY1 <SP>",
+  "note_pitch": "0 64 60 57 0 64 62 67 67 62 0 69 67 64 0 69 0 69 69 67 65 0",
+  "note_type": "1 2 2 2 1 2 2 2 2 2 1 2 2 2 1 2 1 2 2 2 2 1"
+ },
+ {
+  "index": "seg_01",
+  "language": "English",
+  "time": [
+   0,
+   6380
+  ],
+  "duration": "0.150 0.333 0.674 2.031 1.037 0.333 0.333 1.349 0.150",
+  "text": "<SP> to your hand <SP> where you are <SP>",
+  "phoneme": "<SP> en_T-UW1 en_Y-AO1-R en_HH-AE1-N-D <SP> en_W-EH1-R en_Y-UW1 en_AA1-R <SP>",
+  "note_pitch": "0 71 71 67 0 67 65 64 0",
+  "note_type": "1 2 2 2 1 2 2 2 1"
+ },
+ {
+  "index": "seg_02",
+  "language": "English",
+  "time": [
+   0,
+   13140
+  ],
+  "duration": "0.150 0.333 0.333 1.179 0.355 0.503 0.333 0.333 0.333 1.349 0.355 0.333 0.333 0.667 1.037 1.349 1.719 0.333 0.333 0.333 1.008 0.150",
+  "text": "<SP> Fly far away <SP> wind and dont turn around <SP> High up beyond <SP> sky <SP> cause I can fly <SP>",
+  "phoneme": "<SP> en_F-L-AY1 en_F-AA1-R en_AH0-W-EY1 <SP> en_W-AY1-N-D en_AH0-N-D en_D-AA1-N-T en_T-ER1-N en_ER0-AW1-N-D <SP> en_HH-AY1 en_AH1-P en_B-IH0-AA1-N-D <SP> en_S-K-AY1 <SP> en_K-AA1-Z en_AY1 en_K-AE1-N en_F-L-AY1 <SP>",
+  "note_pitch": "0 64 60 57 0 64 62 67 67 62 0 69 67 64 0 69 0 69 69 67 65 0",
+  "note_type": "1 2 2 2 1 2 2 2 2 2 1 2 2 2 1 2 1 2 2 2 2 1"
+ },
+ {
+  "index": "seg_03",
+  "language": "English",
+  "time": [
+   0,
+   14020
+  ],
+  "duration": "0.150 0.333 0.674 2.031 1.037 0.333 0.333 1.349 0.696 0.503 0.503 2.031 0.696 0.333 0.333 0.674 2.031",
+  "text": "<SP> to your hand <SP> where you are <SP> watch me fly <SP> watch me fly high",
+  "phoneme": "<SP> en_T-UW1 en_Y-AO1-R en_HH-AE1-N-D <SP> en_W-EH1-R en_Y-UW1 en_AA1-R <SP> en_W-AA1-CH en_M-IY1 en_F-L-AY1 <SP> en_W-AA1-CH en_M-IY1 en_F-L-AY1 en_HH-AY1",
+  "note_pitch": "0 71 71 67 0 67 65 64 0 69 69 69 0 64 60 55 57",
+  "note_type": "1 2 2 2 1 2 2 2 1 2 2 2 1 2 2 2 2"
+ }
+]

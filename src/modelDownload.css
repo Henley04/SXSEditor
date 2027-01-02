@@ -682,6 +682,11 @@ body {
   color: var(--accent-fg);
 }
 
+.model-card-badge.lang {
+  border-color: var(--status-ready, var(--accent-line));
+  color: var(--status-ready, var(--accent-fg));
+}
+
 .model-card-actions {
   display: flex;
   gap: var(--space-2);

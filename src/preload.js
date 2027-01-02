@@ -194,7 +194,8 @@ const _fullElectronAPI = {
   // Preview, export and superseded requests share the same renderer channels.
   onSVSProgress: (callback, synthesisId) => {
     const handler = (_event, data) => {
-      if (data.synthesisId === synthesisId) callback(data.progress);
+      // 第二参 ranges：已推理时间区间（秒），旧回调只读 progress 不受影响。
+      if (data.synthesisId === synthesisId) callback(data.progress, data.ranges);
     };
     ipcRenderer.on(IPC_CHANNELS.SVS_PROGRESS, handler);
     return () => ipcRenderer.removeListener(IPC_CHANNELS.SVS_PROGRESS, handler);
@@ -313,7 +314,7 @@ const _fullElectronAPI = {
     return () => ipcRenderer.removeListener(IPC_CHANNELS.MODEL_DOWNLOAD_FILE_COMPLETE, handler);
   },
   onModelDownloadComplete: (callback) => {
-    const handler = () => callback();
+    const handler = (_event, data) => callback(data);
     ipcRenderer.on(IPC_CHANNELS.MODEL_DOWNLOAD_COMPLETE, handler);
     return () => ipcRenderer.removeListener(IPC_CHANNELS.MODEL_DOWNLOAD_COMPLETE, handler);
   },
@@ -358,6 +359,12 @@ const _fullElectronAPI = {
   modelDownloadCheckFcpe: () => ipcRenderer.invoke(IPC_CHANNELS.MODEL_DOWNLOAD_CHECK_FCPE),
   modelDownloadStartFcpe: (revision) => ipcRenderer.invoke(IPC_CHANNELS.MODEL_DOWNLOAD_START_FCPE, revision),
   modelDownloadUnloadFcpe: () => ipcRenderer.invoke(IPC_CHANNELS.MODEL_DOWNLOAD_UNLOAD_FCPE),
+  // FCSinger / FCSinger2 single-file ONNX download/unload
+  modelDownloadCheckFcsinger: (kind) => ipcRenderer.invoke(IPC_CHANNELS.MODEL_DOWNLOAD_CHECK_FCSINGER, kind),
+  modelDownloadStartFcsinger: (kind, revision) => ipcRenderer.invoke(IPC_CHANNELS.MODEL_DOWNLOAD_START_FCSINGER, kind, revision),
+  modelDownloadUnloadFcsinger: (kind) => ipcRenderer.invoke(IPC_CHANNELS.MODEL_DOWNLOAD_UNLOAD_FCSINGER, kind),
+  modelDownloadUpdateFcsinger: (kind, revision) => ipcRenderer.invoke(IPC_CHANNELS.MODEL_DOWNLOAD_UPDATE_FCSINGER, kind, revision),
+  modelDownloadCheckFcsingerVersion: (kind) => ipcRenderer.invoke(IPC_CHANNELS.MODEL_DOWNLOAD_CHECK_FCSINGER_VERSION, kind),
   // Model version management
   modelDownloadCheckVersion: (precision) => ipcRenderer.invoke(IPC_CHANNELS.MODEL_DOWNLOAD_CHECK_VERSION, precision),
   modelDownloadCheckJpVersion: (precision) => ipcRenderer.invoke(IPC_CHANNELS.MODEL_DOWNLOAD_CHECK_JP_VERSION, precision),

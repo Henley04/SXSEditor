@@ -134,7 +134,9 @@ class SvsWorkerClient {
     const workerData = workerLogPath
       ? { ...this.workerData, workerLogPath }
       : this.workerData;
-    const worker = new Worker(script, { workerData });
+    // _workerCtor 仅作为测试替身注入点（生产环境为 node:worker_threads 的 Worker）。
+    const WorkerCtor = this._workerCtor || Worker;
+    const worker = new WorkerCtor(script, { workerData });
     this.worker = worker;
     worker.on('message', msg => {
       if (msg.type === 'ready') { readyResolve(); return; }
@@ -147,6 +149,8 @@ class SvsWorkerClient {
         }
         if (msg.event === 'progress') pending?.onProgress?.(msg.data);
         if (msg.event === 'chunk-audio') pending?.onChunkAudio?.(msg.data);
+        // worker 侧传的是 {startSec, endSec} 对象；调用方（svsIpc）按两个位置参数接收。
+        if (msg.event === 'inferred-range') pending?.onInferredRange?.(msg.data?.startSec, msg.data?.endSec);
         return;
       }
       if (!pending) return;
@@ -219,19 +223,19 @@ class SvsWorkerClient {
 
   init(language) { return this._call('init', { language }); }
   synthesize(notes, bpm, options = {}) {
-    const { onProgress, onChunkAudio, refF0Extractor: _refF0Extractor, ...serializable } = options;
+    const { onProgress, onChunkAudio, onInferredRange, refF0Extractor: _refF0Extractor, ...serializable } = options;
     return this._call('synthesize', { notes, bpm, language: options.language, options: {
-      ...serializable, __progress: !!onProgress, __chunkAudio: !!onChunkAudio,
-    } }, { onProgress, onChunkAudio });
+      ...serializable, __progress: !!onProgress, __chunkAudio: !!onChunkAudio, __inferredRange: !!onInferredRange,
+    } }, { onProgress, onChunkAudio, onInferredRange });
   }
   synthesizeMultiStreaming(fragments, bpm, options = {}) {
-    const { onProgress, onChunkAudio, ...serializable } = options;
+    const { onProgress, onChunkAudio, onInferredRange, ...serializable } = options;
     const cleanFragments = (fragments || []).map(f => ({
       ...f, options: f.options ? Object.fromEntries(Object.entries(f.options).filter(([, v]) => typeof v !== 'function')) : f.options,
     }));
     return this._call('synthesizeMultiStreaming', { fragments: cleanFragments, bpm, language: options.language, options: {
-      ...serializable, __progress: !!onProgress, __chunkAudio: !!onChunkAudio,
-    } }, { onProgress, onChunkAudio });
+      ...serializable, __progress: !!onProgress, __chunkAudio: !!onChunkAudio, __inferredRange: !!onInferredRange,
+    } }, { onProgress, onChunkAudio, onInferredRange });
   }
   resolveLyricToPhonemes(lyric) { return this._call('resolvePhonemes', { lyrics: [lyric] }).then(r => r[0]); }
   resolvePhonemes(lyrics, language) { return this._call('resolvePhonemes', { lyrics, language }); }

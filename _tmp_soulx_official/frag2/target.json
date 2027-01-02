@@ -1,0 +1,158 @@
+[
+ {
+  "index": "seg_00",
+  "language": "English",
+  "time": [
+   0,
+   2920
+  ],
+  "duration": "0.409 2.372 0.150",
+  "text": "<SP> la <SP>",
+  "phoneme": "<SP> en_L-AA1 <SP>",
+  "note_pitch": "0 67 0",
+  "note_type": "1 2 1"
+ },
+ {
+  "index": "seg_01",
+  "language": "English",
+  "time": [
+   0,
+   5380
+  ],
+  "duration": "0.150 2.372 0.355 2.372 0.150",
+  "text": "<SP> la <SP> la <SP>",
+  "phoneme": "<SP> en_L-AA1 <SP> en_L-AA1 <SP>",
+  "note_pitch": "0 69 0 71 0",
+  "note_type": "1 2 1 2 1"
+ },
+ {
+  "index": "seg_02",
+  "language": "English",
+  "time": [
+   0,
+   2320
+  ],
+  "duration": "0.150 2.031 0.150",
+  "text": "<SP> la <SP>",
+  "phoneme": "<SP> en_L-AA1 <SP>",
+  "note_pitch": "0 67 0",
+  "note_type": "1 2 1"
+ },
+ {
+  "index": "seg_03",
+  "language": "English",
+  "time": [
+   0,
+   2660
+  ],
+  "duration": "0.150 2.372 0.150",
+  "text": "<SP> la <SP>",
+  "phoneme": "<SP> en_L-AA1 <SP>",
+  "note_pitch": "0 67 0",
+  "note_type": "1 2 1"
+ },
+ {
+  "index": "seg_04",
+  "language": "English",
+  "time": [
+   0,
+   2660
+  ],
+  "duration": "0.150 2.372 0.150",
+  "text": "<SP> la <SP>",
+  "phoneme": "<SP> en_L-AA1 <SP>",
+  "note_pitch": "0 67 0",
+  "note_type": "1 2 1"
+ },
+ {
+  "index": "seg_05",
+  "language": "English",
+  "time": [
+   0,
+   5380
+  ],
+  "duration": "0.150 2.372 0.355 2.372 0.150",
+  "text": "<SP> la <SP> la <SP>",
+  "phoneme": "<SP> en_L-AA1 <SP> en_L-AA1 <SP>",
+  "note_pitch": "0 69 0 71 0",
+  "note_type": "1 2 1 2 1"
+ },
+ {
+  "index": "seg_06",
+  "language": "English",
+  "time": [
+   0,
+   3000
+  ],
+  "duration": "0.150 2.713 0.150",
+  "text": "<SP> la <SP>",
+  "phoneme": "<SP> en_L-AA1 <SP>",
+  "note_pitch": "0 64 0",
+  "note_type": "1 2 1"
+ },
+ {
+  "index": "seg_07",
+  "language": "English",
+  "time": [
+   0,
+   3000
+  ],
+  "duration": "0.150 2.713 0.150",
+  "text": "<SP> la <SP>",
+  "phoneme": "<SP> en_L-AA1 <SP>",
+  "note_pitch": "0 64 0",
+  "note_type": "1 2 1"
+ },
+ {
+  "index": "seg_08",
+  "language": "English",
+  "time": [
+   0,
+   3000
+  ],
+  "duration": "0.150 2.713 0.150",
+  "text": "<SP> la <SP>",
+  "phoneme": "<SP> en_L-AA1 <SP>",
+  "note_pitch": "0 63 0",
+  "note_type": "1 2 1"
+ },
+ {
+  "index": "seg_09",
+  "language": "English",
+  "time": [
+   0,
+   3000
+  ],
+  "duration": "0.150 2.713 0.150",
+  "text": "<SP> la <SP>",
+  "phoneme": "<SP> en_L-AA1 <SP>",
+  "note_pitch": "0 67 0",
+  "note_type": "1 2 1"
+ },
+ {
+  "index": "seg_10",
+  "language": "English",
+  "time": [
+   0,
+   3000
+  ],
+  "duration": "0.150 2.713 0.150",
+  "text": "<SP> la <SP>",
+  "phoneme": "<SP> en_L-AA1 <SP>",
+  "note_pitch": "0 69 0",
+  "note_type": "1 2 1"
+ },
+ {
+  "index": "seg_11",
+  "language": "English",
+  "time": [
+   0,
+   4220
+  ],
+  "duration": "0.150 4.077",
+  "text": "<SP> la",
+  "phoneme": "<SP> en_L-AA1",
+  "note_pitch": "0 64",
+  "note_type": "1 2"
+ }
+]

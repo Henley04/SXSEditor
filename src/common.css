@@ -314,6 +314,15 @@ input[type="radio"]:disabled {
 }
 #preview-line[data-phase="ready"] { background: var(--success); }
 #preview-line[data-phase="inferring"] { background: var(--warning); }
+/* 流式推理：已推理的时间区间按时间轴真实位置铺绿（left/width 由 previewStatus.js
+   按当前窗口的 时间→x 映射写入，随缩放/滚动重新对齐），其余部分保留警告色轨道。 */
+#preview-line[data-phase="inferring"] .preview-line-range {
+  position: absolute;
+  top: 0;
+  height: 100%;
+  background: var(--success);
+  transition: left 120ms linear, width 120ms linear;
+}
 #preview-line[data-phase="error"],
 #preview-line[data-phase="load-error"] { background: var(--danger); }
 

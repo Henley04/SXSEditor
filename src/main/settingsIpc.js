@@ -344,6 +344,7 @@ function registerSettingsIpc() {
       resetRmvpe();
       resetBasicPitch();
       resetRosvot();
+      try { require('../inference/fcsinger/render').resetFCSingerSessions(); } catch (_) {}
       // R23: 设备/精度相关设置已变，旧的 DML 设备列表缓存不再可信（原先该函数
       // 定义并导出但全仓无调用），下次 SETTINGS_GET_DML_DEVICES 重新枚举。
       invalidateDMLDevices();

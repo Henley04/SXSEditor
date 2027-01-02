@@ -17,6 +17,7 @@ import { resolvePitchMode } from '../shared/pitchControl.js';
 import { readPhonemeField } from '../shared/pluginPhonemes.js';
 import { beatsPerMeasureOf, forEachGridLine } from '../shared/timeSignature.js';
 import { createPlayheadFollower, PLAYHEAD_FOLLOW_DEFAULTS } from '../shared/playheadFollow.js';
+import { setPreviewRangeMapper, refreshPreviewRangeLayout } from '../shared/previewStatus.js';
 // U3: canvas 内容对读屏不可见 —— 渲染时把一句状态摘要写进 aria-live 容器。
 import { announce } from '../utils/a11yAnnounce.js';
 import { t } from '../i18n/index.js';
@@ -273,6 +274,14 @@ export function getPlayheadFollowSnapshot() {
 export function timeToX(beats) {
   return beats * BEAT_WIDTH * getZoomX() - getScrollX();
 }
+
+// 预览细线（#preview-line）的已推理区间与钢琴卷帘时间轴共用同一套 秒→视口 x
+// 映射（含 zoom 与横向滚动）；bpm 与画布一致取当前工程值。
+setPreviewRangeMapper((seconds) => {
+  const project = getCurrentProject();
+  const bpm = project && Number.isFinite(project.bpm) && project.bpm > 0 ? project.bpm : 120;
+  return timeToX((seconds * bpm) / 60);
+});
 
 export function xToTime(x) {
   return (x + getScrollX()) / (BEAT_WIDTH * getZoomX());
@@ -3584,6 +3593,8 @@ function _doRender() {
   _cachedParentHeight = h;
   _cachedParentWidth = w;
   _layoutCacheValid = true;
+  // 缩放/滚动/尺寸变化后重新对齐已推理区间绿块（内部按位置键去重，每帧开销可忽略）。
+  refreshPreviewRangeLayout();
   _renderInFlight++;
   try {
     _doRenderImpl(w, h);

@@ -2,7 +2,7 @@ import { state, dom, trackManager, setTimeDisplay } from './state.js';
 import { SAMPLE_RATE } from './constants.js';
 import { t } from '../i18n/index.js';
 import { TRANSPORT, getTransportState, setTransport, setTransportProgress, clearTransportStatus } from './transport.js';
-import { getPreviewStatus, setPreviewStatus } from '../shared/previewStatus.js';
+import { getPreviewStatus, setPreviewStatus, setPreviewRanges, setPreviewSettledRanges, computeSilentRanges } from '../shared/previewStatus.js';
 import { setLabel as _setLabel } from '../icons/iconHelper.js';
 import { showAlertDialog } from '../alertDialog.js';
 import { resolveQDriftDefault } from '../inference/pipeline/qdrift/defaults.js';
@@ -16,7 +16,7 @@ import {
   clearFragmentPrepCache,
 } from './audioSignature.js';
 import { computeAudibility } from '../shared/trackAudibility.js';
-import { firstNoteStart } from '../shared/activeNotes.js';
+import { firstNoteStart, computeActiveClippedNotes } from '../shared/activeNotes.js';
 import { normalizeVolumeEnvelope, applyVolumeEnvelopeInPlace } from '../shared/volumeEnvelope.js';
 import { frontendCacheKey } from '../shared/pipelineDecision.js';
 import { formatTime } from './uiControls.js';
@@ -151,6 +151,28 @@ function getAccompanimentMaxEndSample(bpm, { includeInaudible = false } = {}) {
     if (endSample > maxEndSample) maxEndSample = endSample;
   }
   return maxEndSample;
+}
+
+/**
+ * 推理开始时标记「无需推理即已就绪」的时间区间：纯伴奏段 / 无歌词的休止与空白。
+ * 这些区域不会出现在推理层的已推理区间里，不标记就会在细线上一直显示为黄色。
+ */
+function _applySettledPreviewRanges(fragments, bpm) {
+  const safeBpm = normalizeBpm(bpm);
+  const secPerBeat = 60 / safeBpm;
+  const noteRanges = [];
+  let vocalEndSec = 0;
+  for (const fragment of fragments) {
+    const fragEndSec = (fragment.startTime + fragment.duration) * secPerBeat;
+    if (fragEndSec > vocalEndSec) vocalEndSec = fragEndSec;
+    for (const note of computeActiveClippedNotes(fragment, fragment.notes)) {
+      const startSec = (fragment.startTime + note.start) * secPerBeat;
+      const endSec = (fragment.startTime + note.start + note.duration) * secPerBeat;
+      if (endSec > startSec) noteRanges.push({ startSec, endSec });
+    }
+  }
+  const accEndSec = getAccompanimentMaxEndSample(safeBpm, { includeInaudible: true }) / SAMPLE_RATE;
+  setPreviewSettledRanges(computeSilentRanges(Math.max(vocalEndSec, accEndSec), noteRanges));
 }
 
 // visibilitychange handler: pause rAF-driven UI updates when tab hidden
@@ -908,12 +930,30 @@ export async function playAll() {
 
     setTransport(TRANSPORT.SYNTHESIZING);
     setPreviewStatus('inferring');
+    _applySettledPreviewRanges(allFragments, state.project?.bpm);
     const inferenceOpts = getPreviewInferenceOptions();
     const totalRequests = inferenceOpts.diffStepChunk ? 1 : allFragments.length;
     let completedFrags = 0;
-    const showProgress = (percent) => {
+    // 顺序路径下 pipeline 上报的区间是相对当前分片起点的秒数，需加上分片起点；
+    // 流式路径（synthesizeMultiStreaming）上报的已经是项目时间轴绝对秒数。
+    const streamingMode = !!inferenceOpts.diffStepChunk;
+    let rangeOffsetSec = 0;
+    let sequentialDoneRanges = [];   // 顺序路径：已完成分片的区间（已加偏移）
+    let sequentialLiveRanges = [];   // 顺序路径：当前分片最新一次载荷的区间（已加偏移）
+    const showProgress = (percent, ranges) => {
       if (myGeneration !== _playGeneration || !state.isSynthesizing || getPreviewStatus() !== 'inferring') return;
       if (!Number.isFinite(percent) || percent < 0 || percent > 100) return;
+      if (Array.isArray(ranges)) {
+        if (streamingMode) {
+          setPreviewRanges(ranges);
+        } else {
+          sequentialLiveRanges = ranges.map(r => ({
+            startSec: r.startSec + rangeOffsetSec,
+            endSec: r.endSec + rangeOffsetSec,
+          }));
+          setPreviewRanges(sequentialDoneRanges.concat(sequentialLiveRanges));
+        }
+      }
       const overall = (completedFrags * 100 + percent) / totalRequests;
       setPreviewStatus('inferring', overall);
       if (!(_streamingActive && _scheduler?.isWaiting)) setTransportProgress(null, overall);
@@ -983,6 +1023,10 @@ export async function playAll() {
             cfgScheduleKeyframes: inferenceOpts.cfgScheduleKeyframes,
             dynamicThresholdEnabled: inferenceOpts.dynamicThresholdEnabled,
             dynamicThresholdPercentile: inferenceOpts.dynamicThresholdPercentile,
+            // 「重新合成」的一次性 nonce 必须透传到每个分片的 options：
+            // 主进程的整轮/分块缓存键都基于分片 options 计算，漏传会让 Retake
+            // 直接命中旧缓存、返回完全相同的音频（按钮看起来“失效”）。
+            ...(inferenceOpts.retakeNonce ? { retakeNonce: inferenceOpts.retakeNonce } : {}),
             // 频谱后处理（音色 → 频谱曲线）：随该 fragment 的 postprocess 下发，
             // 主窗口播放/导出与分片编辑器听感一致（未启用时为 null，零开销）。
             melPostprocess: prepared.melPostprocess,
@@ -996,9 +1040,36 @@ export async function playAll() {
         return;
       }
 
-      // 流式播放状态：仅在 playbackPauseOffset === 0 时启用流式播放。
-      // 若用户已拖拽 playhead 设置了起始位置，则等合成完成后从该位置整段播放。
-      const canStreamPlayback = state.playbackPauseOffset === 0;
+      // 流式播放从播放头当前位置起播（不再要求 offset===0）：
+      // 用户拖动播放头/暂停续播后仍走流式，不能退化成等整轮推理返回再整段播。
+      const canStreamPlayback = true;
+      const rawStartOffset = Number(state.playbackPauseOffset);
+      const plannedEndSec = (globalLastEnd / synthBpm) * 60;
+      const contentEndGuessSec = Math.max(
+        plannedEndSec,
+        getAccompanimentMaxEndSample(synthBpm, { includeInaudible: true }) / SAMPLE_RATE,
+      );
+      const normalizeStreamStart = (value) => {
+        let start = Number.isFinite(value) && value > 0 ? value : 0;
+        // 停在末尾再按播放 = 从头开始（与 startAudioPlayback 的 epoch 语义一致）。
+        if (contentEndGuessSec > 0 && start >= contentEndGuessSec - 1e-3) start = 0;
+        return start;
+      };
+      let streamStartSec = normalizeStreamStart(rawStartOffset);
+      state.playbackPauseOffset = streamStartSec;
+      // 最后一个人声音符的绝对结束位置（秒）：起点在它之后说明只剩伴奏尾奏，
+      // 没有人声 chunk 会再覆盖起点，第一块到达时就直接拉起伴奏时间轴。
+      let lastVocalEndBeat = 0;
+      for (const frag of multiFragments) {
+        const fragStartBeat = Number(frag.startTimeBeat) || 0;
+        for (const note of (frag.notes || [])) {
+          const endBeat = fragStartBeat + (Number(note.start) || 0) + (Number(note.duration) || 0);
+          if (endBeat > lastVocalEndBeat) lastVocalEndBeat = endBeat;
+        }
+      }
+      const lastVocalEndSec = (lastVocalEndBeat / synthBpm) * 60;
+      let outroOnlyStart = streamStartSec > 0 && streamStartSec >= lastVocalEndSec - 1e-3;
+
       let streamingChunkCleanup = null;
       let streamingStarted = false;
       // 首块只处理一次：迟到与否都要在这里定下最终时间基准。
@@ -1015,9 +1086,7 @@ export async function playAll() {
       // 重置 streaming scheduler 状态
       _streamingActive = false;
       _streamingFirstChunkOffsetSec = 0;
-      _streamingVocalEndSec = canStreamPlayback
-        ? (globalLastEnd / normalizeBpm(state.project.bpm)) * 60
-        : 0;
+      _streamingVocalEndSec = plannedEndSec;
       _streamingAccEndSec = 0;
       _streamingStreamEnds = new Map();
       _createScheduler();
@@ -1027,6 +1096,126 @@ export async function playAll() {
         // 启动后台 watchdog：窗口最小化时 rAF 挂起，需用定时器兜底
         // 检测 buffer underrun，保证等待推理在后台同样生效。
         _scheduler.activate();
+
+        /**
+         * 建立流式播放的时间轴与伴奏（只做一次）。
+         * 时间基准 = ctx.currentTime + 提前量 - streamStartSec，因此
+         * elapsed = ctx.currentTime - playbackStartTime 直接就是时间轴秒数，
+         * 起点不是 0 时播放头也从 streamStartSec 开始走。
+         * anchorChunkStartSec 仅用于日志。
+         */
+        const beginStreamingPlayback = (ctx, anchorChunkStartSec) => {
+          if (streamingStarted) return;
+          streamingStarted = true;
+          // P2-2: 流式播放走 WebAudio（chunk source 直连每轨 GainNode），
+          // 不可能同时是独占 PCM 输出。这里显式清零，避免上一次会话残留的
+          // useExclusiveMode=true 让 M/S 变化触发独占重建、与仍在响的流式
+          // source 叠加（并混用 ctx 墙钟导致巨大 elapsed）。
+          state.useExclusiveMode = false;
+          _streamingFirstChunkOffsetSec = anchorChunkStartSec;
+          state.playbackPauseOffset = streamStartSec;
+
+          // Schedule accompaniment tracks as independent BufferSources alongside
+          // the streaming vocal chunks. They connect to the same gainNode and
+          // are cleaned up via state.streamingSources. 伴奏也计入活跃 source
+          // 计数与播放前沿：完成判定需等待伴奏结束，避免伴奏长于人声时人声
+          // 一结束就提前终止播放并孤立伴奏 source，导致伴奏无法被暂停/停止。
+          //
+          // 顺序很重要：**先把所有 source 建好并登记，最后再定基准时刻并 start()**。
+          // 基准定在准备完成之后，首块才有完整余量；旧实现先定基准（+50ms）
+          // 再做这些同步工作，余量被吃光后 source.start(when) 被钳到"现在"，
+          // 首音起振被裁 —— 就是"播到第一个 MIDI 音符时卡一下"的直接成因。
+          const accPending = [];
+          for (const preparedAcc of preparedAccBuffers) {
+            const accTrack = preparedAcc.track;
+            const accBuffer = preparedAcc.buffer;
+            const accSource = ctx.createBufferSource();
+            accSource.buffer = accBuffer;
+            const accGain = ctx.createGain();
+            const accBaseGain = Number.isFinite(accTrack.accompanimentVolume) ? accTrack.accompanimentVolume : 1;
+            // P3: 不可听伴奏初值 0，播放中 M/S 恢复时由 applyAudibility 拉起。
+            const accAudible = streamAccAudibility.audible(accTrack);
+            accGain.gain.value = accAudible ? accBaseGain : 0;
+            accSource.connect(accGain).connect(state.gainNode);
+            // 登记给音量滑块 / M-S：流式路径同样支持播放中实时生效。
+            registerTrackGain(accTrack.id, accGain, accBaseGain, accAudible);
+            accPending.push({ track: accTrack, source: accSource, buffer: accBuffer });
+          }
+
+          // 时间线 streamStartSec 对应的 ctx 时刻 = 当前 + 提前量；
+          // 时间线 T 对应 ctx 时刻 = playbackStartTime + T。
+          state.playbackStartTime = ctx.currentTime + STREAM_START_LEAD_SEC - streamStartSec;
+          state.isPlaying = true;
+          setTransport(TRANSPORT.PLAYING);
+          startPlayheadAnimation();
+          console.log(`[MainPlay] PLAYBACK START | firstChunkOffsetSec=${anchorChunkStartSec.toFixed(3)} startSec=${streamStartSec.toFixed(3)} accBuffers=${accPending.length} t=${Date.now()}`);
+
+          // 只登记、不 start：首块可能因主线程长任务而晚于计划时刻，
+          // 那时整条时间轴要一起顺延（见下方 timeline shift）。伴奏若在这里
+          // 就 start()，基准后移后它仍停在旧时刻，人声与伴奏会错开 δ。
+          // 因此把 start() 推迟到「首块基准最终确定之后」统一执行。
+          for (const pending of accPending) {
+            const accSource = pending.source;
+            // 必须先登记 onended / 计数，再 start()：极短 buffer 或已过期的
+            // when 可能让 source 立刻 ended，先 start 后挂回调会永久漏计数。
+            const accSourceIdx = state.streamingSources.length;
+            const rec = { registered: true, sourceIdx: accSourceIdx, source: accSource };
+            accSource.onended = () => {
+              if (myGeneration !== _playGeneration) return;
+              if (rec.registered) {
+                rec.registered = false;
+                _scheduler.sourceEnded();
+              }
+              if (state.streamingSources[accSourceIdx] === accSource) {
+                state.streamingSources[accSourceIdx] = null;
+              }
+            };
+            _scheduler.addSource();
+            state.streamingSources.push(accSource);
+            pending.rec = rec;
+            pending.startSec = (pending.track.accompanimentStartTime || 0) / normalizeBpm(state.project.bpm) * 60;
+          }
+          accStartPending = () => {
+            if (accStarted) return;
+            accStarted = true;
+            const timelineStartCtx = state.playbackStartTime + streamStartSec;
+            const safeNow = ctx.currentTime + 0.01;
+            for (const pending of accPending) {
+              const accSource = pending.source;
+              const accBuffer = pending.buffer;
+              const accStartSec = pending.startSec;
+              // 从 streamStartSec 起播：伴奏若早于起点开始，则从内容偏移处切入；
+              // 若晚于起点开始，则按时间轴位置延后调度。
+              const accOffsetSec = Math.max(0, streamStartSec - accStartSec);
+              const accScheduleTime = Math.max(state.playbackStartTime + accStartSec, timelineStartCtx);
+              try {
+                if (accScheduleTime < safeNow) {
+                  const lateDelta = safeNow - accScheduleTime;
+                  const offset = accOffsetSec + lateDelta;
+                  if (offset >= accBuffer.duration) throw new Error('accompaniment fully elapsed');
+                  accSource.start(safeNow, offset);
+                } else {
+                  accSource.start(accScheduleTime, accOffsetSec);
+                }
+              } catch (err) {
+                accSource.onended = null;
+                if (pending.rec && pending.rec.registered) {
+                  pending.rec.registered = false;
+                  _scheduler.sourceEnded();
+                }
+                if (state.streamingSources[pending.rec.sourceIdx] === accSource) {
+                  state.streamingSources[pending.rec.sourceIdx] = null;
+                }
+                safeCleanup('audioPlayback.accSource.disconnect', () => accSource.disconnect());
+                console.warn(`[MainPlay] accompaniment start failed track=${pending.track.id}:`, err.message);
+                continue;
+              }
+              const accEndSec = accStartSec + accBuffer.duration;
+              if (accEndSec > _streamingAccEndSec) _streamingAccEndSec = accEndSec;
+            }
+          };
+        };
+
         streamingChunkCleanup = window.electronAPI.onSVSChunkAudio(async (chunkInfo) => {
           try {
             if (!chunkInfo || !chunkInfo.audio || chunkInfo.audio.length === 0) return;
@@ -1036,6 +1225,72 @@ export async function playAll() {
             // 跳回起点并重复播放，正是这条路径造成的。
             if (myGeneration !== _playGeneration || state.synthesisCancelled) return;
             if (state.streamingFinished) return;
+
+            // 起播前用户又拖了播放头（模型加载中 / 首个 chunk 未到）：采用最新位置。
+            // beginStreamingPlayback 一旦定下时间基准就不再改，之后由暂停→续播路径接管。
+            if (!streamingStarted) {
+              const latestStart = normalizeStreamStart(Number(state.playbackPauseOffset));
+              if (latestStart !== streamStartSec) {
+                streamStartSec = latestStart;
+                outroOnlyStart = streamStartSec > 0 && streamStartSec >= lastVocalEndSec - 1e-3;
+              }
+            }
+
+            const chunkStartSec = chunkInfo.sampleOffset / SAMPLE_RATE;
+            const chunkEndSec = chunkInfo.sampleEnd / SAMPLE_RATE;
+            const audioDurSec = chunkInfo.audio.length / SAMPLE_RATE;
+
+            // 更新该流的已交付末端（pacing 前沿 = 各活跃流的 min，见 _createScheduler）。
+            // streamKey/streamLast/streamManifest 由主进程随 chunk 下发；旧版主进程
+            // 无此字段时全部落在 'default' 流上，等价于旧的 max-end 前沿行为。
+            if (Array.isArray(chunkInfo.streamManifest)) {
+              for (const m of chunkInfo.streamManifest) {
+                if (m && m.key != null && !_streamingStreamEnds.has(String(m.key))) {
+                  // 未开始交付的流：把 pacing 前沿钉在其首 chunk 起点之前，
+                  // 保证它的首 chunk 到达时永远"准时"（不裁头、不移位）。
+                  _streamingStreamEnds.set(String(m.key), {
+                    end: (m.firstStartSample || 0) / SAMPLE_RATE,
+                    done: false,
+                  });
+                }
+              }
+            }
+            const streamKey = chunkInfo.streamKey != null ? String(chunkInfo.streamKey) : 'default';
+            let streamState = _streamingStreamEnds.get(streamKey);
+            if (!streamState) {
+              streamState = { end: chunkStartSec, done: false };
+              _streamingStreamEnds.set(streamKey, streamState);
+            }
+            if (chunkEndSec > streamState.end) streamState.end = chunkEndSec;
+            if (chunkInfo.streamLast) {
+              streamState.done = true;
+              console.log(`[MainPlay] SEG STREAM DONE | stream=${streamKey} endSec=${chunkEndSec.toFixed(3)} t=${Date.now()}`);
+            }
+
+            // 偏移起播裁剪：整块落在起点之前的 chunk 只更新流账本，不建
+            // buffer/source（缓存重放时可能有几十块，逐块拷贝是纯主线程浪费）。
+            const bufferOffsetSec = Math.max(0, streamStartSec - chunkStartSec);
+            const skipBeforeStart = bufferOffsetSec >= audioDurSec - 1e-9;
+
+            // 起点位于最后一个人声之后（纯伴奏尾奏）：没有任何人声 chunk 会
+            // 覆盖起点。第一块到达时就把伴奏时间轴拉起来，不能干等整轮推理返回。
+            if (!streamingStarted && skipBeforeStart && outroOnlyStart) {
+              beginStreamingPlayback(getAudioContext(), chunkStartSec);
+              // 没有任何人声 chunk 会触发 accStartPending，这里直接拉起伴奏。
+              if (accStartPending) accStartPending();
+            }
+
+            if (skipBeforeStart) {
+              // 等待中到来的跳过块可能刚把某条流标记 done，改变 pacing 前沿：
+              // 仍要走一次恢复流程，不能直接吞掉导致一直冻结。
+              if (_scheduler.isWaiting) {
+                await _scheduler.resumeFromWait();
+                if (myGeneration !== _playGeneration || state.synthesisCancelled || state.streamingFinished) return;
+                clearTransportStatus();
+                startPlayheadAnimation();
+              }
+              return;
+            }
 
             const ctx = getAudioContext();
             const audioBuffer = ctx.createBuffer(1, chunkInfo.audio.length, SAMPLE_RATE);
@@ -1069,155 +1324,10 @@ export async function playAll() {
             }
             source.connect(chunkGain);
 
-            const chunkStartSec = chunkInfo.sampleOffset / SAMPLE_RATE;
-            const chunkEndSec = chunkInfo.sampleEnd / SAMPLE_RATE;
-
-            // 更新该流的已交付末端（pacing 前沿 = 各活跃流的 min，见 _createScheduler）。
-            // streamKey/streamLast/streamManifest 由主进程随 chunk 下发；旧版主进程
-            // 无此字段时全部落在 'default' 流上，等价于旧的 max-end 前沿行为。
-            if (Array.isArray(chunkInfo.streamManifest)) {
-              for (const m of chunkInfo.streamManifest) {
-                if (m && m.key != null && !_streamingStreamEnds.has(String(m.key))) {
-                  // 未开始交付的流：把 pacing 前沿钉在其首 chunk 起点之前，
-                  // 保证它的首 chunk 到达时永远"准时"（不裁头、不移位）。
-                  _streamingStreamEnds.set(String(m.key), {
-                    end: (m.firstStartSample || 0) / SAMPLE_RATE,
-                    done: false,
-                  });
-                }
-              }
-            }
-            const streamKey = chunkInfo.streamKey != null ? String(chunkInfo.streamKey) : 'default';
-            let streamState = _streamingStreamEnds.get(streamKey);
-            if (!streamState) {
-              streamState = { end: chunkStartSec, done: false };
-              _streamingStreamEnds.set(streamKey, streamState);
-            }
-            if (chunkEndSec > streamState.end) streamState.end = chunkEndSec;
-            if (chunkInfo.streamLast) {
-              streamState.done = true;
-              console.log(`[MainPlay] SEG STREAM DONE | stream=${streamKey} endSec=${chunkEndSec.toFixed(3)} t=${Date.now()}`);
-            }
-            // 所有计算使用全局秒（项目时间线上的绝对位置）：
-            // playhead 在 drawPlayheadLine 中也以全局秒绘制，与 MIDI note 的
-            // global beat 位置对齐。pipeline 已将 chunk 的 sampleOffset 调整为
-            // fragStartSample + firstNoteOffsetSample + segSampleOffset + ...，
-            // 即首 chunk 的全局位置就是首音符的全局位置，playhead 直接从该位置开始。
-
-            // 第一个 chunk：初始化时间基准。
-            // playbackStartTime 的语义是"时间线 0 秒对应的 ctx 渲染时刻"，
-            // 与 startSharedPlayback() 的 `startAt - offset` 同义。这里取
-            // currentTime + 0.05，首 chunk 随后按 `基准 + chunkStartSec` 调度，
-            // 于是第 N 秒的内容就在第 N 秒发声；elapsed 自然从 0 开始走。
-            // （旧注释写的是 `+ 0.05 - chunkStartSec`，那是被改掉的旧实现：
-            //   那样减一次会让首 chunk 提前 chunkStartSec 秒发声。）
+            // 第一个可用 chunk：初始化时间基准（streamStartSec 非 0 时基准前移，
+            // elapsed 直接落在播放头位置）。
             if (!streamingStarted) {
-              streamingStarted = true;
-              // P2-2: 流式播放走 WebAudio（chunk source 直连每轨 GainNode），
-              // 不可能同时是独占 PCM 输出。这里显式清零，避免上一次会话残留的
-              // useExclusiveMode=true 让 M/S 变化触发独占重建、与仍在响的流式
-              // source 叠加（并混用 ctx 墙钟导致巨大 elapsed）。
-              state.useExclusiveMode = false;
-              _streamingFirstChunkOffsetSec = chunkStartSec;
-              state.playbackPauseOffset = 0;
-
-              // Schedule accompaniment tracks as independent BufferSources
-              // alongside the streaming vocal chunks. They connect to the same
-              // gainNode and are cleaned up via state.streamingSources.
-              // 伴奏也计入活跃 source 计数与播放前沿：完成判定需等待伴奏结束，
-              // 避免伴奏长于人声时人声一结束就提前终止播放并孤立伴奏 source，
-              // 导致伴奏无法被暂停/停止。
-              //
-              // 顺序很重要：**先把所有 source 建好并登记，最后再定基准时刻并 start()**。
-              // 基准定在准备完成之后，首块才有完整余量；旧实现先定基准（+50ms）
-              // 再做这些同步工作，余量被吃光后 source.start(when) 被钳到"现在"，
-              // 首音起振被裁 —— 就是"播到第一个 MIDI 音符时卡一下"的直接成因。
-              const accPending = [];
-              for (const prepared of preparedAccBuffers) {
-                const accTrack = prepared.track;
-                const accBuffer = prepared.buffer;
-                const accSource = ctx.createBufferSource();
-                accSource.buffer = accBuffer;
-                const accGain = ctx.createGain();
-                const accBaseGain = Number.isFinite(accTrack.accompanimentVolume) ? accTrack.accompanimentVolume : 1;
-                // P3: 不可听伴奏初值 0，播放中 M/S 恢复时由 applyAudibility 拉起。
-                const accAudible = streamAccAudibility.audible(accTrack);
-                accGain.gain.value = accAudible ? accBaseGain : 0;
-                accSource.connect(accGain).connect(state.gainNode);
-                // 登记给音量滑块 / M-S：流式路径同样支持播放中实时生效。
-                registerTrackGain(accTrack.id, accGain, accBaseGain, accAudible);
-                accPending.push({ track: accTrack, source: accSource, buffer: accBuffer });
-              }
-
-              // 基准时刻：余量见 STREAM_START_LEAD_SEC（0.12 s）。旧值 0.05
-              // 在低端机上不足以覆盖首块 AudioBuffer 拷贝 + rAF 启动的开销。
-              state.playbackStartTime = ctx.currentTime + STREAM_START_LEAD_SEC;
-              state.isPlaying = true;
-              setTransport(TRANSPORT.PLAYING);
-              startPlayheadAnimation();
-              console.log(`[MainPlay] PLAYBACK START | firstChunkOffsetSec=${chunkStartSec.toFixed(3)} stream=${streamKey} accBuffers=${accPending.length} t=${Date.now()}`);
-
-              // 只登记、不 start：首块可能因主线程长任务而晚于计划时刻，
-              // 那时整条时间轴要一起顺延（见下方 timeline shift）。伴奏若在这里
-              // 就 start()，基准后移后它仍停在旧时刻，人声与伴奏会错开 δ。
-              // 因此把 start() 推迟到「首块基准最终确定之后」统一执行。
-              for (const pending of accPending) {
-                const accSource = pending.source;
-                // 必须先登记 onended / 计数，再 start()：极短 buffer 或已过期的
-                // when 可能让 source 立刻 ended，先 start 后挂回调会永久漏计数。
-                const accSourceIdx = state.streamingSources.length;
-                const rec = { registered: true, sourceIdx: accSourceIdx, source: accSource };
-                accSource.onended = () => {
-                  if (myGeneration !== _playGeneration) return;
-                  if (rec.registered) {
-                    rec.registered = false;
-                    _scheduler.sourceEnded();
-                  }
-                  if (state.streamingSources[accSourceIdx] === accSource) {
-                    state.streamingSources[accSourceIdx] = null;
-                  }
-                };
-                _scheduler.addSource();
-                state.streamingSources.push(accSource);
-                pending.rec = rec;
-                pending.startSec = (pending.track.accompanimentStartTime || 0) / normalizeBpm(state.project.bpm) * 60;
-              }
-              accStartPending = () => {
-                if (accStarted) return;
-                accStarted = true;
-                for (const pending of accPending) {
-                  const accSource = pending.source;
-                  const accBuffer = pending.buffer;
-                  const accStartSec = pending.startSec;
-                  const accScheduleTime = state.playbackStartTime + accStartSec;
-                  const safeNow = ctx.currentTime + 0.01;
-                  try {
-                    if (accScheduleTime < safeNow) {
-                      // The first MIDI chunk may begin after timeline zero. Start the
-                      // accompaniment at the matching offset, not from its head.
-                      const offset = Math.max(0, safeNow - accScheduleTime);
-                      if (offset >= accBuffer.duration) throw new Error('accompaniment fully elapsed');
-                      accSource.start(safeNow, offset);
-                    } else {
-                      accSource.start(accScheduleTime);
-                    }
-                  } catch (err) {
-                    accSource.onended = null;
-                    if (pending.rec && pending.rec.registered) {
-                      pending.rec.registered = false;
-                      _scheduler.sourceEnded();
-                    }
-                    if (state.streamingSources[pending.rec.sourceIdx] === accSource) {
-                      state.streamingSources[pending.rec.sourceIdx] = null;
-                    }
-                    safeCleanup('audioPlayback.accSource.disconnect', () => accSource.disconnect());
-                    console.warn(`[MainPlay] accompaniment start failed track=${pending.track.id}:`, err.message);
-                    continue;
-                  }
-                  const accEndSec = accStartSec + accBuffer.duration;
-                  if (accEndSec > _streamingAccEndSec) _streamingAccEndSec = accEndSec;
-                }
-              };
+              beginStreamingPlayback(ctx, chunkStartSec);
             }
 
             // 更新 buffer 前沿（已收到音频的最远全局位置）
@@ -1228,7 +1338,8 @@ export async function playAll() {
             // 检测 chunk 是否到达过晚（调度时间已过去）。
             // 这可能发生在 rAF underrun 检测尚未触发的竞态条件下。
             // 若到达过晚且推理未完成，进入等待状态，由下方恢复逻辑重新调度。
-            const prelimScheduleTime = state.playbackStartTime + chunkStartSec;
+            const contentStartSec = Math.max(chunkStartSec, streamStartSec);
+            const prelimScheduleTime = state.playbackStartTime + contentStartSec;
             const minTime = ctx.currentTime + 0.01;
             if (prelimScheduleTime < minTime && !_scheduler.inferenceDone && !_scheduler.isWaiting) {
               // 进入等待状态：scheduler 内部 suspend AudioContext
@@ -1267,7 +1378,7 @@ export async function playAll() {
             // （source.start(when, offset) 的 offset），使内容位置始终等于
             // 共享时钟位置（与伴奏/播放头/先前 chunk 严格对齐），且 chunk
             // 仍在原定结束时刻结束——与后续 chunk 无缝衔接、零重叠。
-            let chunkStartCtxTime = state.playbackStartTime + chunkStartSec;
+            let chunkStartCtxTime = state.playbackStartTime + contentStartSec;
             // 首块是"第一个音"本身：它前面没有音频，裁头等于削掉起振。基准时刻
             // 已定在所有同步准备之后，正常情况下不会迟到；若仍迟到（主线程被长
             // 任务/GC 占用），这里**平移共享基准**而不是只把本块 offset 置 0 ——
@@ -1288,7 +1399,9 @@ export async function playAll() {
             const startCtxTime = Math.max(chunkStartCtxTime, ctx.currentTime + 0.01);
             const lateSec = Math.max(0, startCtxTime - chunkStartCtxTime);
             const chunkDurSec = audioBuffer.duration;
-            if (lateSec >= chunkDurSec) {
+            // 起点落在 chunk 内部时先裁掉起点之前的头部；再叠加迟到量。
+            const startOffsetSec = bufferOffsetSec + lateSec;
+            if (startOffsetSec >= chunkDurSec - 1e-9) {
               // 整个 chunk 已过期：内容无可播部分，丢弃（buffer 前沿已覆盖
               // 其范围；播放头会经过一小段静音，直到下一个 chunk）。
               safeCleanup('audioPlayback.source.disconnect', () => source.disconnect());
@@ -1315,7 +1428,7 @@ export async function playAll() {
               registered = true;
               state.streamingSources.push(source);
               try {
-                source.start(startCtxTime, lateSec);
+                source.start(startCtxTime, startOffsetSec);
               } catch (err) {
                 source.onended = null;
                 if (registered) {
@@ -1472,6 +1585,9 @@ export async function playAll() {
         if (clippedNotes.length === 0) { completedFrags++; continue; }
 
         const volumeEnvelope = normalizeVolumeEnvelope(fragment.envelopes?.volume);
+        sequentialDoneRanges = sequentialDoneRanges.concat(sequentialLiveRanges);
+        sequentialLiveRanges = [];
+        rangeOffsetSec = (fragment.startTime / seqBpm) * 60;
         const audioData = await window.electronAPI.synthesizeSVS({
           synthesisId,
           notes: clippedNotes,
@@ -1502,6 +1618,8 @@ export async function playAll() {
             cfgScheduleKeyframes: inferenceOpts.cfgScheduleKeyframes,
             dynamicThresholdEnabled: inferenceOpts.dynamicThresholdEnabled,
             dynamicThresholdPercentile: inferenceOpts.dynamicThresholdPercentile,
+            // 同流式分支：「重新合成」nonce 必须透传，否则主进程直接命中旧缓存。
+            ...(inferenceOpts.retakeNonce ? { retakeNonce: inferenceOpts.retakeNonce } : {}),
             // 频谱后处理（音色 → 频谱曲线）：随该 fragment 的 postprocess 下发，
             // 主窗口播放/导出与分片编辑器听感一致（未启用时为 null，零开销）。
             melPostprocess: prepared.melPostprocess,

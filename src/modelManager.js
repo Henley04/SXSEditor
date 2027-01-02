@@ -17,7 +17,90 @@ const MODEL_IDS = {
   sifigan: 'syxppp/sifigan-onnx',
   // FCPE ONNX 模型仓库 (Fully Convolutional Pitch Estimator, 音高 F0 提取)
   fcpe: 'syxppp/FCPE',
+  // FCSinger / FCSinger2 单文件 ONNX（BYOL 身份编码器 + 声学模型 + 声码器）
+  fcsinger: 'syxppp/FCSinger-onnx',
+  fcsinger2: 'syxppp/FCSinger2-onnx',
 };
+
+// FCSinger 系列存放在 onnx_models/ 根目录（单文件、仅 FP32）。
+const FCSINGER_MODEL_FILES = Object.freeze({
+  fcsinger: 'fcsinger_ja_fp32.onnx',
+  fcsinger2: 'fcsinger2_ja_fp32.onnx',
+});
+
+function getFcsingerLocalFilePath(modelDir, kind) {
+  const file = FCSINGER_MODEL_FILES[kind];
+  if (!file) return null;
+  return path.join(modelDir, file);
+}
+
+function getFcsingerFileDownloadUrl(kind, revision) {
+  if (!revision) return null;
+  const modelId = MODEL_IDS[kind];
+  const file = FCSINGER_MODEL_FILES[kind];
+  if (!modelId || !file) return null;
+  return `${MODELSCOPE_ENDPOINT}/api/v1/models/${modelId}/repo?Revision=${encodeURIComponent(revision)}&FilePath=${encodeURIComponent(file)}`;
+}
+
+function getFcsingerVersionPath(modelDir, kind) {
+  return path.join(modelDir, `${kind}_version.json`);
+}
+
+async function getFcsingerTags(kind) {
+  return _fetchTagsCached(MODEL_IDS[kind]);
+}
+
+async function getFcsingerRevision(kind) {
+  const tags = await getFcsingerTags(kind);
+  return getLatestTag(tags) || 'master';
+}
+
+function getLocalFcsingerVersion(modelDir, kind) {
+  try {
+    const data = JSON.parse(fs.readFileSync(getFcsingerVersionPath(modelDir, kind), 'utf-8'));
+    return data.version || null;
+  } catch (_) { return null; }
+}
+
+function getLocalFcsingerRevision(modelDir, kind) {
+  try {
+    const data = JSON.parse(fs.readFileSync(getFcsingerVersionPath(modelDir, kind), 'utf-8'));
+    return data.revision || null;
+  } catch (_) { return null; }
+}
+
+async function checkFcsingerVersion(modelDir, kind) {
+  const localVersion = getLocalFcsingerVersion(modelDir, kind);
+  const localRevision = getLocalFcsingerRevision(modelDir, kind);
+  let hasModelFiles = false;
+  try {
+    const fullPath = getFcsingerLocalFilePath(modelDir, kind);
+    hasModelFiles = !!fullPath && fs.existsSync(fullPath) && fs.statSync(fullPath).size > 0;
+  } catch (_) {}
+  return {
+    updateAvailable: false,
+    localVersion,
+    latestVersion: localRevision || localVersion || 'master',
+    hasModelFiles,
+    localRevision,
+    isLatestV0OrNull: true,
+  };
+}
+
+function saveFcsingerVersion(modelDir, kind, revision) {
+  if (!revision) return;
+  try {
+    _atomicWriteJsonSync(getFcsingerVersionPath(modelDir, kind), {
+      version: revision,
+      revision,
+      model: kind,
+      updatedAt: new Date().toISOString(),
+    });
+    console.log(`[ModelManager] Saved ${kind} ONNX version (revision: ${revision})`);
+  } catch (err) {
+    console.warn(`[ModelManager] Failed to save ${kind} version:`, err.message);
+  }
+}
 
 // FCPE 文件的远程仓库路径 → 本地相对路径映射。
 // 仓库里 fcpe_model.onnx 位于根目录，但应用统一把该模型放到
@@ -2394,6 +2477,7 @@ async function downloadMissingFiles(modelDir, missingFiles, options = {}) {
 module.exports = {
   MODEL_FILE_MANIFEST,
   MODEL_IDS,
+  FCSINGER_MODEL_FILES,
   JP_MODEL_IDS,
   JP_MODEL_FILE_MANIFEST,
   DEFAULT_PRECISION,
@@ -2418,6 +2502,15 @@ module.exports = {
   getJpFileDownloadUrl,
   getSifiganFileDownloadUrl,
   getFcpeFileDownloadUrl,
+  getFcsingerLocalFilePath,
+  getFcsingerFileDownloadUrl,
+  getFcsingerVersionPath,
+  getFcsingerTags,
+  getFcsingerRevision,
+  getLocalFcsingerVersion,
+  getLocalFcsingerRevision,
+  checkFcsingerVersion,
+  saveFcsingerVersion,
   getModelId,
   getJpModelId,
   getRemoteFileSize,
@@ -2435,6 +2528,10 @@ module.exports = {
   VOCODER_MODEL_FILES,
   isPrecisionDownloadable,
   isAllowedDownloadHost,
+  TEMP_SUFFIX,
+  CHUNK_META_SUFFIX,
+  CHUNK_PART_SUFFIX,
+  MAX_GLOBAL_CONCURRENCY,
   // Remote file list (smart onnx+data detection)
   listModelFiles,
   filterMissingByRemote,

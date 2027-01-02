@@ -19,6 +19,7 @@ import { isPluginTrack } from '../editor/trackManager.js';
 import { pitchCurveBadgeKind, PITCH_BADGE_MIXED } from '../shared/pitchControl.js';
 import { beatsPerMeasureOf, forEachGridLine, measureNumberAt } from '../shared/timeSignature.js';
 import { createPlayheadFollower } from '../shared/playheadFollow.js';
+import { setPreviewRangeMapper, refreshPreviewRangeLayout } from '../shared/previewStatus.js';
 // 底部钢琴卷帘：时间轴是"唯一重绘入口"，卷帘的重绘与播放头都挂在这里。
 // 循环依赖（pianoRoll 也 import 本模块的 refreshAll）只发生在函数调用层，
 // 模块顶层没有互相调用，ESM 活绑定下安全。
@@ -656,6 +657,8 @@ export function renderFragmentTimeline() {
   state.fragmentScrollX = Math.max(0, Math.min(state.fragmentScrollX, virtualWidth - viewportWidth));
   state.fragmentScrollY = Math.max(0, Math.min(state.fragmentScrollY, contentHeight - viewportHeight));
   syncFragmentScroll({ ...metrics, viewportWidth, viewportHeight });
+  // 已推理区间绿块与标尺同坐标系：缩放/滚动后立即重新对齐（内部按位置键去重）。
+  refreshPreviewRangeLayout();
 
   // Clear in device-independent viewport coordinates, then translate the
   // world timeline into the viewport. Existing fragment drawing remains in
@@ -1019,6 +1022,10 @@ export function playbackTimeToX(seconds) {
   const beat = (seconds / 60) * (state.project?.bpm || 120);
   return beat * beatWidth;
 }
+
+// 预览细线（#preview-line）的已推理区间与时间轴共用同一套 秒→视口 x 映射
+// （含 zoom 与横向滚动），这样绿块才能和标尺上的真实时间位置对齐。
+setPreviewRangeMapper((seconds) => playbackTimeToX(seconds) - state.fragmentScrollX);
 
 /**
  * 把 fragment canvas 内部的 X 坐标转换为秒数。

@@ -107,6 +107,8 @@ function normalizeSettings(settings) {
   if (out.activeApiProviderId !== undefined && typeof out.activeApiProviderId !== 'string') {
     delete out.activeApiProviderId;
   }
+  // FCSinger 已改为应用内下载的本地 ONNX 模型；清掉旧版本遗留的路径设置。
+  if (out.fcsingerHome !== undefined) delete out.fcsingerHome;
   // 写注册表的开关：只认严格的 true。字符串 "true" / 1 一律当关 —— 这个开关的
   // 副作用是改用户系统，宽松解析的代价不对称。
   if (out.pluginFileAssociations !== undefined) out.pluginFileAssociations = out.pluginFileAssociations === true;

@@ -368,7 +368,7 @@ window.electronAPI.onModelDownloadMissingFiles((files) => {
   // Skip main-model UI updates when an optional model (JP/SiFiGAN) is being
   // downloaded — those flows reuse the same IPC events but should not reset
   // the main model panel.
-  if (jpState.isDownloading || sifiganState.isDownloading || fcpeState.isDownloading) {
+  if (jpState.isDownloading || sifiganState.isDownloading || fcpeState.isDownloading || _anyFcsingerDownloading()) {
     return;
   }
   missingFiles.length = 0;
@@ -433,7 +433,8 @@ window.electronAPI.onModelDownloadProgress((data) => {
   // Skip main-model UI updates when an optional model (JP/SiFiGAN) is being
   // downloaded — those flows reuse the same IPC events but should not update
   // the main model progress bar / file list.
-  if (jpState.isDownloading || sifiganState.isDownloading || fcpeState.isDownloading) {
+  if (jpState.isDownloading || sifiganState.isDownloading || fcpeState.isDownloading || _anyFcsingerDownloading()) {
+    _updateFcsingerProgress(data);
     return;
   }
   const state = fileStates[data.currentFile];
@@ -448,7 +449,7 @@ window.electronAPI.onModelDownloadProgress((data) => {
 
 window.electronAPI.onModelDownloadFileStart((data) => {
   // Skip for optional model downloads (JP/SiFiGAN)
-  if (jpState.isDownloading || sifiganState.isDownloading || fcpeState.isDownloading) {
+  if (jpState.isDownloading || sifiganState.isDownloading || fcpeState.isDownloading || _anyFcsingerDownloading()) {
     return;
   }
   fileStates[data.filePath] = { status: 'downloading', progress: 0, downloaded: 0, total: 0 };
@@ -466,7 +467,7 @@ window.electronAPI.onModelDownloadFileStart((data) => {
 
 window.electronAPI.onModelDownloadFileComplete((data) => {
   // Skip for optional model downloads (JP/SiFiGAN)
-  if (jpState.isDownloading || sifiganState.isDownloading || fcpeState.isDownloading) {
+  if (jpState.isDownloading || sifiganState.isDownloading || fcpeState.isDownloading || _anyFcsingerDownloading()) {
     return;
   }
   const state = fileStates[data.filePath];
@@ -476,7 +477,14 @@ window.electronAPI.onModelDownloadFileComplete((data) => {
   renderFileList();
 });
 
-window.electronAPI.onModelDownloadComplete(() => {
+window.electronAPI.onModelDownloadComplete((data) => {
+  // FCSinger / FCSinger2 download: refresh only the finished card.
+  if (data && (data.kind === 'fcsinger' || data.kind === 'fcsinger2')) {
+    const state = fcsingerStates[data.kind];
+    if (state) state.isDownloading = false;
+    refreshFcsingerCard(data.kind);
+    return;
+  }
   // JP/SiFiGAN downloads reuse the same 'complete' event. Route to the right
   // card refresh and skip main-model UI updates. Note: isDownloading flags
   // may have already been reset by the click handler's finally block (the
@@ -485,10 +493,14 @@ window.electronAPI.onModelDownloadComplete(() => {
   // download. Otherwise, treat it as an optional model completion and
   // refresh all optional cards.
   if (!isDownloading) {
-    // Optional model (JP, SiFiGAN or FCPE) completed — refresh all cards
+    // Optional model (JP, SiFiGAN or FCPE) completed — refresh all cards,
+    // but never cancel an in-flight FCSinger download's state.
     jpState.isDownloading = false;
     sifiganState.isDownloading = false;
     fcpeState.isDownloading = false;
+    for (const kind of ['fcsinger', 'fcsinger2']) {
+      if (fcsingerStates[kind] && !fcsingerStates[kind].isDownloading) refreshFcsingerCard(kind);
+    }
     refreshJpCard();
     refreshSifiganCard();
     refreshFcpeCard();
@@ -514,11 +526,24 @@ window.electronAPI.onModelDownloadComplete(() => {
 });
 
 window.electronAPI.onModelDownloadError((data) => {
+  // FCSinger / FCSinger2 download error: surface it on the matching card.
+  if (data && (data.kind === 'fcsinger' || data.kind === 'fcsinger2')) {
+    const kind = data.kind;
+    const state = fcsingerStates[kind];
+    if (state) state.isDownloading = false;
+    refreshFcsingerCard(kind).then(() => {
+      _showFcsingerTooltip(kind, data.message || t('modelDownload.downloadFailed'));
+    });
+    return;
+  }
   // Optional model error — refresh cards and skip main-model UI updates
   if (!isDownloading) {
     jpState.isDownloading = false;
     sifiganState.isDownloading = false;
     fcpeState.isDownloading = false;
+    for (const kind of ['fcsinger', 'fcsinger2']) {
+      if (fcsingerStates[kind] && !fcsingerStates[kind].isDownloading) refreshFcsingerCard(kind);
+    }
     if (data && data.message) showJpTooltip(data.message);
     refreshJpCard();
     refreshSifiganCard();
@@ -1400,6 +1425,185 @@ document.getElementById('fcpeUpdateBtn').addEventListener('click', async () => {
   }
 });
 
+// ===== FCSinger / FCSinger2 single-file ONNX cards =====
+const fcsingerStates = {
+  fcsinger: { status: 'checking', files: null, missingCount: 0, isDownloading: false },
+  fcsinger2: { status: 'checking', files: null, missingCount: 0, isDownloading: false },
+};
+const FCSINGER_FILE_BY_KIND = {
+  fcsinger: 'fcsinger_ja_fp32.onnx',
+  fcsinger2: 'fcsinger2_ja_fp32.onnx',
+};
+function _anyFcsingerDownloading() {
+  return Object.values(fcsingerStates).some(s => s.isDownloading);
+}
+function _fcsingerEl(kind, suffix) {
+  return document.getElementById(`${kind}${suffix}`);
+}
+function _updateFcsingerProgress(data) {
+  if (!data) return;
+  const kind = Object.keys(FCSINGER_FILE_BY_KIND).find(k => data.currentFile === FCSINGER_FILE_BY_KIND[k]);
+  if (!kind) return;
+  const bar = _fcsingerEl(kind, 'ProgressBar');
+  const text = _fcsingerEl(kind, 'ProgressText');
+  if (bar && data.bytesTotal > 0) {
+    const pct = Math.min(100, Math.max(0, Math.round(data.bytesDownloaded / data.bytesTotal * 100)));
+    bar.style.width = `${pct}%`;
+    if (text) text.textContent = `${pct}% (${formatBytes(data.bytesDownloaded)}/${formatBytes(data.bytesTotal)})`;
+  }
+}
+function _setFcsingerStatus(kind, text, indicator) {
+  const st = _fcsingerEl(kind, 'StatusText');
+  if (st) st.textContent = text;
+  const dot = _fcsingerEl(kind, 'StatusIndicator');
+  if (dot) dot.className = 'status-indicator ' + indicator;
+}
+function _showFcsingerTooltip(kind, message) {
+  const el = _fcsingerEl(kind, 'Tooltip');
+  if (!el) return;
+  if (message) { el.textContent = message; el.style.display = 'block'; el.classList.add('visible'); }
+  else { el.style.display = 'none'; el.classList.remove('visible'); }
+}
+function renderFcsingerCard(kind) {
+  const state = fcsingerStates[kind];
+  const downloadBtn = _fcsingerEl(kind, 'DownloadBtn');
+  const unloadBtn = _fcsingerEl(kind, 'UnloadBtn');
+  const progress = _fcsingerEl(kind, 'Progress');
+  const updateBtn = _fcsingerEl(kind, 'UpdateBtn');
+  if (!downloadBtn || !unloadBtn) return;
+  progress.style.display = 'none';
+  if (updateBtn) updateBtn.style.display = 'none';
+  switch (state.status) {
+    case 'installed':
+      downloadBtn.style.display = 'none';
+      unloadBtn.style.display = 'inline-block';
+      unloadBtn.disabled = false;
+      _setFcsingerStatus(kind, t('modelDownload.fcsingerInstalled'), 'installed');
+      _showFcsingerTooltip(kind, '');
+      if (updateBtn) updateBtn.style.display = 'inline-block';
+      break;
+    case 'not_downloaded':
+      downloadBtn.style.display = 'inline-block';
+      downloadBtn.disabled = false;
+      unloadBtn.style.display = 'none';
+      _setFcsingerStatus(kind, t('modelDownload.fcsingerNotDownloaded'), 'not_downloaded');
+      _showFcsingerTooltip(kind, '');
+      break;
+    case 'downloading':
+      downloadBtn.style.display = 'inline-block';
+      downloadBtn.disabled = true;
+      unloadBtn.style.display = 'none';
+      progress.style.display = 'block';
+      {
+        const bar = _fcsingerEl(kind, 'ProgressBar');
+        const text = _fcsingerEl(kind, 'ProgressText');
+        if (bar) bar.style.width = '0%';
+        if (text) text.textContent = '';
+      }
+      _setFcsingerStatus(kind, t('modelDownload.checking'), 'downloading');
+      break;
+    case 'download_url_not_configured':
+      downloadBtn.style.display = 'inline-block';
+      downloadBtn.disabled = true;
+      unloadBtn.style.display = 'none';
+      _setFcsingerStatus(kind, t('modelDownload.fcsingerUrlNotConfigured'), 'warning');
+      _showFcsingerTooltip(kind, t('modelDownload.fcsingerUrlNotConfiguredTooltip'));
+      break;
+    default:
+      downloadBtn.style.display = 'inline-block';
+      downloadBtn.disabled = true;
+      unloadBtn.style.display = 'none';
+      _setFcsingerStatus(kind, t('modelDownload.checking'), 'checking');
+      _showFcsingerTooltip(kind, '');
+      break;
+  }
+}
+async function refreshFcsingerCard(kind) {
+  const state = fcsingerStates[kind];
+  if (!state) return;
+  state.status = 'checking';
+  renderFcsingerCard(kind);
+  try {
+    const result = await window.electronAPI.modelDownloadCheckFcsinger(kind);
+    state.status = result.status;
+    state.files = result.files;
+    state.missingCount = Object.values(result.files || {}).filter(f => !f.exists).length;
+  } catch (err) {
+    console.error(`[FCSinger:${kind}] status check failed:`, err);
+    state.status = 'not_downloaded';
+  }
+  renderFcsingerCard(kind);
+}
+async function _downloadFcsinger(kind) {
+  const state = fcsingerStates[kind];
+  if (!state || state.isDownloading) return;
+  state.isDownloading = true;
+  state.status = 'downloading';
+  renderFcsingerCard(kind);
+  try {
+    const result = await window.electronAPI.modelDownloadStartFcsinger(kind, 'latest');
+    state.status = result.status === 'installed' ? 'installed' : (result.status || 'not_downloaded');
+    state.files = result.files;
+    state.lastError = result.error || '';
+  } catch (err) {
+    console.error(`[FCSinger:${kind}] download failed:`, err);
+    state.lastError = err?.message || t('modelDownload.downloadFailed');
+    state.status = 'not_downloaded';
+  } finally {
+    state.isDownloading = false;
+    renderFcsingerCard(kind);
+    if (state.lastError) {
+      _showFcsingerTooltip(kind, state.lastError);
+      state.lastError = '';
+    }
+  }
+}
+for (const kind of ['fcsinger', 'fcsinger2']) {
+  _fcsingerEl(kind, 'DownloadBtn')?.addEventListener('click', () => _downloadFcsinger(kind));
+  _fcsingerEl(kind, 'UnloadBtn')?.addEventListener('click', async () => {
+    const state = fcsingerStates[kind];
+    if (!state || state.isDownloading) return;
+    const confirmed = await showConfirmDialog(t('modelDownload.fcsingerUnloadConfirmMessage'));
+    if (!confirmed) return;
+    state.isDownloading = true;
+    try {
+      const result = await window.electronAPI.modelDownloadUnloadFcsinger(kind);
+      state.status = result.status || 'not_downloaded';
+      state.files = result.files;
+    } catch (err) {
+      console.error(`[FCSinger:${kind}] unload failed:`, err);
+    } finally {
+      state.isDownloading = false;
+      renderFcsingerCard(kind);
+    }
+  });
+  _fcsingerEl(kind, 'UpdateBtn')?.addEventListener('click', async () => {
+    const state = fcsingerStates[kind];
+    if (!state || state.isDownloading) return;
+    const confirmed = await showConfirmDialog(t('modelDownload.fcsingerUpdateConfirmMessage'));
+    if (!confirmed) return;
+    state.isDownloading = true;
+    state.status = 'downloading';
+    renderFcsingerCard(kind);
+    try {
+      const result = await window.electronAPI.modelDownloadUpdateFcsinger(kind, 'latest');
+      state.status = result.status === 'installed' ? 'installed' : (result.status || 'not_downloaded');
+      state.files = result.files;
+      state.lastError = result.error || '';
+    } catch (err) {
+      console.error(`[FCSinger:${kind}] update failed:`, err);
+      state.lastError = err?.message || t('modelDownload.downloadFailed');
+    } finally {
+      state.isDownloading = false;
+      renderFcsingerCard(kind);
+      if (state.lastError) {
+        _showFcsingerTooltip(kind, state.lastError);
+        state.lastError = '';
+      }
+    }
+  });
+}
+
 // Version selector: update currentRevision when user picks a different version
 document.getElementById('versionSelect').addEventListener('change', (e) => {
   if (isDownloading) {
@@ -1434,6 +1638,9 @@ initI18n().then(async () => {
   refreshSifiganCard();
   // Refresh FCPE card once i18n is ready so status text is translated
   refreshFcpeCard();
+  // Refresh FCSinger / FCSinger2 single-file ONNX cards
+  refreshFcsingerCard('fcsinger');
+  refreshFcsingerCard('fcsinger2');
   // Refresh JP card after precision is known
   refreshJpCard();
   // 检查主模型版本信息

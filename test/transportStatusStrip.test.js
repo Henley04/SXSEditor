@@ -29,7 +29,10 @@ describe('传输区进度条 — 常驻且位置稳定', () => {
   });
 
   describe('preview line and accessible status', () => {
-    const { installPreviewStatus, setPreviewStatus } = require('../src/shared/previewStatus.js');
+    const {
+      installPreviewStatus, setPreviewStatus, setPreviewRanges, setPreviewSettledRanges,
+      setPreviewRangeMapper, computeSilentRanges,
+    } = require('../src/shared/previewStatus.js');
     const { t } = require('../src/i18n/index.js');
 
     for (const page of ['index', 'fragmentEditor']) {
@@ -45,12 +48,32 @@ describe('传输区进度条 — 常驻且位置稳定', () => {
         document.body.append(line, status);
         const dispose = installPreviewStatus(() => setPreviewStatus('loading'));
         try {
+          // 测试映射：1 秒 = 100px（真实窗口映射含 zoom / scroll，由各窗口注入）。
+          setPreviewRangeMapper((sec) => sec * 100);
           setPreviewStatus('loading', 15);
           expect(line.dataset.phase).to.equal('loading');
           expect(display.textContent).to.equal('');
           expect(live.textContent).to.equal(t('main.loadingModels'));
           setPreviewStatus('inferring', 42);
           expect(display.textContent).to.equal(t('main.synthesizingProgress', { progress: 42 }));
+          // 已推理区间按真实时间位置铺绿（不假定从最左侧开始）。
+          setPreviewRanges([{ startSec: 2, endSec: 3 }]);
+          let blocks = line.querySelectorAll('.preview-line-range');
+          expect(blocks, '已推理区间应渲染为绿块').to.have.lengthOf(1);
+          expect(blocks[0].style.left).to.equal('200px');
+          expect(blocks[0].style.width).to.equal('100px');
+          // 乱序 / 重叠 / 相邻区间合并后各占自己的真实位置。
+          setPreviewRanges([
+            { startSec: 5, endSec: 6 },
+            { startSec: 2.4, endSec: 3 },
+            { startSec: 2, endSec: 2.5 },
+          ]);
+          blocks = line.querySelectorAll('.preview-line-range');
+          expect(blocks).to.have.lengthOf(2);
+          expect(blocks[0].style.left).to.equal('200px');
+          expect(blocks[0].style.width).to.equal('100px');
+          expect(blocks[1].style.left).to.equal('500px');
+          expect(blocks[1].style.width).to.equal('100px');
           const announcement = live.firstChild;
           setPreviewStatus('inferring', 100);
           expect(live.firstChild).to.equal(announcement);
@@ -64,14 +87,76 @@ describe('传输区进度条 — 常驻且位置稳定', () => {
           setPreviewStatus('ready');
           expect(display.textContent).to.equal(t('preview.ready'));
           expect(line.dataset.phase).to.equal('ready');
+          expect(line.querySelectorAll('.preview-line-range'), '就绪后整条线由 ready 状态全绿').to.have.lengthOf(0);
         } finally {
           dispose();
+          setPreviewRangeMapper(null);
+          setPreviewRanges([]);
+          setPreviewSettledRanges([]);
           setPreviewStatus('idle');
           status.remove();
           line.remove();
         }
       });
     }
+
+    it('无需推理的区域（纯伴奏/无歌词）与已推理区间并集铺绿', () => {
+      const template = document.createElement('template');
+      template.innerHTML = readSrc('src/index.html');
+      const line = template.content.querySelector('#preview-line');
+      const status = template.content.querySelector('#preview-status');
+      document.body.append(line, status);
+      const dispose = installPreviewStatus(() => {});
+      try {
+        setPreviewRangeMapper((sec) => sec * 100);
+        setPreviewStatus('inferring', 10);
+        // 无歌词区域 [0,1] 与 [3,4]；已推理 [2,3] → [3,4] 与 [2,3] 合并为 [2,4]，
+        // [1,2] 仍无任何来源 → 保留黄色
+        setPreviewSettledRanges([{ startSec: 0, endSec: 1 }, { startSec: 3, endSec: 4 }]);
+        setPreviewRanges([{ startSec: 2, endSec: 3 }]);
+        let blocks = line.querySelectorAll('.preview-line-range');
+        expect([...blocks].map(b => [b.style.left, b.style.width])).to.deep.equal([
+          ['0px', '100px'],
+          ['200px', '200px'],
+        ]);
+        // 已推理只到 2.5s：已推理段 [2,2.5] 与两侧无需推理段各自成块，中间仍留黄
+        setPreviewRanges([{ startSec: 2, endSec: 2.5 }]);
+        blocks = line.querySelectorAll('.preview-line-range');
+        expect([...blocks].map(b => [b.style.left, b.style.width])).to.deep.equal([
+          ['0px', '100px'],
+          ['200px', '50px'],
+          ['300px', '100px'],
+        ]);
+      } finally {
+        dispose();
+        setPreviewRangeMapper(null);
+        setPreviewRanges([]);
+        setPreviewSettledRanges([]);
+        setPreviewStatus('idle');
+        status.remove();
+        line.remove();
+      }
+    });
+
+    it('computeSilentRanges：返回内容范围内没有音符的补集', () => {
+      expect(computeSilentRanges(10, [])).to.deep.equal([{ startSec: 0, endSec: 10 }]);
+      expect(computeSilentRanges(10, [
+        { startSec: 0, endSec: 2 },
+        { startSec: 2, endSec: 4 },
+        { startSec: 7, endSec: 12 },
+      ])).to.deep.equal([{ startSec: 4, endSec: 7 }]);
+      expect(computeSilentRanges(10, [{ startSec: 0, endSec: 10 }])).to.deep.equal([]);
+      expect(computeSilentRanges(0, [{ startSec: 0, endSec: 1 }])).to.deep.equal([]);
+    });
+
+    it('common.css: 推理阶段按区间位置铺绿（.preview-line-range）', () => {
+      const css = readSrc('src/common.css');
+      const start = css.indexOf('#preview-line[data-phase="inferring"] .preview-line-range');
+      expect(start, '缺少 inferring 区间绿块规则').to.be.greaterThan(-1);
+      const block = css.slice(start, css.indexOf('.preview-status {', start));
+      expect(block).to.include('position: absolute;');
+      expect(block).to.include('background: var(--success);');
+    });
   });
 
   it('index.css 默认 display:flex + 固定宽度，不再靠 .active 才显示', () => {

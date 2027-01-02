@@ -1,0 +1,210 @@
+[
+ {
+  "index": "seg_00",
+  "language": "English",
+  "time": [
+   0,
+   7940
+  ],
+  "duration": "0.409 0.476 0.217 0.646 0.500 0.271 0.217 0.217 0.217 0.929 0.352 0.333 0.333 0.333 0.333 0.503 1.523 0.150",
+  "text": "<SP> Summer wind whispered gently <SP> in my ear again <SP> then I watched it drift away <SP>",
+  "phoneme": "<SP> en_S-AH1-M-ER0 en_W-AY1-N-D en_W-IH1-S-P-ER0-D en_JH-EH1-N-T-L-IY0 <SP> en_IH0-N en_M-AY1 en_IY1-R en_AH0-G-EH1-N <SP> en_DH-EH1-N en_AY1 en_W-AA1-CH-T en_IH1-T en_D-R-IH1-F-T en_AH0-W-EY1 <SP>",
+  "note_pitch": "0 64 65 67 67 0 67 67 69 67 0 67 69 67 65 67 67 0",
+  "note_type": "1 2 2 2 2 1 2 2 2 2 1 2 2 2 2 2 2 1"
+ },
+ {
+  "index": "seg_01",
+  "language": "English",
+  "time": [
+   0,
+   5300
+  ],
+  "duration": "0.150 0.333 0.230 0.203 0.203 0.203 0.203 0.203 0.397 0.639 0.217 0.217 0.278 0.333 1.352 0.150",
+  "text": "<SP> And the sky stayed blue and you smiled <SP> right at me that day <SP>",
+  "phoneme": "<SP> en_AH0-N-D en_DH-AH0 en_S-K-AY1 en_S-T-EY1-D en_B-L-UW1 en_AH0-N-D en_Y-UW1 en_S-M-AY1-L-D <SP> en_R-AY1-T en_AE1-T en_M-IY1 en_DH-AE1-T en_D-EY1 <SP>",
+  "note_pitch": "0 69 69 65 69 67 65 64 67 0 64 67 67 69 67 0",
+  "note_type": "1 2 2 2 2 2 2 2 2 1 2 2 2 2 2 1"
+ },
+ {
+  "index": "seg_02",
+  "language": "English",
+  "time": [
+   0,
+   3640
+  ],
+  "duration": "0.150 0.476 0.217 0.305 0.333 0.476 0.217 0.305 1.011 0.150",
+  "text": "<SP> Hey I hear your voice in the wind <SP>",
+  "phoneme": "<SP> en_HH-EY1 en_AY1 en_HH-IY1-R en_Y-AO1-R en_V-OY1-S en_IH0-N en_DH-AH0 en_W-AY1-N-D <SP>",
+  "note_pitch": "0 69 65 64 62 65 67 71 69 0",
+  "note_type": "1 2 2 2 2 2 2 2 2 1"
+ },
+ {
+  "index": "seg_03",
+  "language": "English",
+  "time": [
+   0,
+   3640
+  ],
+  "duration": "0.150 0.476 0.217 0.305 0.333 1.015 1.011 0.150",
+  "text": "<SP> and then it all fades away <SP>",
+  "phoneme": "<SP> en_AH0-N-D en_DH-EH1-N en_IH1-T en_AO1-L en_F-EY1-D-Z en_AH0-W-EY1 <SP>",
+  "note_pitch": "0 69 65 69 71 72 69 0",
+  "note_type": "1 2 2 2 2 2 2 1"
+ },
+ {
+  "index": "seg_04",
+  "language": "English",
+  "time": [
+   0,
+   9020
+  ],
+  "duration": "0.150 0.333 0.333 0.333 0.571 0.196 0.196 0.196 0.196 0.196 0.196 0.909 1.716 0.333 0.333 0.333 0.333 0.333 0.333 1.352 0.150",
+  "text": "<SP> and I still smile and the way you held my hand <SP> the wind of that day long ago <SP>",
+  "phoneme": "<SP> en_AH0-N-D en_AY1 en_S-T-IH1-L en_S-M-AY1-L en_AH0-N-D en_DH-AH0 en_W-EY1 en_Y-UW1 en_HH-EH1-L-D en_M-AY1 en_HH-AE1-N-D <SP> en_DH-AH0 en_W-AY1-N-D en_AH1-V en_DH-AE1-T en_D-EY1 en_L-AO1-NG en_AH0-G-OW1 <SP>",
+  "note_pitch": "0 71 67 65 64 69 72 69 69 69 69 67 0 65 65 65 69 65 69 71 0",
+  "note_type": "1 2 2 2 2 2 2 2 2 2 2 2 1 2 2 2 2 2 2 2 1"
+ },
+ {
+  "index": "seg_05",
+  "language": "English",
+  "time": [
+   0,
+   18500
+  ],
+  "duration": "0.150 0.333 0.333 0.333 0.333 0.333 0.333 2.034 1.375 0.333 0.333 1.130 0.217 0.217 0.449 0.333 0.333 0.333 1.352 0.352 0.333 0.333 0.670 0.250 0.213 0.213 0.213 0.213 1.250 1.716 0.333 0.333 0.333 1.011 0.150",
+  "text": "<SP> I will hold this day right here <SP> Fly far away on the wind and dont turn around <SP> High up beyond <SP> the sea in the sky <SP> cause I can fly <SP>",
+  "phoneme": "<SP> en_AY1 en_W-IH1-L en_HH-OW1-L-D en_DH-IH1-S en_D-EY1 en_R-AY1-T en_HH-IY1-R <SP> en_F-L-AY1 en_F-AA1-R en_AH0-W-EY1 en_AA1-N en_DH-AH0 en_W-AY1-N-D en_AH0-N-D en_D-AA1-N-T en_T-ER1-N en_ER0-AW1-N-D <SP> en_HH-AY1 en_AH1-P en_B-IH0-AA1-N-D <SP> en_DH-AH0 en_S-IY1 en_IH0-N en_DH-AH0 en_S-K-AY1 <SP> en_K-AA1-Z en_AY1 en_K-AE1-N en_F-L-AY1 <SP>",
+  "note_pitch": "0 71 71 71 67 71 72 71 0 67 64 62 64 65 67 69 72 71 69 0 72 71 69 0 69 72 72 71 72 0 72 72 71 69 0",
+  "note_type": "1 2 2 2 2 2 2 2 1 2 2 2 2 2 2 2 2 2 2 1 2 2 2 1 2 2 2 2 2 1 2 2 2 2 1"
+ },
+ {
+  "index": "seg_06",
+  "language": "English",
+  "time": [
+   0,
+   6740
+  ],
+  "duration": "0.150 0.217 0.217 0.278 0.674 2.034 0.639 0.217 0.217 0.278 0.333 1.352 0.150",
+  "text": "<SP> right back to your hand <SP> Home is where you are <SP>",
+  "phoneme": "<SP> en_R-AY1-T en_B-AE1-K en_T-UW1 en_Y-AO1-R en_HH-AE1-N-D <SP> en_HH-OW1-M en_IH1-Z en_W-EH1-R en_Y-UW1 en_AA1-R <SP>",
+  "note_pitch": "0 72 72 74 74 72 0 69 72 71 69 67 0",
+  "note_type": "1 2 2 2 2 2 1 2 2 2 2 2 1"
+ },
+ {
+  "index": "seg_07",
+  "language": "English",
+  "time": [
+   0,
+   7680
+  ],
+  "duration": "0.150 0.476 0.217 0.646 0.500 0.271 0.217 0.217 0.217 0.929 0.352 0.333 0.333 0.333 0.333 0.503 1.523 0.150",
+  "text": "<SP> Rain came falling down <SP> on my face again <SP> then I heard your voice sing <SP>",
+  "phoneme": "<SP> en_R-EY1-N en_K-EY1-M en_F-AA1-L-IH0-NG en_D-AW1-N <SP> en_AA1-N en_M-AY1 en_F-EY1-S en_AH0-G-EH1-N <SP> en_DH-EH1-N en_AY1 en_HH-ER1-D en_Y-AO1-R en_V-OY1-S en_S-IH1-NG <SP>",
+  "note_pitch": "0 64 65 67 67 0 67 67 69 67 0 67 69 67 65 67 67 0",
+  "note_type": "1 2 2 2 2 1 2 2 2 2 1 2 2 2 2 2 2 1"
+ },
+ {
+  "index": "seg_08",
+  "language": "English",
+  "time": [
+   0,
+   5300
+  ],
+  "duration": "0.150 0.333 0.230 0.203 0.203 0.203 0.203 0.203 0.397 0.639 0.217 0.217 0.278 0.333 1.352 0.150",
+  "text": "<SP> And the grey sky came and you turned <SP> and smiled and walked away <SP>",
+  "phoneme": "<SP> en_AH0-N-D en_DH-AH0 en_G-R-EY1 en_S-K-AY1 en_K-EY1-M en_AH0-N-D en_Y-UW1 en_T-ER1-N-D <SP> en_AH0-N-D en_S-M-AY1-L-D en_AH0-N-D en_W-AO1-K-T en_AH0-W-EY1 <SP>",
+  "note_pitch": "0 69 69 65 69 67 65 64 67 0 64 67 67 69 67 0",
+  "note_type": "1 2 2 2 2 2 2 2 2 1 2 2 2 2 2 1"
+ },
+ {
+  "index": "seg_09",
+  "language": "English",
+  "time": [
+   0,
+   3640
+  ],
+  "duration": "0.150 0.476 0.217 0.305 0.333 0.476 0.217 0.305 1.011 0.150",
+  "text": "<SP> Moonlight falls on your shoulder in the dark <SP>",
+  "phoneme": "<SP> en_M-UW1-N-L-AY2-T en_F-AO1-L-Z en_AA1-N en_Y-AO1-R en_SH-OW1-L-D-ER0 en_IH0-N en_DH-AH0 en_D-AA1-R-K <SP>",
+  "note_pitch": "0 69 65 64 62 65 67 71 69 0",
+  "note_type": "1 2 2 2 2 2 2 2 2 1"
+ },
+ {
+  "index": "seg_10",
+  "language": "English",
+  "time": [
+   0,
+   3640
+  ],
+  "duration": "0.150 0.476 0.217 0.305 0.333 1.015 1.011 0.150",
+  "text": "<SP> and it feels so close tonight <SP>",
+  "phoneme": "<SP> en_AH0-N-D en_IH1-T en_F-IY1-L-Z en_S-OW1 en_K-L-OW1-S en_T-AH0-N-AY1-T <SP>",
+  "note_pitch": "0 69 65 69 71 72 69 0",
+  "note_type": "1 2 2 2 2 2 2 1"
+ },
+ {
+  "index": "seg_11",
+  "language": "English",
+  "time": [
+   0,
+   9020
+  ],
+  "duration": "0.150 0.333 0.333 0.333 0.571 0.196 0.196 0.196 0.196 0.196 0.196 0.909 1.716 0.333 0.333 0.333 0.333 0.333 0.333 1.352 0.150",
+  "text": "<SP> I cant let go and I dont want to lose you <SP> so dont let go of my hand <SP>",
+  "phoneme": "<SP> en_AY1 en_K-AE1-N-T en_L-EH1-T en_G-OW1 en_AH0-N-D en_AY1 en_D-AA1-N-T en_W-AA1-N-T en_T-UW1 en_L-UW1-Z en_Y-UW1 <SP> en_S-OW1 en_D-AA1-N-T en_L-EH1-T en_G-OW1 en_AH1-V en_M-AY1 en_HH-AE1-N-D <SP>",
+  "note_pitch": "0 71 67 65 64 69 72 69 69 69 69 67 0 65 65 65 69 65 69 71 0",
+  "note_type": "1 2 2 2 2 2 2 2 2 2 2 2 1 2 2 2 2 2 2 2 1"
+ },
+ {
+  "index": "seg_12",
+  "language": "English",
+  "time": [
+   0,
+   18500
+  ],
+  "duration": "0.150 0.333 0.333 0.333 0.333 0.333 0.333 2.034 1.375 0.333 0.333 1.130 0.217 0.217 0.449 0.333 0.333 0.333 1.352 0.352 0.333 0.333 0.670 0.250 0.213 0.213 0.213 0.213 1.250 1.716 0.333 0.333 0.333 1.011 0.150",
+  "text": "<SP> I will still be here for you <SP> Fly far away on the wind and dont turn around <SP> High up beyond <SP> the sea in the sky <SP> cause I can fly <SP>",
+  "phoneme": "<SP> en_AY1 en_W-IH1-L en_S-T-IH1-L en_B-IY1 en_HH-IY1-R en_F-AO1-R en_Y-UW1 <SP> en_F-L-AY1 en_F-AA1-R en_AH0-W-EY1 en_AA1-N en_DH-AH0 en_W-AY1-N-D en_AH0-N-D en_D-AA1-N-T en_T-ER1-N en_ER0-AW1-N-D <SP> en_HH-AY1 en_AH1-P en_B-IH0-AA1-N-D <SP> en_DH-AH0 en_S-IY1 en_IH0-N en_DH-AH0 en_S-K-AY1 <SP> en_K-AA1-Z en_AY1 en_K-AE1-N en_F-L-AY1 <SP>",
+  "note_pitch": "0 71 71 71 67 71 72 71 0 67 64 62 64 65 67 69 72 71 69 0 72 71 69 0 69 72 72 71 72 0 72 72 71 69 0",
+  "note_type": "1 2 2 2 2 2 2 2 1 2 2 2 2 2 2 2 2 2 2 1 2 2 2 1 2 2 2 2 2 1 2 2 2 2 1"
+ },
+ {
+  "index": "seg_13",
+  "language": "English",
+  "time": [
+   0,
+   26980
+  ],
+  "duration": "0.150 0.217 0.217 0.278 0.674 2.034 0.639 0.217 0.217 0.278 0.333 1.352 0.352 0.476 0.217 1.325 0.693 0.333 0.333 0.503 1.526 0.476 0.217 1.325 0.693 0.333 0.333 0.503 1.526 0.333 0.333 0.333 0.333 0.476 0.217 0.305 1.693 1.375 0.333 0.333 0.333 0.333 0.333 0.333 0.333 1.352 0.150",
+  "text": "<SP> right back to your hand <SP> Home is where you are <SP> If the wind <SP> still calls your name then take me <SP> back to that sky lead me back to the day I flew <SP> all the words that I kept from you <SP>",
+  "phoneme": "<SP> en_R-AY1-T en_B-AE1-K en_T-UW1 en_Y-AO1-R en_HH-AE1-N-D <SP> en_HH-OW1-M en_IH1-Z en_W-EH1-R en_Y-UW1 en_AA1-R <SP> en_IH1-F en_DH-AH0 en_W-AY1-N-D <SP> en_S-T-IH1-L en_K-AO1-L-Z en_Y-AO1-R en_N-EY1-M en_DH-EH1-N en_T-EY1-K en_M-IY1 <SP> en_B-AE1-K en_T-UW1 en_DH-AE1-T en_S-K-AY1 en_L-EH1-D en_M-IY1 en_B-AE1-K en_T-UW1 en_DH-AH0 en_D-EY1 en_AY1 en_F-L-UW1 <SP> en_AO1-L en_DH-AH0 en_W-ER1-D-Z en_DH-AE1-T en_AY1 en_K-EH1-P-T en_F-R-AH1-M en_Y-UW1 <SP>",
+  "note_pitch": "0 72 72 74 74 72 0 69 72 71 69 67 0 64 65 67 0 69 67 64 62 64 65 67 0 69 67 71 69 69 69 67 69 72 71 69 68 0 69 71 72 72 74 74 72 71 0",
+  "note_type": "1 2 2 2 2 2 1 2 2 2 2 2 1 2 2 2 1 2 2 2 2 2 2 2 1 2 2 2 2 2 2 2 2 2 2 2 2 1 2 2 2 2 2 2 2 2 1"
+ },
+ {
+  "index": "seg_14",
+  "language": "English",
+  "time": [
+   0,
+   13080
+  ],
+  "duration": "0.150 0.333 0.333 1.130 0.217 0.217 0.449 0.333 0.333 0.333 1.352 0.352 0.333 0.333 0.670 0.250 0.213 0.213 0.213 0.213 1.250 1.716 0.333 0.333 0.333 1.011 0.150",
+  "text": "<SP> Fly far away on the wind and dont turn around <SP> High up beyond <SP> the sea in the sky <SP> cause I can fly <SP>",
+  "phoneme": "<SP> en_F-L-AY1 en_F-AA1-R en_AH0-W-EY1 en_AA1-N en_DH-AH0 en_W-AY1-N-D en_AH0-N-D en_D-AA1-N-T en_T-ER1-N en_ER0-AW1-N-D <SP> en_HH-AY1 en_AH1-P en_B-IH0-AA1-N-D <SP> en_DH-AH0 en_S-IY1 en_IH0-N en_DH-AH0 en_S-K-AY1 <SP> en_K-AA1-Z en_AY1 en_K-AE1-N en_F-L-AY1 <SP>",
+  "note_pitch": "0 67 64 62 64 65 67 69 72 71 69 0 72 71 69 0 69 72 72 71 72 0 72 72 71 69 0",
+  "note_type": "1 2 2 2 2 2 2 2 2 2 2 1 2 2 2 1 2 2 2 2 2 1 2 2 2 2 1"
+ },
+ {
+  "index": "seg_15",
+  "language": "English",
+  "time": [
+   0,
+   14380
+  ],
+  "duration": "0.150 0.217 0.217 0.278 0.674 2.034 0.639 0.217 0.217 0.278 0.333 1.352 0.298 0.217 0.217 0.449 0.503 2.034 0.693 0.333 0.333 0.333 0.349 2.034",
+  "text": "<SP> right back to your hand <SP> Home is where you are <SP> now Now watch me fly <SP> watch me fly <SP> high",
+  "phoneme": "<SP> en_R-AY1-T en_B-AE1-K en_T-UW1 en_Y-AO1-R en_HH-AE1-N-D <SP> en_HH-OW1-M en_IH1-Z en_W-EH1-R en_Y-UW1 en_AA1-R <SP> en_N-AW1 en_N-AW1 en_W-AA1-CH en_M-IY1 en_F-L-AY1 <SP> en_W-AA1-CH en_M-IY1 en_F-L-AY1 <SP> en_HH-AY1",
+  "note_pitch": "0 72 72 74 74 72 0 69 72 71 69 67 0 72 72 74 74 72 0 67 64 62 0 60",
+  "note_type": "1 2 2 2 2 2 1 2 2 2 2 2 1 2 2 2 2 2 1 2 2 2 1 2"
+ }
+]
